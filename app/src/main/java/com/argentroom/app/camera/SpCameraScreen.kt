@@ -73,6 +73,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -351,7 +352,8 @@ private fun SpCameraContent(
 
     var monitor by remember { mutableStateOf(false) }
     var meterRefused by remember { mutableStateOf(false) }
-    val samples = remember(provider, useFront, selectedHardware, outputPixels, lifecycleOwner, retry, prefersRaw, quick, monitor) {
+    var meterDelivery by remember { mutableStateOf<MeterSampleHandoff<MeterSample>?>(null) }
+    val samples = remember(provider, hardwareLenses, useFront, selectedHardware, outputPixels, lifecycleOwner, retry, prefersRaw, quick, monitor, maxBusy) {
         mutableStateOf<MeterSample?>(null)
     }
     DisposableEffect(provider, hardwareLenses, useFront, selectedHardware, outputPixels, lifecycleOwner, retry, prefersRaw, quick, monitor, maxBusy) {
@@ -425,16 +427,26 @@ private fun SpCameraContent(
         rawSupported = rawCapable
         var bindRefused = false
         var analysis: androidx.camera.core.ImageAnalysis? = null
+        var boundMeter: MeterSampleHandoff<MeterSample>? = null
         meterRefused = false
         fun bind(c: ImageCapture): Result<Camera> {
             // Optional analysis must never downgrade RAW or prevent capture.
             if (monitor && !meterRefused) {
                 val result = runCatching {
-                    val meter = meterStream(useFront) { samples.value = it }
+                    val delivery = MeterSampleHandoff<MeterSample>(
+                        schedule = { work -> observationsUi.post { work() } },
+                        publish = { sample -> if (!SpCameraIntake.state.value.busy) samples.value = sample },
+                    )
+                    boundMeter = delivery
+                    meterDelivery = delivery
+                    val meter = meterStream(useFront, delivery)
                     analysis = meter
                     prov.bindToLifecycle(lifecycleOwner, selector, preview, c, meter)
                 }
                 if (result.isSuccess) return result
+                boundMeter?.close()
+                if (meterDelivery === boundMeter) meterDelivery = null
+                boundMeter = null
                 analysis?.let { it.clearAnalyzer(); runCatching { prov.unbind(it) } }
                 analysis = null
                 meterRefused = true
@@ -495,6 +507,9 @@ private fun SpCameraContent(
         previewView.previewStreamState.observe(lifecycleOwner, streamObserver)
         onDispose {
             observationsActive.set(false)
+            boundMeter?.close()
+            if (meterDelivery === boundMeter) meterDelivery = null
+            samples.value = null
             cam?.cameraInfo?.cameraState?.removeObserver(stateObserver)
             cam?.cameraInfo?.zoomState?.removeObserver(zoomObserver)
             previewView.previewStreamState.removeObserver(streamObserver)
@@ -703,6 +718,14 @@ private fun SpCameraContent(
     }
     var inspecting by remember(proof?.id, session, resumed) { mutableStateOf(false) }
     val reviewing = (inspecting && proof != null) || galleryReview != null || archiveOpen
+    // Meter support is optional. While the real monitor is hidden do not
+    // sample camera buffers, construct histograms, or publish a delayed picture.
+    // Leaving a binding also revokes its independent handoff.
+    SideEffect {
+        val visible = monitor && streaming && resumed && !busy && !reviewing && !armed
+        meterDelivery?.setVisible(visible)
+        if (!visible && samples.value != null) samples.value = null
+    }
     val adjustable = !busy && !armed && !reviewing && !presetOpen && !checking
 
     // This is a viewer operation, not a navigation-to-editor operation.

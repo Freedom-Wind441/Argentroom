@@ -25,6 +25,16 @@ class CameraMeterSamplesTest {
         check(90, true, 1, 4, 2, 5, 3, 6)
     }
 
+    @Test fun rgbaApiContractKeepsAllThreeColorChannelsIndependentOfAlpha() {
+        // AndroidX ImageAnalysis API and its ABGR native conversion use RGBA
+        // byte order; the Android guide's alpha-first illustration conflicts.
+        val bytes = ByteBuffer.wrap(byteArrayOf(12, 34, 56, 99, 12, 34, 56, 127))
+        val frame = sampleCameraRgba(bytes,8,4,0,0,2,1,0,false)
+        assertArrayEquals(intArrayOf(0xff0c2238.toInt(),0xff0c2238.toInt()),frame.display(false))
+        val bin = ((54*12+183*34+19*56) shr 8)*48/256
+        assertEquals(2,frame.bins[bin]);assertEquals(2,frame.bins.sum())
+    }
+
     @Test fun marksAreDisplayOnly() {
         val data = ByteBuffer.allocate(36)
         for (i in listOf(0, 5)) for (c in 0..2) data.put(i * 4 + c, (-1).toByte())

@@ -31,17 +31,20 @@ import com.argentroom.app.export.ExportWorkRuntime
 import com.argentroom.app.render.EngineHolder
 import com.argentroom.app.render.bitmapToLinearProPhoto
 import com.argentroom.app.render.simResultToBitmapGraded
+import com.argentroom.app.render.runCancellableNative
+import com.argentroom.app.render.withOwnedContext
 import com.argentroom.app.settings.AppSettings
 import com.argentroom.app.silverphase.SpDesign
 import com.argentroom.app.silverphase.SpStyle
 import com.argentroom.engine.AppRenderOutcome
+import com.argentroom.engine.SimResult
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.withContext
 
 /** Optional low-resolution stream. Never hold an ImageProxy across rendering
  * or ask PreviewView to read a full-screen bitmap back onto the UI thread. */
-internal fun meterStream(front: Boolean, onSample: (MeterSample) -> Unit): ImageAnalysis {
+internal fun meterStream(front: Boolean, delivery: MeterSampleHandoff<MeterSample>): ImageAnalysis {
     val useCase = ImageAnalysis.Builder()
         .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(
             ResolutionStrategy(Size(320, 240), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
@@ -54,11 +57,12 @@ internal fun meterStream(front: Boolean, onSample: (MeterSample) -> Unit): Image
     useCase.setAnalyzer(ProcessDispatchers.default.asExecutor()) { image ->
         try {
             val now = SystemClock.elapsedRealtime()
-            if (now >= next && !SpCameraIntake.state.value.busy) {
+            val ticket = if (now >= next && !SpCameraIntake.state.value.busy) delivery.beginSample() else null
+            if (ticket != null) {
                 next = now + 250L
                 val p = image.planes.first()
                 val crop = image.cropRect
-                onSample(sampleCameraRgba(p.buffer, p.rowStride, p.pixelStride, crop.left, crop.top,
+                delivery.offer(ticket, sampleCameraRgba(p.buffer, p.rowStride, p.pixelStride, crop.left, crop.top,
                     crop.width(), crop.height(), image.imageInfo.rotationDegrees, front))
             }
         } catch (e: Exception) {
@@ -74,8 +78,38 @@ internal fun meterStream(front: Boolean, onSample: (MeterSample) -> Unit): Image
 private fun meterBitmap(frame: MeterSample, mark: Boolean) =
     Bitmap.createBitmap(frame.display(mark), frame.width, frame.height, Bitmap.Config.ARGB_8888)
 
-private suspend fun proof(context: Context, frame: MeterSample, recipe: SpCameraRecipe): ImageBitmap? {
-    if (ExportWorkRuntime.state.value is ExportRuntimeState.Running) return null
+/** A bitmap is still private until the main-thread handoff succeeds. Recycle
+ * only an unpublished result; a published bitmap remains owned by Compose. */
+private class MeterBitmapDelivery(private val bitmap: Bitmap?, private val renderId: Long = 0L) {
+    private val finished = AtomicBoolean(false)
+    fun discard() {
+        if (finished.compareAndSet(false, true)) {
+            bitmap?.recycle()
+            SimResult.reportOutcome(renderId, AppRenderOutcome.SUPERSEDED)
+        }
+    }
+    fun publish(): ImageBitmap? {
+        check(finished.compareAndSet(false, true))
+        return try {
+            bitmap?.asImageBitmap().also {
+                SimResult.reportOutcome(renderId, AppRenderOutcome.CONSUMED)
+            }
+        } catch (failure: Throwable) {
+            bitmap?.recycle()
+            SimResult.reportOutcome(renderId, AppRenderOutcome.FAILED)
+            throw failure
+        }
+    }
+}
+
+private fun privateDelivery(bitmap: Bitmap, renderId: Long = 0L): MeterBitmapDelivery =
+    try { MeterBitmapDelivery(bitmap, renderId) } catch (failure: Throwable) {
+        bitmap.recycle()
+        throw failure
+    }
+
+private suspend fun proof(context: Context, frame: MeterSample, recipe: SpCameraRecipe): MeterBitmapDelivery {
+    if (ExportWorkRuntime.state.value is ExportRuntimeState.Running) return MeterBitmapDelivery(null)
     val engine = EngineHolder.get(context)
     val settings = AppSettings.from(context)
     settings.awaitLoaded()
@@ -85,12 +119,22 @@ private suspend fun proof(context: Context, frame: MeterSample, recipe: SpCamera
     val bitmap = meterBitmap(frame, false)
     val input = try { bitmapToLinearProPhoto(bitmap) } finally { bitmap.recycle() }
     return input.use {
-        if (ExportWorkRuntime.state.value is ExportRuntimeState.Running || SpCameraIntake.state.value.busy) return null
-        engine.simulatePreview(input, params).use { result ->
-            val print = simResultToBitmapGraded(result, state.savingCctfEncoding, state.saturation,
-                state.vibrance, state.gamutCompress, filmicLc = state.filmicLc)
-            result.reportOutcome(AppRenderOutcome.CONSUMED)
-            print.asImageBitmap()
+        if (ExportWorkRuntime.state.value is ExportRuntimeState.Running || SpCameraIntake.state.value.busy)
+            return MeterBitmapDelivery(null)
+        // The effect may leave composition at a shutter, session teardown or
+        // recipe switch. Cancel actual native film/grade work, not just its UI.
+        runCancellableNative(onLateResult = MeterBitmapDelivery::discard) { cancellation ->
+            engine.simulatePreview(input, params, cancellation = cancellation).use { result ->
+                try {
+                    if (cancellation.isCancellationRequested) throw CancellationException("Camera proof superseded")
+                    val print = simResultToBitmapGraded(result, state.savingCctfEncoding, state.saturation,
+                        state.vibrance, state.gamutCompress, cancellation = cancellation, filmicLc = state.filmicLc)
+                    privateDelivery(print, result.renderId)
+                } catch (failure: Throwable) {
+                    result.reportOutcome(if (cancellation.isCancellationRequested) AppRenderOutcome.SUPERSEDED else AppRenderOutcome.FAILED)
+                    throw failure
+                }
+            }
         }
     }
 }
@@ -100,14 +144,18 @@ internal fun BoxScope.CameraMonitor(
     app: Context, frames: State<MeterSample?>, recipe: SpCameraRecipe?, refused: Boolean,
 ) {
     val sample = frames.value
+    val exportRunning = ExportWorkRuntime.state.collectAsState().value is ExportRuntimeState.Running
     val picture = remember(recipe, frames) { mutableStateOf<ImageBitmap?>(null) }
     // One sample per film choice while browsing. Leave the live histogram
     // running, but never chase new camera frames with full film simulations.
-    LaunchedEffect(recipe, frames, sample != null) {
-        if (recipe == null || sample == null) return@LaunchedEffect
+    LaunchedEffect(recipe, frames, sample != null, exportRunning) {
+        if (recipe == null || sample == null || exportRunning || picture.value != null) return@LaunchedEffect
         kotlinx.coroutines.delay(280)
         try {
-            picture.value = withContext(ProcessDispatchers.default) { proof(app, frames.value ?: sample, recipe) }
+            val frozenSample = frames.value ?: sample
+            picture.value = withOwnedContext(ProcessDispatchers.default, MeterBitmapDelivery::discard) {
+                proof(app, frozenSample, recipe)
+            }.publish()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -118,11 +166,12 @@ internal fun BoxScope.CameraMonitor(
     }
     val print = picture.value
     val marked by produceState<ImageBitmap?>(null, sample, print) {
-        value = if (sample == null || print != null) null else withContext(ProcessDispatchers.default) {
-            try {
-                meterBitmap(sample, true).asImageBitmap()
-            } catch (_: OutOfMemoryError) { null }
-        }
+        value = if (sample == null || print != null) null else withOwnedContext(
+            ProcessDispatchers.default, MeterBitmapDelivery::discard,
+        ) {
+            try { privateDelivery(meterBitmap(sample, true)) }
+            catch (_: OutOfMemoryError) { MeterBitmapDelivery(null) }
+        }.publish()
     }
     Column(
         Modifier.align(Alignment.TopEnd).padding(8.dp).widthIn(max = 108.dp)
