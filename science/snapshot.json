@@ -1,0 +1,23 @@
+{
+  "commit": "b7be4cfe80a094bae3b2d9e9f9dfeba8e790c3b6",
+  "films": 125,
+  "printing": 13,
+  "processes": [
+    "lab_double_x_240s",
+    "lab_double_x_300s",
+    "lab_double_x_540s",
+    "lab_double_x_720s",
+    "lab_print_2302_120s",
+    "lab_print_2302_210s",
+    "lab_print_2302_420s",
+    "lab_print_2302_540s"
+  ],
+  "counts": {
+    "filming:negative:color": 74,
+    "printing:negative:color": 10,
+    "filming:negative:bw": 20,
+    "filming:positive:color": 29,
+    "printing:negative:bw": 3,
+    "filming:positive:bw": 2
+  }
+}
