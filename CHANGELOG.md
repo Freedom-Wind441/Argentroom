@@ -2,12 +2,12 @@
 
 ## Argentroom v1.4.7 (versionCode 46) — unreleased
 
-- Reusable camera output recipes and a truthful setting-only output receipt with real gate proportions.
+- Reusable camera output recipes, upright composition-preserving film rebates, sharper capture/reopened RAW proofs, verified optical RAW framing and camera JPEG base/HDR choices.
 - Local film search in the camera; retire the optional AI skin model and runtime, retaining physical film rendering and legacy recipe data.
 - Read-only saved-version receipts and source-key safety; explicit replacement confirmation.
-- Lower large-folder aspect publication/layout work and indexed, preference-aware drag selection.
+- Lower large-folder aspect publication/layout work and indexed, preference-aware drag selection; persistent hold-to-original through render replacement.
 - Stable-default/Beta-opt-in GitHub update discovery, ARM64 defaults and shared film metadata.
-- Lossless compact spectral tables; remove an entire native output copy and share immutable, budgeted film/print-density preview buffers.
+- Lossless compact spectral tables; remove an entire native output copy and share immutable, budgeted film/print-density preview buffers. Unique fresh prerender results may transfer directly to export under conservative memory admission.
 - [Development notes / 中文说明](docs/releases/v1.4.7.md).
 
 ## Argentroom v1.4.6 (versionCode 45)

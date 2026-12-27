@@ -22,6 +22,7 @@ internal data class CameraRawFraming(
     /** Advertised ordinary RAW_SENSOR sizes, not the JPEG or max-mode map. */
     val fullSizes: List<Pair<Int, Int>> = emptyList(),
     val expectedFocalMm: Float? = null,
+    val strictFocalMatch: Boolean = false,
 ) {
     init {
         require(zoom.isFinite() && zoom in 1f..100f)
@@ -33,7 +34,7 @@ internal data class CameraRawFraming(
     /** DNG decode may trim optical-black margins or a conservative ActiveArea.
      * Reject independently cropped/smaller payloads, never re-crop a questionable image. */
     fun matchesFullFrame(w: Int, h: Int): Boolean {
-        if (zoom == 1f) return true
+        if (zoom == 1f && fullSizes.isEmpty()) return true
         if (w <= 0 || h <= 0) return false
         val long = maxOf(w, h)
         val short = minOf(w, h)
@@ -46,7 +47,7 @@ internal data class CameraRawFraming(
     }
 
     fun matchesFocalLength(actual: Float?): Boolean =
-        expectedFocalMm == null || actual == null ||
+        if (actual == null) !strictFocalMatch else expectedFocalMm == null ||
             actual.isFinite() && actual > 0f && kotlin.math.abs(actual - expectedFocalMm) <=
                 maxOf(.25f, expectedFocalMm * .08f)
 
@@ -83,4 +84,47 @@ internal fun cameraPrintDimensions(w: Int, h: Int, limit: Long?): Pair<Int, Int>
         else outH = (limit / outW).toInt().coerceAtLeast(1)
     }
     return outW to outH
+}
+
+/** Near-square outputs cannot identify a quarter turn. Compare only clear
+ * landscape/portrait disagreement with the actual upright same-shot JPEG. */
+internal fun captureOrientationsConflict(jpegAspect: Float?, rawWidth: Int, rawHeight: Int): Boolean {
+    if (jpegAspect == null || !jpegAspect.isFinite() || jpegAspect <= 0f || rawWidth <= 0 || rawHeight <= 0) return false
+    val rawAspect = rawWidth.toFloat() / rawHeight
+    return (jpegAspect > 1.1f && rawAspect < 1f / 1.1f) ||
+        (jpegAspect < 1f / 1.1f && rawAspect > 1.1f)
+}
+
+/** Native overscan's measured gate ratio; only used when explicitly fixed. */
+internal fun cameraFilmGateRatio(format: String): Double? = when (format) {
+    "135" -> 36.25 / 24.3
+    "135_half" -> 24.0 / 18.0
+    "120_645" -> 56.0 / 41.5
+    "120_6x6" -> 1.0
+    "120_6x7" -> 69.5 / 56.0
+    "120_6x8" -> 76.0 / 56.0
+    "120_6x9" -> 84.0 / 56.0
+    "135_xpan" -> 65.0 / 24.0
+    "120_6x12" -> 112.0 / 56.0
+    "120_6x17" -> 168.0 / 56.0
+    else -> null
+}
+
+/** Budget the source's actual *visible* area before developing a camera JPEG.
+ * A chosen pixel ceiling does not require developing all 50 MP and shrinking
+ * afterwards. Keep enough samples for an explicit square or fixed gate.
+ * No interpolation upwards, and the retained JPEG bytes are never altered. */
+internal fun cameraJpegDecodeEdge(width: Int, height: Int, maxEdge: Int, limit: Long?,
+    square: Boolean, fixedGateRatio: Double?): Int {
+    if (limit == null || width <= 0 || height <= 0 || limit <= 0) return maxEdge
+    var long = maxOf(width, height).toDouble()
+    var short = minOf(width, height).toDouble()
+    if (square) long = short
+    fixedGateRatio?.takeIf { it.isFinite() && it >= 1.0 }?.let { r ->
+        if (long / short > r) long = short * r else short = long / r
+    }
+    val area = long * short
+    if (area <= limit) return minOf(maxEdge, maxOf(width, height))
+    val scale = kotlin.math.sqrt(limit.toDouble() / area)
+    return minOf(maxEdge, maxOf(width, height), kotlin.math.ceil(maxOf(width, height) * scale).toInt().coerceAtLeast(1))
 }

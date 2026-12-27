@@ -352,14 +352,20 @@ internal fun SpStatusOverlay(
  * Hold-to-compare on the canvas without stealing pinch/pan/double-tap from it: observed in the
  * Initial pass. A 250 ms hold (≤ 8 dp travel) claims its own release, never the initial down.
  */
-internal fun Modifier.spHoldToCompare(enabled: Boolean, onPeek: (Boolean) -> Unit): Modifier = composed {
+internal fun Modifier.spHoldToCompare(
+    enabled: Boolean,
+    ignoreDownAt: (androidx.compose.ui.geometry.Offset) -> Boolean = { false },
+    onPeek: (Boolean) -> Unit,
+): Modifier = composed {
     val peek by rememberUpdatedState(onPeek)
+    val ignore by rememberUpdatedState(ignoreDownAt)
     pointerInput(enabled) {
         if (!enabled) return@pointerInput
         val slop = 8.dp.toPx()
         coroutineScope {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (ignore(down.position)) return@awaitEachGesture
                 var peeking = false
                 val timer = launch { delay(250); peeking = true; peek(true) }
                 try {
@@ -371,7 +377,8 @@ internal fun Modifier.spHoldToCompare(enabled: Boolean, onPeek: (Boolean) -> Uni
                         // original is showing this is no longer a tap: a 250–500 ms
                         // release used to reach tap-to-hide under the same finger.
                         if (peeking) ch.consume()
-                        if (!ch.pressed) break
+                        if (!ch.pressed || ch.position.x < 0f || ch.position.y < 0f ||
+                            ch.position.x > size.width || ch.position.y > size.height) break
                         if (!peeking && (ch.position - down.position).getDistance() > slop) { timer.cancel(); break }
                     }
                 } finally {

@@ -164,7 +164,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                 AnimatedVisibility(draft.filmEdge, enter = SpMotion.revealPanel(reduce), exit = SpMotion.hidePanel(reduce)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.sp_edge_format), style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.camera_output_format_note), style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(if (draft.preserveComposition) R.string.camera_output_fit_note
+                            else R.string.camera_output_format_note), style = MaterialTheme.typography.bodySmall)
+                        CaptureOutputSwitch(stringResource(R.string.camera_output_fit),
+                            draft.preserveComposition) { draft = draft.copy(preserveComposition = it) }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             cameraFormats.forEach { (id, label) ->
                                 FilterChip(selected = id == draft.format, onClick = { edgeChange(draft.copy(format = id)) },
@@ -182,6 +185,11 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                             { draft = draft.copy(leaks = it) }, step = 0f, decimals = 2, default = 0f)
                     }
                 }
+                CaptureOutputSwitch(stringResource(R.string.camera_output_jpeg_hdr), draft.reconstructJpegHdr) {
+                    draft = draft.copy(reconstructJpegHdr = it)
+                }
+                Text(stringResource(R.string.camera_output_jpeg_hdr_note), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(R.string.camera_output_stamp_title), style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(CameraStamp.NONE to R.string.frame_caption_none,

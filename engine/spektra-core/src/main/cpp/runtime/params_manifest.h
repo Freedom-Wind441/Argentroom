@@ -310,7 +310,7 @@ inline std::string named_inventory(const spk_params& p) {
     SPK_MANIFEST_F32(date_imprint_inset_x);
     SPK_MANIFEST_F32(date_imprint_inset_y);
     SPK_MANIFEST_I32(fast_render);
-    SPK_MANIFEST_I32(reserved_tail_pad2);
+    SPK_MANIFEST_I32(overscan_preserve_composition);
 
 #undef SPK_MANIFEST_I32
 #undef SPK_MANIFEST_F32
@@ -323,8 +323,8 @@ inline std::string named_inventory(const spk_params& p) {
 
 // The manifest intentionally ends at the ABI tail. Appending a field without
 // extending named_inventory must make every native build fail loudly.
-static_assert(offsetof(spk_params, reserved_tail_pad2) +
-                  sizeof(((spk_params*)nullptr)->reserved_tail_pad2) ==
+static_assert(offsetof(spk_params, overscan_preserve_composition) +
+                  sizeof(((spk_params*)nullptr)->overscan_preserve_composition) ==
               sizeof(spk_params));
 
 }  // namespace spk::params_manifest

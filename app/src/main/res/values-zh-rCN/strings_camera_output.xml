@@ -13,4 +13,9 @@
   <string name="camera_output_headroom">800T 高光红晕 EV</string>
   <string name="camera_output_inherit">改用应用默认出片设置</string>
   <string name="camera_output_apply">应用至后续拍摄</string>
+    <string name="camera_output_fit">保留原片构图</string>
+    <string name="camera_output_fit_note">片门随实际横竖画面适配，不强制裁切；关闭后才严格按选定片幅裁切。</string>
+    <string name="camera_output_jpeg_hdr">JPEG HDR 高光还原</string>
+    <string name="camera_output_jpeg_hdr_note">关闭时按拍摄基础图像的实际色彩空间显影，避免额外 HDR 扩展；不会改变 RAW。需要扩展 JPEG 增益图时可打开此项。</string>
+    <string name="sp_crop_source_preview">原片 %1$s · 预览 %2$d × %3$d</string>
 </resources>

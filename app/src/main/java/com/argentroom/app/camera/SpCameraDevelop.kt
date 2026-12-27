@@ -159,6 +159,8 @@ internal data class SpCameraShot(
     val printIdentity: CameraPrintIdentity? = null,
     /** True when JPEG failed/timed out and only the DNG was privately salvaged (not developed). */
     val retainOnlyRaw: Boolean = false,
+    /** Bounded upright proof of the actual same-shutter JPEG, current shot only. */
+    val captureProof: ImageBitmap? = null,
 )
 
 /** One immutable choice of stock, paper and defaults for both the print and its sidecar.
@@ -169,8 +171,11 @@ internal class CameraRawFramingMismatch : IllegalStateException("RAW does not ma
 
 internal class CameraDevelopPlan(private val edit: BatchPhotoEdit, private val square: Boolean) {
     private var rawFraming = CameraRawFraming()
-    fun selectSource(framing: CameraRawFraming, aspect: Float?) {
+    fun selectSource(framing: CameraRawFraming, aspect: Float?, jpegBaseOnly: Boolean = false) {
         rawFraming = framing
+        edit.state.cameraJpegBaseOnly = jpegBaseOnly
+        // Both RAW and JPEG importers already output scene-linear ProPhoto.
+        edit.state.inputCctfDecoding = false
         applyCameraFilmFormat(edit.state, aspect, square, framing)
     }
     val source = BatchEditSource.OwnEdits { edit }
@@ -264,6 +269,19 @@ internal object SpCameraDevelop {
                 if (shot?.id == id && shot.phase != SpShotPhase.RETAIN_FAILED) {
                     val image = bitmap.asImageBitmap()
                     setShot(id) { it.copy(latent = image) }
+                    val memory = android.app.ActivityManager.MemoryInfo()
+                    val manager = app.getSystemService(android.app.ActivityManager::class.java)
+                    manager?.getMemoryInfo(memory)
+                    if (manager != null && !memory.lowMemory &&
+                        memory.availMem - memory.threshold >= 128L * 1024 * 1024 &&
+                        mutable.value.lastOrNull()?.id == id) {
+                        val proof = cameraContactFrame(sidecar, edge = 1440)
+                        if (proof != null) {
+                            if (mutable.value.lastOrNull()?.id == id)
+                                setShot(id) { it.copy(captureProof = proof.asImageBitmap()) }
+                            else proof.recycle()
+                        }
+                    }
                 } else bitmap.recycle()
             }
             // Covers completion, cancellation before starting, and stale jobs.
@@ -373,7 +391,8 @@ internal object SpCameraDevelop {
         // URIs for status / navigation without a roll of duplicate bitmaps.
         mutable.update { list ->
             val earlier = list.takeLast(MAX_KEPT - 1).map {
-                if (it.latent == null && it.developed == null) it else it.copy(latent = null, developed = null)
+                if (it.latent == null && it.developed == null && it.captureProof == null) it
+                else it.copy(latent = null, developed = null, captureProof = null)
             }
             earlier + shot
         }
@@ -409,7 +428,7 @@ internal object SpCameraDevelop {
             list.map { shot ->
                 if (shot.id != id) shot
                 else if (list.lastOrNull()?.id == id) change(shot)
-                else change(shot).copy(latent = null, developed = null)
+                else change(shot).copy(latent = null, developed = null, captureProof = null)
             }
         }
     }
@@ -488,6 +507,7 @@ internal object SpCameraDevelop {
             // decoded aspect is unknown here, use the same-shutter JPEG approximation.
             if (p.useDng) applyCameraFilmFormat(state, aspect, p.recipe.square,
                 p.recipe.shotSettings?.rawFraming ?: CameraRawFraming())
+            else state.cameraJpegBaseOnly = p.recipe.shotSettings?.outputPreset?.reconstructJpegHdr != true
             val json = Presets.toJsonString(state)
             check(RecipeWorkRuntime.submit { app.appContainer.recipes.saveJson(key, json, planned.name) }.await())
         }.onFailure {
@@ -617,7 +637,8 @@ internal object SpCameraDevelop {
         suspend fun develop(source: BatchExportSource, onDecodeFailure: ((Throwable) -> Unit)? = null): ExportTerminalOutcome {
             // JPEG already contains the camera's zoom crop; applying it a second time
             // on fallback would select a different photograph.
-            plan.selectSource(if (source.kind == SourceKind.RAW) shotSettings.rawFraming else CameraRawFraming(), aspect)
+            plan.selectSource(if (source.kind == SourceKind.RAW) shotSettings.rawFraming else CameraRawFraming(), aspect,
+                jpegBaseOnly = source.kind == SourceKind.PHOTO && shotSettings.outputPreset?.reconstructJpegHdr != true)
             return runBatchExport(
                 app, engine, listOf(source.copy(onPrepared = ::prepared,
                     cameraPixelLimit = shotSettings.pixelLimit.pixels)), plan.source, options, keepGps, started,
@@ -634,7 +655,15 @@ internal object SpCameraDevelop {
                 raw, p.capture.dng.name, SourceKind.RAW, metadataUri = jpeg,
                 onRawDecoded = { state, image ->
                     val framing = shotSettings.rawFraming
-                    if (framing.zoom > 1f) {
+                    // A vendor may omit or mishandle the DNG orientation tag.
+                    // Never guess a quarter turn or publish an obviously
+                    // sideways image: use the same-shutter upright JPEG and
+                    // retain the unchanged DNG as an editable backup.
+                    if (captureOrientationsConflict(aspect, image.width, image.height)) {
+                        Diag.w("camera DNG/JPEG orientation mismatch; retaining DNG")
+                        throw CameraRawFramingMismatch()
+                    }
+                    if (framing.zoom > 1f || framing.strictFocalMatch) {
                         val focal = runCatching {
                             androidx.exifinterface.media.ExifInterface(p.capture.dng)
                                 .getAttributeDouble(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, Double.NaN)
@@ -743,7 +772,11 @@ internal object SpCameraDevelop {
     private fun captureAspect(context: Context, uri: Uri): Float? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth > 0 && bounds.outHeight > 0) bounds.outWidth.toFloat() / bounds.outHeight else null
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            val rotation = readExifOrientation(context, uri).rotation.degrees
+            val aspect = bounds.outWidth.toFloat() / bounds.outHeight
+            if (rotation == 90 || rotation == 270) 1f / aspect else aspect
+        } else null
     }.getOrNull()
 
     /** Upright decode of a gallery item bounded to [edge] (1..1600 px). Null when unreadable. */

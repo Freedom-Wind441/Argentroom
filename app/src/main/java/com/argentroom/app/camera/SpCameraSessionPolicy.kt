@@ -18,6 +18,7 @@ internal data class CameraSessionPlan(
     val confirmedRatio: Float?,
     val developSource: CameraDevelopSource,
     val reason: String,
+    val rawCropRatio: Float? = null,
 ) {
     val usesRawDevelop: Boolean get() = developSource == CameraDevelopSource.RAW_DNG
     val dualRawSession: Boolean get() = boundFormat == CameraCaptureFormat.RAW_JPEG
@@ -33,6 +34,9 @@ internal fun planCameraSession(
     zoomConfirmed: Boolean,
     zoomAdjusting: Boolean,
     fixedRawFieldOfView: Boolean = false,
+    observedRawCropRatio: Float? = null,
+    /** Null when physical RAW capability cannot be observed. */
+    opticalRawSupport: Boolean? = null,
 ): CameraSessionPlan {
     val capable = !frontCamera && rawSupported
     val preferred = if (capable && prefersRaw) CameraCaptureFormat.RAW_JPEG else CameraCaptureFormat.JPEG
@@ -52,6 +56,9 @@ internal fun planCameraSession(
             !requestedRatio.isFinite() || !confirmedRatio.isFinite() || requestedRatio <= 0f || confirmedRatio <= 0f ||
             kotlin.math.abs(requestedRatio - confirmedRatio) > 0.0001f ||
             (requestedRatio == 1f) != (confirmedRatio == 1f) -> CameraDevelopSource.CAMERA_JPEG to "zoom_unconfirmed"
+        opticalRawSupport == false -> CameraDevelopSource.CAMERA_JPEG to "active_lens_no_raw"
+        observedRawCropRatio != null && fixedRawFieldOfView && observedRawCropRatio in 1f..100f ->
+            CameraDevelopSource.RAW_DNG to (if (observedRawCropRatio > 1f) "linear_raw_crop" else "optical_raw")
         !unityConfirmed && fixedRawFieldOfView && confirmedRatio!! in 1f..100f ->
             CameraDevelopSource.RAW_DNG to "linear_raw_crop"
         !unityConfirmed -> CameraDevelopSource.CAMERA_JPEG to "non_unity_zoom_jpeg"
@@ -65,5 +72,25 @@ internal fun planCameraSession(
         confirmedRatio = confirmedRatio,
         developSource = source,
         reason = reason,
+        rawCropRatio = if (source == CameraDevelopSource.RAW_DNG && fixedRawFieldOfView)
+            observedRawCropRatio ?: confirmedRatio?.takeIf { it >= 1f } else null,
     )
+}
+
+/** The logical zoom control is measured relative to the main camera. The
+ * physical lens's natural view may be wider or narrower. In ambiguous
+ * genuinely different optics, never divide unless the nominal field of view
+ * is consistent with the reported zoom. Primary 1x retains exact digital ratio. */
+internal fun opticalDigitalCropRatio(global: Float?, mainEquivalent: Int?, activeEquivalent: Int?): Float? {
+    if (global == null || !global.isFinite() || global <= 0f ||
+        mainEquivalent == null || activeEquivalent == null || mainEquivalent <= 0 || activeEquivalent <= 0) return null
+    if (activeEquivalent == mainEquivalent) return global.takeIf { it in 1f..100f }
+    val native = activeEquivalent.toFloat() / mainEquivalent
+    val factor = global / native
+    // The vendor rounds native optical marks (e.g. 15mm/23mm named 0.6x).
+    // A lens cannot capture more than its native field. Accept a true native
+    // exposure only within a small rounding allowance; never enlarge RAW.
+    if (factor in .91f..1.04f) return 1f
+    if (factor < 1f || factor > 100f) return null
+    return factor
 }

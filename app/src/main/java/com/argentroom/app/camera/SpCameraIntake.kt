@@ -53,6 +53,7 @@ internal object SpCameraIntake {
         front: Boolean,
         useRawDevelop: Boolean,
         appOnly: Boolean,
+        shutterRotation: Int = capture.targetRotation,
         stillActive: () -> Boolean,
     ): Boolean {
         val app = context.applicationContext
@@ -77,6 +78,9 @@ internal object SpCameraIntake {
                         mutable.update { it.finish(token, null) }
                         return@withContext
                     }
+                    // Apply the actual admitted shutter orientation synchronously
+                    // before CameraX snapshots it for both RAW and JPEG.
+                    capture.targetRotation = shutterRotation
                     handler.start(capture, front)
                 }
             } catch (failure: Throwable) {
@@ -226,13 +230,12 @@ internal object SpCameraIntake {
 
 /** Use the actual captured JPEG sidecar, including mirrored quarter-turns.
  * An absent thumbnail must never prevent developing or retaining an original. */
-internal fun cameraContactFrame(input: FileInputStream): Bitmap? = runCatching {
+internal fun cameraContactFrame(input: FileInputStream, edge: Int = 384): Bitmap? = runCatching {
     // FileInputStream refers to one inode even after a JPEG has been moved
     // or its companion DNG retained. Rewind, don't reopen a stale pathname.
     input.channel.position(0)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeStream(input, null, bounds)
-    val edge = 384
     val sample = cameraThumbSample(bounds.outWidth, bounds.outHeight, edge) ?: return null
     input.channel.position(0)
     val tag = runCatching {

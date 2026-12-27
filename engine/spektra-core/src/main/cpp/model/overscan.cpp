@@ -496,6 +496,7 @@ struct OverscanParams {
     // pictures, the second starting one advance (19.00 mm) along the film,
     // and the gate is exposed twice on one strip.
     bool pair = false;
+    bool preserve_composition = false;
 };
 
 // RFC-031: the date back, exposed onto the negative from behind. 135 only by
@@ -548,7 +549,7 @@ bool overscan_layout(const OverscanParams& o, const Profile& film, const Profile
         const double gate_short = pair ? fmt->across : std::min(fmt->along, fmt->across);
         const double frame_long = std::max(frame_w, frame_h), frame_short = std::max(1u, std::min(frame_w, frame_h));
         const double ratio = (frame_long / frame_short) / (gate_long / gate_short);
-        if (frame_short >= 32.0 && std::fabs(ratio - 1.0) > 0.05) {
+        if ((!o.preserve_composition || pair) && frame_short >= 32.0 && std::fabs(ratio - 1.0) > 0.05) {
             char buf[160];
             std::snprintf(buf, sizeof buf, "overscan: a %u x %u frame is not the %s gate's shape (%g x %g); crop the picture to the gate first",
                           frame_w, frame_h, fmt->name, gate_long, gate_short);
@@ -559,14 +560,26 @@ bool overscan_layout(const OverscanParams& o, const Profile& film, const Profile
     L = OverscanLayout{};
     L.format = fmt->name;
     const double gate_long = o.pair ? fmt->along + kPairAdvanceMM : std::max(fmt->along, fmt->across);
+    const bool fit = o.preserve_composition && !o.pair;
     L.px = gate_long / std::max(frame_w, frame_h);
     L.frame_w = frame_w;
     L.frame_h = frame_h;
+    if (fit) {
+        // Fit the already-upright source in the real format's bounding gate.
+        // For 135/6x7 the long dimension runs along the film; 645 and half
+        // frame instead run across. The smaller gate dimension adapts to
+        // the photo, never changing the input sample grid.
+        const bool portrait = frame_h > frame_w;
+        const bool landscape = frame_w > frame_h;
+        L.vertical = fmt->along >= fmt->across ? portrait : landscape;
+        const double along_pixels = L.vertical ? frame_h : frame_w;
+        const double across_pixels = L.vertical ? frame_w : frame_h;
+        L.px = std::min(fmt->along / along_pixels, fmt->across / across_pixels);
+    }
     const double img_w = frame_w * L.px, img_h = frame_h * L.px;
-    // The film runs along the image axis whose size is *not* the format's
-    // across-the-film size: a portrait 135 frame, a landscape 645, a portrait
-    // 6x7 all run vertically. Square frames run horizontally.
-    L.vertical = std::fabs(img_w - fmt->across) < std::fabs(img_h - fmt->across) && std::fabs(img_w - img_h) > 1e-6;
+    // Preserve legacy crop/orientation for existing edited recipes.
+    if (!fit)
+        L.vertical = std::fabs(img_w - fmt->across) < std::fabs(img_h - fmt->across) && std::fabs(img_w - img_h) > 1e-6;
     L.gate_along = L.vertical ? img_h : img_w;
     if (o.pair) {
         // Held level the two frames sit side by side; with the camera turned
@@ -653,9 +666,19 @@ bool overscan_layout(const OverscanParams& o, const Profile& film, const Profile
         margin_along = 0.9 + rf.uni(-0.1, 0.1);
         t_lo = L.gate_t0 - 1.1; t_hi = L.gate_t0 + L.gate_across + 1.1;
     }
-    const uint32_t m_px = uint32_t(std::lround(margin_along / L.px));
-    const uint32_t along_px = uint32_t(L.vertical ? frame_h : frame_w) + 2 * m_px;
+    uint32_t m_px = uint32_t(std::lround(margin_along / L.px));
+    const uint32_t frame_along_px = uint32_t(L.vertical ? frame_h : frame_w);
     const uint32_t across_px = uint32_t(std::lround((t_hi - t_lo) / L.px));
+    // For a near-square photo (e.g. 4:3 on 135), broad perforated side
+    // rebates could flip the canvas orientation even while the actual
+    // picture remains upright. Show a little more film before/after the
+    // gate, never crop the photograph to make the outside shape fit.
+    if (fit && frame_w != frame_h &&
+        ((L.vertical && frame_h > frame_w) || (!L.vertical && frame_w > frame_h)) &&
+        frame_along_px + 2 * m_px <= across_px) {
+        m_px = (across_px - frame_along_px + 2) / 2;
+    }
+    const uint32_t along_px = frame_along_px + 2 * m_px;
     L.canvas_w = L.vertical ? across_px : along_px;
     L.canvas_h = L.vertical ? along_px : across_px;
     // Snap the across origin so the gate lands on pixel boundaries: with no
@@ -671,7 +694,8 @@ bool overscan_layout(const OverscanParams& o, const Profile& film, const Profile
     const double half_along = 0.5 * along_px * L.px;
     const double tilt_lim = std::min(0.35, std::asin(std::min(1.0, 0.27 / half_along)) * 180.0 / M_PI);
     L.scan_rot = std::clamp(rf.normal() * 0.14, -tilt_lim, tilt_lim) * M_PI / 180.0;
-    const double ds = rf.normal() * 0.08, dt = rf.normal() * 0.06;
+    double ds = rf.normal() * 0.08, dt = rf.normal() * 0.06;
+    if (fit) { L.scan_rot = 0.0; ds = dt = 0.0; } // retain the source's sample grid
     const double cu = 0.5 * L.canvas_w * L.px, cv = 0.5 * L.canvas_h * L.px;
     const double c = std::cos(L.scan_rot), sn = std::sin(L.scan_rot);
     // canvas (u, v) -> film (s, t): the scan rotation R, then for a vertical film
@@ -1969,6 +1993,7 @@ bool nonempty(const char* value) { return value && *value; }
 OverscanParams edge_params(const spk_params& p, const Profile& film) {
     OverscanParams o;
     o.active = p.overscan_active != 0;
+    o.preserve_composition = p.overscan_preserve_composition != 0;
     o.format = value_or(p.overscan_format, "135");
     o.mode = value_or(p.overscan_mode, "strip");
     o.gate = value_or(p.overscan_gate, "auto");
@@ -2013,7 +2038,7 @@ bool date_imprint_wanted(const spk_params& p) {
 
 void overscan_crop(const spk_params& p, int& width, int& height) {
     const Format* f = find_format(value_or(p.overscan_format, "135"));
-    if (!p.overscan_active || !f) return;
+    if (!p.overscan_active || p.overscan_preserve_composition || !f) return;
     const double ratio = max(f->along, f->across) / min(f->along, f->across);
     int& longer = width >= height ? width : height;
     int& shorter = width >= height ? height : width;

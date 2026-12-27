@@ -411,6 +411,11 @@ private suspend fun exportBatchPhoto(
         rawHotPixels = state.rawHotPixels,
         rawChromaNoise = state.rawChromaNoise,
         straightenDegrees = state.straightenDegrees,
+        jpegBaseOnly = state.cameraJpegBaseOnly,
+        cameraJpegPixelLimit = source.cameraPixelLimit.takeIf { source.kind == SourceKind.PHOTO },
+        cameraJpegSquare = source.cameraPixelLimit != null && state.crop,
+        cameraJpegGateRatio = if (state.filmEdge.active && !state.filmEdge.preserveComposition)
+            com.argentroom.app.camera.cameraFilmGateRatio(state.filmEdge.format) else null,
     )
     ExportWorkRuntime.reportStage(ExportStage.EXIF)
     val (srcExif, frameNumber) = withContext(io) {

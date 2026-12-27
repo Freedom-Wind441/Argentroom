@@ -249,9 +249,20 @@ internal fun PreviewRegion(
             }
         },
     )
+    // Keep one hold recognizer on the permanent canvas ancestor. GPU proof
+    // completion can replace the surface (or hand back to CPU) under the
+    // finger; putting pointerInput on either child cancels the active hold.
+    val ownHold = phone && onPhonePeek != null
+    val canHold = preview != null && before != null && !splitVisible && !exporting &&
+        !decoding && !swiping && !settling
+    val holdModifier = if (ownHold && onPhonePeek != null) {
+        Modifier.spHoldToCompare(canHold,
+            ignoreDownAt = { latestStripShown && it.y >= stripTopPx }, onPeek = onPhonePeek)
+    } else Modifier
     Box(
         Modifier
             .fillMaxSize()
+            .then(holdModifier)
             // The canvas colour comes from the host (Silverphase #181818 in the phone editor);
             // never the Material surface, which painted light bands around a fitted photo.
             .background(LocalEditorCanvasColor.current)
@@ -287,12 +298,7 @@ internal fun PreviewRegion(
         val clipMask = rememberClipMask(bmp, showClipping && !splitVisible)
         val gpuActive = gpuEnabled && gpuProxy != null && gpuLut != null &&
             !splitVisible && !showClipping && !gpuBroken && !gpuZoomHandoff && (!swiping || reduced)
-        val ownHold = phone && onPhonePeek != null
-        val canHold = bmp != null && before != null && !splitVisible && !exporting &&
-            !decoding && !swiping && !settling
-        val plate = if (phone && onPhonePeek != null) {
-            Modifier.fillMaxSize().spHoldToCompare(canHold, onPhonePeek)
-        } else Modifier.fillMaxSize()
+        val plate = Modifier.fillMaxSize()
         // The GPU surface is at fit whenever it shows: clear a zoom the CPU viewer reported
         // (e.g. the stand-in used during a swipe), so swiping is not left disabled.
         LaunchedEffect(gpuActive) { if (gpuActive) zoomed = false }

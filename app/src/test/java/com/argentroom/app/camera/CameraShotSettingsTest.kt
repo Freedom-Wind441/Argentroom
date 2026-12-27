@@ -101,4 +101,28 @@ class CameraShotSettingsTest {
         assertEquals("kodak_portra_400",state.filmProfile)
         assertFalse(state.scanFilm)
     }
+
+    @Test fun newDefaultEdgeFollowsCompositionWhileOldPhotoRecipeKeepsItsGate() {
+        val oldPreset = CameraOutputPreset(true, "135").encode().apply { remove("preserveComposition") }
+        assertTrue(CameraOutputPreset.decode(oldPreset)!!.preserveComposition)
+        assertFalse(CameraOutputPreset.decode(oldPreset, legacyPreserveComposition = false)!!.preserveComposition)
+        val state = ParamsState()
+        CameraOutputPreset(true,"135").applyTo(state)
+        assertTrue(state.filmEdge.preserveComposition)
+        state.cameraJpegBaseOnly = true
+        val saved = Presets.encode(state)
+        val reopened = ParamsState()
+        Presets.decode(saved,reopened)
+        assertTrue(reopened.filmEdge.preserveComposition)
+        assertTrue(reopened.cameraJpegBaseOnly)
+        Presets.decodeLook(Presets.encode(ParamsState()),reopened)
+        assertTrue(reopened.cameraJpegBaseOnly)
+        val legacy = Presets.encode(state)
+        legacy.getJSONObject("camera").getJSONObject("filmEdge").remove("preserveComposition")
+        legacy.getJSONObject("camera").remove("captureJpegBaseOnly")
+        Presets.decode(legacy,reopened)
+        assertFalse(reopened.filmEdge.preserveComposition)
+        assertFalse(reopened.cameraJpegBaseOnly)
+    }
+
 }

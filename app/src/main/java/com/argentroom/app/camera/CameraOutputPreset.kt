@@ -23,6 +23,8 @@ internal data class CameraOutputPreset(
     val headroomEv: Float? = null,
     /** Set once for the actual admitted shutter, not rerolled during retry/recovery. */
     val frameSeed: Int = 1,
+    val preserveComposition: Boolean = true,
+    val reconstructJpegHdr: Boolean = false,
 ) {
     val canStamp: Boolean get() = !filmEdge || format in stampFormats
 
@@ -44,6 +46,7 @@ internal data class CameraOutputPreset(
             fog = fog,
             leaks = leaks,
             frameSeed = frameSeed,
+            preserveComposition = preserveComposition,
             dateActive = date || nativeData,
             dateStyle = if (nativeData && !date) "data" else if (dotDate) "dots" else "lcd",
             dateWithData = nativeData && date,
@@ -66,6 +69,8 @@ internal data class CameraOutputPreset(
         put("filmEdge", filmEdge); put("format", format); put("mode", mode)
         put("fog", fog.toDouble()); put("leaks", leaks.toDouble())
         put("stamp", stamp.name); put("dotDate", dotDate); put("frameSeed", frameSeed)
+        put("preserveComposition", preserveComposition)
+        if (reconstructJpegHdr) put("reconstructJpegHdr", true)
         put("halation", halation?.toDouble() ?: JSONObject.NULL)
         put("headroomEv", headroomEv?.toDouble() ?: JSONObject.NULL)
     }
@@ -74,7 +79,7 @@ internal data class CameraOutputPreset(
         private val stampFormats = setOf("135", "135_half", "120_645", "120_6x6",
             "120_6x7", "120_6x8", "120_6x9")
 
-        fun decode(value: JSONObject): CameraOutputPreset? = runCatching {
+        fun decode(value: JSONObject, legacyPreserveComposition: Boolean = true): CameraOutputPreset? = runCatching {
             require(value.getInt("version") == 1)
             fun optionalFloat(key: String): Float? {
                 require(value.has(key))
@@ -85,6 +90,8 @@ internal data class CameraOutputPreset(
                 value.getDouble("fog").toFloat(), value.getDouble("leaks").toFloat(),
                 CameraStamp.valueOf(value.getString("stamp")), value.getBoolean("dotDate"),
                 optionalFloat("halation"), optionalFloat("headroomEv"), value.getInt("frameSeed"),
+                value.optBoolean("preserveComposition", legacyPreserveComposition),
+                value.optBoolean("reconstructJpegHdr", false),
             ).takeIf { it.valid() }
         }.getOrNull()
     }

@@ -1444,7 +1444,8 @@ internal fun EditorScreen(
                 val started = System.nanoTime()
                 val result = try {
                     Result.success(withContext(dispatchers.default) {
-                        loadSourceCachedForPreview(session.params.previewMaxSize.coerceAtLeast(256)).use { lease ->
+                        loadSourceCachedForPreview(cropAwarePreviewSourceEdge(session.params.previewMaxSize.coerceAtLeast(256),
+                            session.params.crop, session.params.cropSize)).use { lease ->
                             com.argentroom.app.silverphase.SpLatitudeMeter.measure(e, lease.image, p)
                         }
                     })
@@ -1760,7 +1761,11 @@ internal fun EditorScreen(
                     key(detailsUri, detailsOwner) {
                         com.argentroom.app.silverphase.SpExportStatus(
                             fileName = sourceName,
-                            pixelSize = dimensions,
+                            pixelSize = if (dimensions != null && state.crop && preview != null) {
+                                val shown = preview
+                                if (shown != null) ctx.getString(R.string.sp_crop_source_preview,
+                                    dimensions, shown.width, shown.height) else dimensions
+                            } else dimensions,
                             idleText = spStatusText,
                             exporting = exportInFlight,
                             fractions = ExportWorkRuntime.progress,

@@ -83,4 +83,18 @@ class RawDecodeMemoryFallbackTest {
         decodeRawWithMemoryFallback(16384, clean) { _, _ -> Unit }
         assertFalse("a first-try decode is not degraded", clean.get())
     }
+
+    @Test fun newCropDetailPreviewTriesFullRawThenHonestHalfFallback() {
+        val degraded = java.util.concurrent.atomic.AtomicBoolean(false)
+        val calls = mutableListOf<Pair<Int,Boolean>>()
+        val result = decodeRawWithMemoryFallback(3072,degraded,preferFullResolutionPreview=true) { edge, half ->
+            calls += edge to half
+            if (!half) throw OutOfMemoryError("test budget")
+            123
+        }
+        assertEquals(123,result)
+        assertEquals(listOf(3072 to false,3072 to true),calls)
+        assertTrue(degraded.get())
+    }
+
 }

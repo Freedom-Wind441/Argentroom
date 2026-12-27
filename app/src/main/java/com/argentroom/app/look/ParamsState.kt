@@ -89,6 +89,8 @@ class ParamsState {
     var filmEdge by mutableStateOf(FilmEdgeParams())
     /** Per-negative camera output choice; not a native parameter or a look to paste. */
     internal var cameraOutputFrame by mutableStateOf<FrameSpec?>(null)
+    /** Source-specific: the actual camera JPEG base, not a global film look. */
+    internal var cameraJpegBaseOnly by mutableStateOf(false)
     internal var filmEdgeCapture by mutableStateOf(FilmEdgeCapture())
     private val enlargerGroup = mutableStateOf(EnlargerUiParams())
     private val preflashGroup = mutableStateOf(PreflashUiParams())
@@ -465,6 +467,7 @@ class ParamsState {
         display = displayGroup.value,
         cameraDiffusion = cameraDiffusionState.value,
         printDiffusion = printDiffusionState.value,
+        cameraJpegBaseOnly = cameraJpegBaseOnly,
     )
 
     /** Reset to the engine defaults for the given profile pair. */

@@ -8,7 +8,7 @@ import com.argentroom.engine.ColorSpace
  * Kotlin grade, local mask or tagged wide-gamut/scene-linear display conversion.
  * Keep the normal native+graded bitmap for those cases; export/Vulkan is unaffected. */
 internal fun ParamsState.cubeCanShowActiveGrade(): Boolean =
-    !filmEdge.spatial && !filmicLc && saturation == 0f && vibrance == 0f &&
+    !crop && !filmEdge.spatial && !filmicLc && saturation == 0f && vibrance == 0f &&
         gamutCompress == 0f && localAdjustments.isEmpty() &&
         outputColorSpace == ColorSpace.SRGB && savingCctfEncoding
 

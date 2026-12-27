@@ -5831,6 +5831,16 @@ spk_status spk_simulate_preview_cancellable(spk_engine* eng, const spk_image* in
     p = &pp;
     int max_size = p->preview_max_size > 0 ? p->preview_max_size : 640;
     int longest = in->width > in->height ? in->width : in->height;
+    if (p->crop != 0 && std::isfinite(p->crop_size[0]) && std::isfinite(p->crop_size[1])) {
+        const double extent = std::max(
+            std::min(double(p->crop_size[0]), double(in->width) / longest),
+            std::min(double(p->crop_size[1]), double(in->height) / longest));
+        if (extent > 0.0 && extent < 1.0 && max_size <= 4096) {
+            // Resize the complete metering frame only enough to retain the
+            // requested real crop samples; the simulation crops exactly once.
+            max_size = int(std::min(4096.0, std::ceil(double(max_size) / extent)));
+        }
+    }
     if (longest <= max_size) {
         // Already small enough: run the full simulate on the original.
         return timing.finish(spk_simulate_cancellable(

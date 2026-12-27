@@ -835,6 +835,7 @@ bool marshal_params(JNIEnv* env, jobject params, spk_params* out, ParamStorage* 
             read_edge_string("getDateStyle", store->date_imprint_style, out->date_imprint_style);
             read_edge_string("getDateCorner", store->date_imprint_corner, out->date_imprint_corner);
             read_bool_i32(env, edge, "getActive", &out->overscan_active);
+            read_bool_i32(env, edge, "getPreserveComposition", &out->overscan_preserve_composition);
             read_bool_i32(env, edge, "getDateActive", &out->date_imprint_active);
             read_int(env, edge, "getCameraSeed", &out->overscan_camera_seed);
             read_int(env, edge, "getFrameSeed", &out->overscan_frame_seed);

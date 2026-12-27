@@ -42,7 +42,7 @@ internal fun editorStockPreviewHost(
     request = vm::request,
     open = open@{ owner ->
         if (sourceUri == null || !canOpen()) return@open
-        val fullEdge = state.previewMaxSize.coerceAtLeast(256)
+        val fullEdge = cropAwarePreviewSourceEdge(state.previewMaxSize.coerceAtLeast(256), state.crop, state.cropSize)
         val snapshot = runCatching { cachedSourceDecodeRequest(sourceCache, fullEdge) }
             .getOrNull() ?: return@open
         if (snapshot.ticket.request.uri != sourceUri) return@open
@@ -257,7 +257,7 @@ internal fun editorPresetPreviewHost(
     request = vm::request,
     open = open@{ owner ->
         if (sourceUri == null || !canOpen()) return@open
-        val fullEdge = state.previewMaxSize.coerceAtLeast(256)
+        val fullEdge = cropAwarePreviewSourceEdge(state.previewMaxSize.coerceAtLeast(256), state.crop, state.cropSize)
         val snapshot = runCatching { cachedSourceDecodeRequest(sourceCache, fullEdge) }
             .getOrNull() ?: return@open
         if (snapshot.ticket.request.uri != sourceUri) return@open

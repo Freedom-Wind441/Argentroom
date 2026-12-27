@@ -43,12 +43,16 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          # Retire optional AI masks, retain the old recipe payload and actual
-          # non-AI local adjustment compositor. No model or native inference tests.
+          # Changed surfaces only: actual Android compile, camera capture and
+          # editor proxy/gesture, source pixel contracts and ownership.
           ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
-            --tests '*MaskSemanticTest' --tests '*MasksRoundTripTest' \
-            --tests '*MaskIntegrityTest' --tests '*FramingTurnTest' \
-            --tests '*PresetFramingTest' --tests '*RetiredSkinCacheTest' --stacktrace
+            --tests '*CameraCaptureQualityTest' --tests '*CameraShotSettingsTest' \
+            --tests '*SpCameraSessionPolicyTest' --tests '*CameraOutputRecipesUiTest' \
+            --tests '*SpEditorChromeUiTest' --tests '*EditorFitProofTest' \
+            --tests '*CropBoxTest' --tests '*RawDecodeMemoryFallbackTest' \
+            --tests '*PrerenderFlightTest' --tests '*PrerenderMemoryGateTest' \
+            --tests '*RenderPayloadCacheTest' --tests '*ExportReusePolicyTest' \
+            --tests '*UltraHdrInputTest' --tests '*BitmapInputProfileTest' --stacktrace
       - name: Upload screenshots and actual results bound to this commit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

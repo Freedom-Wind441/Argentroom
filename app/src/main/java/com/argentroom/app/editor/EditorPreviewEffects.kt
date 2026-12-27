@@ -99,20 +99,23 @@ internal fun EditorPreviewEffects(
         // preview is a "full" reprint (MobileEngine spk_reprint "full"). Drafts have a
         // separate policy; C06 skipped both here and lost the CineStill halo until zoom.
         val params = state.toParams()
+        val renderParams = if (toolVm.current.cropOpen) {
+            params.withoutCrop().copy(camera = params.camera.copy(
+                filmEdge = com.argentroom.engine.FilmEdgeParams(),
+            ))
+        } else params
+        val decodeEdge = cropAwarePreviewSourceEdge(fullEdge, renderParams.io.crop, renderParams.io.cropSize)
         return GradeCache.Key(
-            engineParams = if (toolVm.current.cropOpen) {
-                params.withoutCrop().copy(camera = params.camera.copy(
-                    filmEdge = com.argentroom.engine.FilmEdgeParams(),
-                ))
-            } else params,
+            engineParams = renderParams,
             decode = GradeCache.DecodeKey(
                 uri = sourceUri?.toString(), kind = sourceKind.name,
                 whiteBalance = state.rawWhiteBalance, temperature = state.rawTemperature,
                 tint = state.rawTint, creativeTemp = state.creativeWbTemp,
                 creativeTint = state.creativeWbTint, filmBalance = filmBalance,
-                rotationDegrees = rotation.degrees, maxEdge = fullEdge,
+                rotationDegrees = rotation.degrees, maxEdge = decodeEdge,
                 hotPixels = state.rawHotPixels, chromaNoise = state.rawChromaNoise,
                 straightenDegrees = state.straightenDegrees,
+                jpegBaseOnly = state.cameraJpegBaseOnly,
             ),
         )
     }

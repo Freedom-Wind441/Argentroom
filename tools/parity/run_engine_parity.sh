@@ -73,6 +73,7 @@ TESTS=(
   "test_lut_accel|$G"
   "test_lut_cache_e2e|$ASSET|tests/scan_portra_input_rgb.f64"
   "test_density_memo_leases|$ASSET"
+  "test_camera_composition_fit|$ASSET"
   "test_scanner_lut_e2e|$ASSET|$G/scan_portra|tests/scan_portra_input_rgb.f64"
   "test_enlarger_lut_e2e|$ASSET|$G/print_portra|tests/scan_portra_input_rgb.f64"
   "test_output_spaces|$ASSET/profiles/kodak_portra_400.json|$G/scan_portra|$CPP/tests"

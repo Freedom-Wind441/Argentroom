@@ -154,9 +154,13 @@ object Presets {
             remove("cropSize")
             remove("straighten")
         }
-        look.optJSONObject("camera")?.remove("captureOutputFrame")
+        look.optJSONObject("camera")?.apply { remove("captureOutputFrame"); remove("captureJpegBaseOnly") }
         val captureFrame = into.cameraOutputFrame
-        try { fromJson(look, into) } finally { into.cameraOutputFrame = captureFrame }
+        val captureJpeg = into.cameraJpegBaseOnly
+        try { fromJson(look, into) } finally {
+            into.cameraOutputFrame = captureFrame
+            into.cameraJpegBaseOnly = captureJpeg
+        }
     }
 
     /**
@@ -461,6 +465,7 @@ object Presets {
                 put("rolloff", s.sceneLatitudeRolloff.toDouble())
                 put("maxLift", s.sceneLatitudeMaxLift.toDouble())
             })
+            if (s.cameraJpegBaseOnly) put("captureJpegBaseOnly", true)
             s.cameraOutputFrame?.let { outputFrame ->
                 put("captureOutputFrame", JSONObject().apply {
                     put("style", outputFrame.style.name)
@@ -473,6 +478,7 @@ object Presets {
                 put("format", edge.format)
                 put("mode", edge.mode)
                 put("gate", edge.gate)
+                if (edge.preserveComposition) put("preserveComposition", true)
                 put("holes", edge.holes)
                 put("carrier", edge.carrier)
                 put("cameraSeed", edge.cameraSeed)
@@ -687,7 +693,10 @@ object Presets {
     }
 
     private fun applyJson(o: JSONObject, s: ParamsState) {
-        if (o.has("filmProfile")) s.cameraOutputFrame = null
+        if (o.has("filmProfile")) {
+            s.cameraOutputFrame = null
+            s.cameraJpegBaseOnly = false
+        }
         s.filmProfile = o.optString("filmProfile", s.filmProfile)
         s.printProfile = o.optString("printProfile", s.printProfile)
         // A whole older recipe means standard development. A category-only
@@ -770,6 +779,8 @@ object Presets {
                 s.sceneLatitudeRolloff = sl.f("rolloff", s.sceneLatitudeRolloff)
                 s.sceneLatitudeMaxLift = sl.f("maxLift", s.sceneLatitudeMaxLift)
             }
+            if (c.has("captureJpegBaseOnly")) s.cameraJpegBaseOnly =
+                c.getBoolean("captureJpegBaseOnly")
             if (c.has("captureOutputFrame")) {
                 val frame = c.getJSONObject("captureOutputFrame")
                 s.cameraOutputFrame = FrameSpec(FilmBorder.valueOf(frame.getString("style")),
@@ -782,6 +793,7 @@ object Presets {
                     format = json.optString("format", edge.format),
                     mode = json.optString("mode", edge.mode),
                     gate = json.optString("gate", edge.gate),
+                    preserveComposition = json.optBoolean("preserveComposition", false),
                     holes = json.optString("holes", edge.holes),
                     carrier = json.optString("carrier", edge.carrier),
                     cameraSeed = json.i("cameraSeed", edge.cameraSeed),

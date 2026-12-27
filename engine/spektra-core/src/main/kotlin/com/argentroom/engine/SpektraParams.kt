@@ -165,6 +165,8 @@ data class FilmEdgeParams(
     val captureDate: String = "",
     val captureData: String = "",
     val aperture: Float = 0f,
+    /** New camera captures preserve composition; old recipes keep fixed gate crop. */
+    val preserveComposition: Boolean = false,
 ) {
     val renderDateText: String
         get() = dateText.ifBlank { if (dateStyle == "data") captureData else captureDate }
