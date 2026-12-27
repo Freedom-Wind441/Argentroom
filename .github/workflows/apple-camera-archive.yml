@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Apple native studio focused camera, archive, proof and JPEG evidence
+name: Apple native adaptive RAW contact-workspace evidence
 on:
   push:
-    branches: ['research/apple-contact-sheet']
+    branches: ['research/apple-contact-workspace']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   archive:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-contact-sheet'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-contact-workspace'
     runs-on: macos-26
     timeout-minutes: 100
     steps:
@@ -35,7 +35,7 @@ jobs:
           bash platform/apple/build-native.sh
           cd platform/apple
           xcodegen generate
-      - name: Build genuine simulator and seed verified original
+      - name: Build genuine simulator app and validate its bundle
         id: simulator_build
         timeout-minutes: 35
         run: |
@@ -53,38 +53,21 @@ jobs:
           SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
           test -n "$SIM_APP"
           python3 verify-bundle.py "$SIM_APP"
-          xcrun simctl install "$DEVICE" "$SIM_APP"
-          DATA="$(xcrun simctl get_app_container "$DEVICE" com.argentroom.app data)"
-          test -d "$DATA"
-          mkdir -p "$DATA/Documents/Argentroom Originals"
-          cp ArgentroomTests/Fixtures/iphone_xs.dng "$DATA/Documents/Argentroom Originals/Argentroom-3F17A397-BA3F-42E8-8A25-63030FA40002.dng"
-          shasum -a 256 "$DATA/Documents/Argentroom Originals/Argentroom-3F17A397-BA3F-42E8-8A25-63030FA40002.dng" | tee build/seed-original.sha256.txt
-          grep -q '^50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 ' build/seed-original.sha256.txt
-      - name: Actual iPhone camera control, archive, contact and renderer tests
+      - name: Actual iPhone contact cards, layout policy and native wipe regressions
         timeout-minutes: 35
         run: |
           set -euo pipefail
           cd platform/apple
           DEVICE="$(cat build/camera-device.txt)"
-          if xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
+          xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
             -resultBundlePath build/CameraArchiveTests.xcresult -parallel-testing-enabled NO \
-            -only-testing:ArgentroomTests/CameraArchiveTests \
-            -only-testing:ArgentroomTests/CameraCapturePolicyTests \
-            -only-testing:ArgentroomTests/CameraOriginalStoreTests \
             -only-testing:ArgentroomTests/StudioContactSheetTests \
-            -only-testing:ArgentroomTests/NativeRendererTests \
-            -only-testing:ArgentroomTests/JPEGColorTests \
-            -only-testing:ArgentroomTests/NativeCropTests \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneReopenLegacyCameraOriginal \
+            -only-testing:ArgentroomTests/StudioLayoutTests \
+            -only-testing:ArgentroomTests/PhotoWipeTests \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneRealContactSheetAppliesOnlyConfirmedStock \
-            CODE_SIGNING_ALLOWED=NO | tee build/camera-test.log; then result=0; else result=$?; fi
-          # Opening a selected old original must not edit the Files copy.
-          DATA="$(xcrun simctl get_app_container "$DEVICE" com.argentroom.app data)"
-          shasum -a 256 "$DATA/Documents/Argentroom Originals/Argentroom-3F17A397-BA3F-42E8-8A25-63030FA40002.dng" | tee build/reopened-original.sha256.txt
-          grep -q '^50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 ' build/reopened-original.sha256.txt
-          exit "$result"
-      - name: Actual iPad contact workspace rotation (new UI only)
+            CODE_SIGNING_ALLOWED=NO | tee build/camera-test.log
+      - name: Actual iPad RAW contact loupe and adaptive selection
         # A distinct platform's real test should still run if an iPhone
         # assertion fails after the actual app/test bundle compiled. The
         # job remains failed, with both assertions recorded independently.
@@ -99,11 +82,24 @@ jobs:
           printf '%s\n' "$DEVICE" > build/contact-ipad-device.txt
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
-          xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
+          SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
+          test -n "$SIM_APP"
+          xcrun simctl install "$DEVICE" "$SIM_APP"
+          DATA="$(xcrun simctl get_app_container "$DEVICE" com.argentroom.app data)"
+          NAME='Argentroom-3F17A397-BA3F-42E8-8A25-63030FA40002.dng'
+          mkdir -p "$DATA/Documents/Argentroom Originals"
+          cp ArgentroomTests/Fixtures/iphone_xs.dng "$DATA/Documents/Argentroom Originals/$NAME"
+          shasum -a 256 "$DATA/Documents/Argentroom Originals/$NAME" | tee build/ipad-seed-original.sha256.txt
+          grep -q '^50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 ' build/ipad-seed-original.sha256.txt
+          if xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
             -resultBundlePath build/ContactIPadTests.xcresult -parallel-testing-enabled NO \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPadContactSheetRetainsProofSelectionAcrossRotation \
-            CODE_SIGNING_ALLOWED=NO | tee build/contact-ipad-test.log
+            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPadActualRAWContactLoupePreservesWipeAndRecipe \
+            CODE_SIGNING_ALLOWED=NO | tee build/contact-ipad-test.log; then result=0; else result=$?; fi
+          DATA="$(xcrun simctl get_app_container "$DEVICE" com.argentroom.app data)"
+          shasum -a 256 "$DATA/Documents/Argentroom Originals/$NAME" | tee build/ipad-reopened-original.sha256.txt
+          grep -q '^50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 ' build/ipad-reopened-original.sha256.txt
+          exit "$result"
       - name: Real UI and result evidence
         if: always()
         run: |
@@ -127,7 +123,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: apple-native-studio-focused-${{ github.sha }}
+          name: apple-contact-workspace-${{ github.sha }}
           path: |
             platform/apple/build/camera-*.log
             platform/apple/build/camera-*.txt

@@ -169,6 +169,51 @@ final class StudioAdaptiveTests:XCTestCase {
         let original=app.buttons["film.fujifilm_velvia_100"].firstMatch
         XCTAssertTrue(original.waitForExistence(timeout:12));XCTAssertTrue(original.isSelected,"Closing without confirmation must not alter the current film")
     }
+    @MainActor func testIPadActualRAWContactLoupePreservesWipeAndRecipe()throws{
+        guard UIDevice.current.userInterfaceIdiom == .pad else{throw XCTSkip("iPad RAW contact workspace")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .landscapeLeft;app.launch()
+        let library=app.buttons["open-studio-projects"]
+        XCTAssertTrue(library.waitForExistence(timeout:12));library.tap()
+        let archiveTab=app.buttons.matching(NSPredicate(format:"label == %@ OR label BEGINSWITH %@","相机原片","原片 ")).firstMatch
+        if archiveTab.waitForExistence(timeout:8),archiveTab.isHittable,!archiveTab.isSelected{archiveTab.tap()}
+        let original=app.buttons["camera-original.3F17A397-BA3F-42E8-8A25-63030FA40002"]
+        XCTAssertTrue(original.waitForExistence(timeout:20));XCTAssertTrue(original.isHittable);original.tap()
+        let verified=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","SHA-256 50bc64ee8cfb")).firstMatch
+        XCTAssertTrue(verified.waitForExistence(timeout:90))
+        let show=app.buttons["open-contact-sheet"]
+        XCTAssertTrue(show.waitForExistence(timeout:12));XCTAssertTrue(show.isHittable);show.tap()
+        let current=app.staticTexts["contact-original-film"]
+        XCTAssertTrue(current.waitForExistence(timeout:12));XCTAssertTrue(current.label.contains("Velvia 100"))
+        let portra=app.buttons["contact-stock.kodak_portra_400"]
+        XCTAssertTrue(portra.waitForExistence(timeout:15))
+        expectation(for:NSPredicate(format:"enabled == true"),evaluatedWith:portra);waitForExpectations(timeout:90)
+        XCTAssertTrue(portra.isHittable,"The larger film card remains reachable in landscape")
+        portra.tap();XCTAssertTrue(portra.isSelected)
+        let slider=app.sliders["contact-proof-wipe"]
+        XCTAssertTrue(slider.waitForExistence(timeout:12));XCTAssertTrue(slider.isHittable)
+        slider.adjust(toNormalizedSliderPosition:0.65)
+        let retained=slider.value as? String
+        XCTAssertNotNil(retained)
+        let largeProof=app.images.matching(NSPredicate(format:"label == %@","左侧当前胶片，右侧待应用试片")).firstMatch
+        XCTAssertTrue(largeProof.waitForExistence(timeout:10))
+        XCTAssertGreaterThan(largeProof.frame.width,240,"The comparison actually occupies a large native photo viewport")
+        XCTAssertTrue(current.label.contains("Velvia 100"),"Inspection must not apply a film")
+        let wide=XCTAttachment(screenshot:XCUIScreen.main.screenshot());wide.name="iPad-actual-RAW-contact-loupe-landscape";wide.lifetime = .keepAlways;add(wide)
+        let toggle=app.buttons["contact-compare-toggle"]
+        XCTAssertTrue(toggle.isHittable);toggle.tap()
+        expectation(for:NSPredicate(format:"exists == false"),evaluatedWith:slider);waitForExpectations(timeout:8)
+        toggle.tap();XCTAssertTrue(slider.waitForExistence(timeout:8));XCTAssertEqual(slider.value as? String,retained)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(slider.waitForExistence(timeout:12));XCTAssertEqual(slider.value as? String,retained)
+        XCTAssertTrue(portra.waitForExistence(timeout:12));XCTAssertTrue(portra.isSelected)
+        XCTAssertTrue(current.label.contains("Velvia 100"))
+        let vertical=XCTAttachment(screenshot:XCUIScreen.main.screenshot());vertical.name="iPad-actual-RAW-contact-loupe-portrait";vertical.lifetime = .keepAlways;add(vertical)
+        app.buttons["close-contact-sheet"].tap()
+        let search=app.textFields["film-search"]
+        XCTAssertTrue(search.waitForExistence(timeout:12));search.tap();search.typeText("Velvia 100")
+        let selected=app.buttons["film.fujifilm_velvia_100"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout:12));XCTAssertTrue(selected.isSelected)
+    }
     @MainActor func testIPadPortraitLandscapeRetainsSelectedStock() throws{
         guard UIDevice.current.userInterfaceIdiom == .pad else {throw XCTSkip("iPad adaptive test")}
         let app=XCUIApplication()

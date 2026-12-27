@@ -16,6 +16,25 @@ final class StudioLayoutTests:XCTestCase {
             }
         }
     }
+    func testContactWorkspaceUsesRealWindowAndLargeText(){
+        XCTAssertEqual(StudioContactLayout.resolve(width:390,height:720,accessibility:false),
+                       StudioContactLayout(focused:false,split:false,columns:2,proofHeight:0))
+        let portrait=StudioContactLayout.resolve(width:1032,height:1270,accessibility:false)
+        XCTAssertTrue(portrait.focused);XCTAssertFalse(portrait.split);XCTAssertEqual(portrait.columns,3)
+        let landscape=StudioContactLayout.resolve(width:1376,height:920,accessibility:false)
+        XCTAssertTrue(landscape.split);XCTAssertTrue(landscape.focused);XCTAssertEqual(landscape.columns,2)
+        XCTAssertEqual(landscape.proofHeight,440)
+        for w in [320.0,480,600,759,760,900,1032,1119,1120,1376] {
+            for h in [300.0,419,420,500,900,1200] {
+                let layout=StudioContactLayout.resolve(width:w,height:h,accessibility:false)
+                XCTAssertTrue((1...3).contains(layout.columns))
+                XCTAssertTrue(!layout.split || (layout.focused && w>=1120 && w>h*1.12))
+                XCTAssertTrue(layout.focused ? (225...440).contains(layout.proofHeight) : layout.proofHeight==0)
+                XCTAssertEqual(StudioContactLayout.resolve(width:w,height:h,accessibility:true),
+                               StudioContactLayout(focused:false,split:false,columns:1,proofHeight:0))
+            }
+        }
+    }
     func testTemporaryClippingAndDragShareSameVisibleOrigin(){
         let clipped=StudioPanelWidth(saved:390,lower:260,upper:368)
         XCTAssertEqual(clipped.width(0),368)
