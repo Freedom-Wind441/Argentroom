@@ -190,4 +190,46 @@ class CameraPortableProjectTest {
         assertTrue(runCatching { app.contentResolver.delete(original,null,null) }.isFailure)
         assertArrayEquals(bytes,file(original).readBytes())
     }
+    /** CI supplies a pinned real CC0 camera DNG, not a generated TIFF header.
+     * The artifact is the actual Android export path's output; other platforms
+     * consume these bytes, not a locally reconstructed imitation. */
+    @Test fun actualAndroidPortableArtifactFromLicensedCameraDng() {
+        val input=System.getenv("ARGENTROOM_PROJECT_DNG")
+        val result=System.getenv("ARGENTROOM_PROJECT_PROOF")
+        org.junit.Assume.assumeTrue("external licensed proof not supplied",input!=null&&result!=null)
+        val fixture=File(checkNotNull(input))
+        val expect="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        fun fileDigest(f:File)=f.inputStream().use { checkNotNull(cameraPayloadSha256(it,f.length()) {true}) }
+        assertEquals(expect,fileDigest(fixture))
+        val capture=SpCameraStorage.newCapture(app,1720000123456L)
+        fixture.inputStream().use { i -> capture.dng.outputStream().use { o -> i.copyTo(o,65536) } }
+        val source=SpCameraStorage.uriFor(app,capture.retainDngOnly())
+        val state=ParamsState().apply {
+            filmProfile="kodak_portra_400"; printProfile="kodak_2383"
+            exposureCompensationEv=.5f; cameraToneShadows=25f; cameraToneHighlights=-15f
+            grainActive=false; halHalationAmount=.75f; halationHeadroomEv=3f
+            rawWhiteBalance=com.argentroom.libraw.WhiteBalance.CUSTOM
+            rawTemperature=4200f;rawTint=1.15f
+        }
+        val saved=Presets.toJsonString(state)
+        assertTrue(Recipes.saveJson(app,checkNotNull(Recipes.keyFor(source)),saved,file(source).name,0))
+        val (packageFile,uri)=destination("actual-android-cc0.argentroom")
+        assertEquals(CameraProjectCodec.RecipeState.EDITED,CameraPortableProject.export(app,source,uri))
+        val restored=CameraPortableProject.restore(app,uri)
+        val loaded=ParamsState()
+        assertTrue(Recipes.load(app,Recipes.keyFor(restored),loaded))
+        assertEquals(saved,Presets.toJsonString(loaded))
+        assertEquals(expect,fileDigest(file(restored)))
+        val out=File(checkNotNull(result)).apply {mkdirs()}
+        val project=File(out,"android-actual-cc0.argentroom")
+        packageFile.copyTo(project,overwrite=false)
+        assertEquals(fileDigest(packageFile),fileDigest(project))
+        File(out,"android-project-evidence.json").writeText(org.json.JSONObject()
+            .put("sourceLicence","CC0-1.0").put("sourceSha256",expect)
+            .put("sourceBytes",fixture.length()).put("packageSha256",fileDigest(project))
+            .put("packageBytes",project.length()).put("savedRecipe",Presets.parseImportJson(saved))
+            .put("manualRotationDeg",0).toString(2))
+        assertEquals(expect,fileDigest(fixture))
+    }
+
 }

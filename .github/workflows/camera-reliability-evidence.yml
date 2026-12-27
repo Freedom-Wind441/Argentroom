@@ -76,6 +76,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/heads/research/camera-portable-project ]]; then
+            # Actual CC0 iPhone XS Bayer sensor source from raw.pixls.us.
+            mkdir -p "$RUNNER_TEMP/portable-dng" "$GITHUB_WORKSPACE/app/build/reports/desk-proofs"
+            export ARGENTROOM_PROJECT_DNG="$RUNNER_TEMP/portable-dng/iphone_xs.dng"
+            export ARGENTROOM_PROJECT_PROOF="$GITHUB_WORKSPACE/app/build/reports/desk-proofs"
+            curl -fL --retry 3 --connect-timeout 30 --max-time 240 'https://raw.pixls.us/getfile.php/3372/nice/Apple%20-%20iPhone%20XS%20-%2016bit%20%284%3A3%29.dng' -o "$ARGENTROOM_PROJECT_DNG"
+            echo "50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6  $ARGENTROOM_PROJECT_DNG" | sha256sum -c -
             ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
               --tests '*CameraPortableProjectTest' --tests '*CameraOriginalArchiveTest' \
               --tests '*CameraOriginalContinuityTest' --tests '*CameraPrintLedgerTest' \
