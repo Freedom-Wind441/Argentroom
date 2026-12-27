@@ -48,7 +48,7 @@ struct StudioView:View {
                         Label("导入照片",systemImage:"photo.on.rectangle.angled")
                     }.disabled(studio.exporting)
                     Button{camera=true}label:{Image(systemName:"camera")}.accessibilityLabel("拍摄")
-                        .disabled(studio.exporting||!UIImagePickerController.isSourceTypeAvailable(.camera))
+                        .disabled(studio.exporting || !UIImagePickerController.isSourceTypeAvailable(.camera))
                 }
                 ToolbarItem(placement:.topBarTrailing){
                     Button{studio.export(maxPixels:maxPixels)}label:{Label("出片",systemImage:"square.and.arrow.up")}
