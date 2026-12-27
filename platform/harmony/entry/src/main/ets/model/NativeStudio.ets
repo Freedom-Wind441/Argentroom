@@ -13,6 +13,7 @@ import { CameraProjects, PortableCameraDocument } from './CameraProjects';
 import { NativeProjects, LocalProject, LocalSource } from './NativeProjects';
 import { jpegOrientation } from './JPEGOrientation';
 import { mustUseRAW } from './PhotoKind';
+import { CaptureVault, CapturedSource } from './CaptureVault';
 
 export interface StockFieldNote {
   basis:string;
@@ -48,6 +49,8 @@ export interface Document {
   sha256: string;
   raw: boolean;
   retainedCapture: boolean;
+  captureRecovered?:boolean;
+  captureFormat?:string;
   portable?: CameraProjectProjection;
   portableNote?: string;
   portableID?: string;
@@ -121,9 +124,10 @@ export class NativeStudio {
   private prepared = false;
   private projects: CameraProjects;
   private localProjects: NativeProjects;
+  private captureVault:CaptureVault;
   private cropRaster?: Raster;
   private cropRasterKey: string = '';
-  constructor(context: common.UIAbilityContext) { this.context = context; this.projects=new CameraProjects(context.filesDir);this.localProjects=new NativeProjects(context.filesDir); }
+  constructor(context: common.UIAbilityContext) { this.context = context; this.projects=new CameraProjects(context.filesDir);this.localProjects=new NativeProjects(context.filesDir);this.captureVault=new CaptureVault(context.filesDir); }
   async prepare(): Promise<Materials> {
     const rm = this.context.resourceManager;
     let manifest = JSON.parse(buffer.from(await rm.getRawFileContent('asset-manifest.json')).toString('utf8')) as AssetManifest;
@@ -184,7 +188,7 @@ export class NativeStudio {
       let result = await cameraPicker.pick(this.context, [cameraPicker.PickerMediaType.PHOTO],
         { cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK, saveUri: uri });
       if (result.resultCode !== 0) { return undefined; }
-      if (fileIo.statSync(path).size > 0) { return await this.openCaptured(name); }
+      if (fileIo.statSync(path).size > 0) { return this.captureDocument(await this.captureVault.seal(name)); }
       if (result.resultUri.length === 0) { return undefined; }
       return await this.copyOriginal(result.resultUri, true);
     } finally {
@@ -238,12 +242,14 @@ export class NativeStudio {
     if (id.startsWith('native:')) { return this.localProjectDocument(await this.localProjects.reopen(id.substring(7))); }
     if (id.startsWith('project:')) { return this.projectDocument(await this.projects.reopen(id.substring(8))); }
     if (!/^[a-zA-Z0-9._-]{1,200}$/.test(id) || id === '.' || id === '..') { throw new Error('非法原片标识'); }
-    const path = this.context.filesDir + '/camera-originals/' + id;
-    const stat = await fileIo.stat(path);
-    if (!stat.isFile() || stat.size < 1 || stat.size > 512 * 1024 * 1024) { throw new Error('原片尺寸不受支持'); }
-    const digest = await readDigest(path);
-    if (await readDigest(path) !== digest) { throw new Error('原片读取期间发生变化'); }
-    return { path: path, name: id, sha256: digest, raw: await classifyOriginal(path,id), retainedCapture: true };
+    return this.captureDocument(await this.captureVault.open(id));
+  }
+  private captureDocument(record:CapturedSource):Document{
+    return {path:this.captureVault.path(record.id),name:record.name,sha256:record.sha256,
+      raw:record.raw,retainedCapture:true,captureRecovered:record.recovered,captureFormat:record.format};
+  }
+  async retainNativeCapture(data:ArrayBuffer,reportedName:string):Promise<Document>{
+    return this.captureDocument(await this.captureVault.retainBytes(data,reportedName));
   }
   private async copyOriginal(uri: string, retainedCapture: boolean = false): Promise<Document> {
     let name = new fileUri.FileUri(uri).name;
@@ -269,15 +275,26 @@ export class NativeStudio {
           await md.update({ data: bytes });
           writeAll(dst.fd, bytes);
         }
+        if(retainedCapture){fileIo.fsyncSync(dst.fd);}
       } finally { fileIo.closeSync(dst); }
       let digest = bytesToHex((await md.digest()).data);
       if (total === 0 || await readDigest(destination) !== digest) { throw new Error('原片校验失败'); }
+      if(retainedCapture){
+        published=true;
+        const id=destination.substring(destination.lastIndexOf('/')+1);
+        return this.captureDocument(await this.captureVault.seal(id,digest,false,name));
+      }
       const raw = await classifyOriginal(destination,name);
-      published = true;
-      return { path: destination, name: name, sha256: digest, raw: raw, retainedCapture: retainedCapture };
+      published=true;
+      return { path: destination, name: name, sha256: digest, raw: raw, retainedCapture: false };
     } finally {
       fileIo.closeSync(source);
-      if (!published && fileIo.accessSync(destination)) { fileIo.unlinkSync(destination); }
+      if(!published&&fileIo.accessSync(destination)){
+        // A camera provider may have granted only one original URI. Keep
+        // nonempty interrupted captures as explicit unsealed recovery files.
+        try{if(!retainedCapture||fileIo.statSync(destination).size===0){fileIo.unlinkSync(destination);}}
+        catch(_e){console.warn('Argentroom camera recovery file kept');}
+      }
     }
   }
   discard(document: Document | undefined): void {
@@ -319,21 +336,29 @@ export class NativeStudio {
     const chooser = new picker.DocumentViewPicker(this.context);
     const results = await chooser.save(options);
     if (results.length !== 1) { return false; }
+    const sourceStat=fileIo.lstatSync(document.path);
+    const totalBytes=sourceStat.size;
+    if(!sourceStat.isFile()||sourceStat.isSymbolicLink()||totalBytes<1||totalBytes>512*1024*1024||
+        await readDigest(document.path)!==document.sha256){throw new Error('原片首次封存校验失败');}
+    if(fileIo.statSync(results[0]).size!==0){throw new Error('请选择新的空文件；不会覆盖现有文件。');}
     const source = fileIo.openSync(document.path, fileIo.OpenMode.READ_ONLY);
     try {
-      const target = fileIo.openSync(results[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      const digest = cryptoFramework.createMd('SHA256');
+      const target = fileIo.openSync(results[0], fileIo.OpenMode.WRITE_ONLY);
+      const digest = cryptoFramework.createMd('SHA256');let total=0;
       try {
+        if(fileIo.statSync(target.fd).size!==0){throw new Error('目标已被写入；不会覆盖。');}
         const chunk = new ArrayBuffer(1024 * 1024);
         for (;;) {
           const n = await fileIo.read(source.fd, chunk);
           if (n === 0) { break; }
+          total+=n;if(n<0||total>totalBytes){throw new Error('原片长度发生变化');}
           const bytes = new Uint8Array(chunk, 0, n);
           await digest.update({ data: bytes });
           writeAll(target.fd, bytes);
         }
+        fileIo.fsyncSync(target.fd);
       } finally { fileIo.closeSync(target); }
-      if (bytesToHex((await digest.digest()).data) !== document.sha256) { throw new Error('原片源校验失败'); }
+      if (total!==totalBytes||bytesToHex((await digest.digest()).data) !== document.sha256) { throw new Error('原片源校验失败'); }
       // Document picker provides temporary read/write URI access. Check the
       // user's newly created copy rather than assuming writes were complete.
       if (await readDigest(results[0]) !== document.sha256) { throw new Error('原片副本校验失败'); }
