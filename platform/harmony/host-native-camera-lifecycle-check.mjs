@@ -8,7 +8,7 @@ try{
  const policy=new URL('./entry/src/main/ets/model/NativeCapturePolicy.ets',import.meta.url);
  fs.copyFileSync(policy,path.join(dir,'policy.ts'));
  const shim=`
- export const events=[];export const outputs=[];export const config={failOutput:false,failCapture:false,failRotate:false};
+ export const events=[];export const outputs=[];export const config={failOutput:false,failCapture:false,failRotate:false,failExposure:false,badExposure:false,unsupportedExposure:false};
  export const rear={cameraId:'rear',cameraPosition:1,cameraType:0,connectionType:0,isLogicalCamera:true,lensEquivalentFocalLength:[23]};
  export const tele={cameraId:'tele',cameraPosition:1,cameraType:3,connectionType:0,lensEquivalentFocalLength:[75]};
  export const remote={cameraId:'remote',cameraPosition:1,cameraType:0,connectionType:2};
@@ -21,8 +21,8 @@ try{
   createPhotoOutput(p){let listener;const out={profile:p,on:(e,f)=>{listener=f;events.push('listener.on');},off:(e,f)=>{if(listener===f)listener=undefined;events.push('listener.off');},
     emit:(err,photo)=>listener?.(err,photo),getPhotoRotation(){if(config.failRotate)throw Error('rotation unavailable');return 270;},
     async capture(s){events.push('shutter:'+s.rotation);if(config.failCapture)throw Error('shutter unavailable');},release:async()=>{events.push('photo.release');}};outputs.push(out);return out;},
-  createSession(){return {beginConfig(){events.push('begin');},canAddInput(){return true;},addInput(){events.push('add.input');},canAddOutput(o){return !config.failOutput||!o.profile;},addOutput(){events.push('add.output');},
-   commitConfig:async()=>{events.push('commit');},isFocusModeSupported(){return true;},setFocusMode(){events.push('af');},isExposureModeSupported(){return true;},setExposureMode(){events.push('ae');},
+  createSession(){let ev=0;return {beginConfig(){events.push('begin');},canAddInput(){return true;},addInput(){events.push('add.input');},canAddOutput(o){return !config.failOutput||!o.profile;},addOutput(){events.push('add.output');},
+   commitConfig:async()=>{events.push('commit');},isFocusModeSupported(){return true;},setFocusMode(){events.push('af');},isExposureModeSupported(){return !config.unsupportedExposure;},setExposureMode(){events.push('ae');},getExposureBiasRange(){return config.badExposure?[0]:[-2,2];},getExposureValue(){return ev;},setExposureBias(n){if(config.failExposure)throw Error('EV unsupported');ev=Math.round(n*2)/2;events.push('ev:'+ev);},
    start:async()=>{events.push('start');},stop:async()=>{events.push('stop');},release:async()=>{events.push('session.release');}};}
  };
  export const camera={getCameraManager:()=>cameraManager,CameraPosition:{CAMERA_POSITION_BACK:1,CAMERA_POSITION_FRONT:2,CAMERA_POSITION_FOLD_INNER:3},CameraType:{CAMERA_TYPE_DEFAULT:0,CAMERA_TYPE_WIDE_ANGLE:1,CAMERA_TYPE_ULTRA_WIDE:2,CAMERA_TYPE_TELEPHOTO:3,CAMERA_TYPE_TRUE_DEPTH:4},ConnectionType:{CAMERA_CONNECTION_BUILT_IN:0},SceneMode:{NORMAL_PHOTO:1},FocusMode:{FOCUS_MODE_CONTINUOUS_AUTO:1},ExposureMode:{EXPOSURE_MODE_CONTINUOUS_AUTO:2},QualityLevel:{QUALITY_LEVEL_HIGH:0}};
@@ -33,7 +33,7 @@ try{
  .replace("from '@kit.CameraKit'","from './shim.mjs'").replace("from '@kit.ImageKit'","from './shim.mjs'")
  .replace(/import \{ common \} from '@kit.AbilityKit';\n/,'').replace(/import \{ BusinessError \} from '@kit.BasicServicesKit';\n/,'')
  .replace(/import \{ Document \} from '.\/NativeStudio';\n/,'')
- .replace('NativeProfile, nativeCapturePlan','nativeCapturePlan').replace("from './NativeCapturePolicy'","from './policy.ts'");
+ .replace('NativeProfile, NativeExposure, nativeCapturePlan','nativeCapturePlan').replace("from './NativeCapturePolicy'","from './policy.ts'");
  fs.writeFileSync(path.join(dir,'camera.ts'),src);
  const {NativeCamera}=await import(pathToFileURL(path.join(dir,'camera.ts')).href);
  const {events,outputs,config}=await import(pathToFileURL(path.join(dir,'shim.mjs')).href);
@@ -44,18 +44,22 @@ try{
  const service=new NativeCamera({},async(data,name)=>{const bytes=new Uint8Array(data);received.push({sha:digest(bytes),name});if(hold)await new Promise(resolve=>{complete=resolve;});return {path:'private',name,sha256:digest(bytes),raw:bytes[0]===73,retainedCapture:true};});
  const lenses=service.discover();assert.equal(lenses.length,2);assert.equal(lenses[0].device.cameraId,'rear');assert(lenses[0].hasDNG&&!lenses[1].hasDNG);assert(lenses[0].label.includes('23mm'));
  const create=()=>{let released=0;return{main:{getComponent:async()=>({byteBuffer:raw.buffer})},release:async()=>{released++;},get count(){return released;}};};
- const c=await service.configure(lenses[0],4,true,'surface');assert.equal(c.width,4000);assert.equal(c.height,3000);assert.equal(c.rotation,90);
+ const c=await service.configure(lenses[0],4,true,'surface');assert.equal(c.width,4000);assert.equal(c.height,3000);assert.equal(c.rotation,90);assert.deepEqual(c.exposure,{minimum:-2,maximum:2,actual:0});
+ assert.equal(service.setExposure(1.2,c.generation).actual,1);const evCalls=events.filter(x=>x.startsWith('ev:')).length;assert.equal(service.setExposure(1.2,c.generation).actual,1);assert.equal(events.filter(x=>x.startsWith('ev:')).length,evCalls);assert.equal(service.setExposure(-9,c.generation).actual,-2);assert.throws(()=>service.setExposure(NaN,c.generation),/无效/);
+ config.failExposure=true;assert.throws(()=>service.setExposure(0,c.generation),/未确认/);config.failExposure=false;assert.equal(service.setExposure(0,c.generation).actual,0);
  assert(events.indexOf('commit')<events.indexOf('rotation:90:false')&&events.indexOf('rotation:90:false')<events.indexOf('start'));
  const idle=create();outputs.at(-1).emit(null,idle);await delay();assert.equal(idle.count,1);assert.equal(received.length,0);
- hold=true;const shot=service.capture();await delay();const a=create(),duplicate=create();outputs.at(-1).emit(null,a);outputs.at(-1).emit(null,duplicate);
+ hold=true;const shot=service.capture();await delay();assert.throws(()=>service.setExposure(1,c.generation),/会话已改变/);const a=create(),duplicate=create();outputs.at(-1).emit(null,a);outputs.at(-1).emit(null,duplicate);
  await delay();assert.equal(received.length,1);assert.equal(received[0].sha,digest(raw));assert.equal(duplicate.count,1);assert.equal(a.count,0);
  const closing=service.close();await delay();assert(!events.includes('stop'));complete();const doc=await shot;await closing;assert.equal(doc.sha256,digest(raw));assert.equal(a.count,1);assert(events.includes('session.release'));
  assert.equal(events.filter(x=>x.startsWith('shutter:')).length,1);await assert.rejects(service.capture(),/尚未就绪/);
  // A requested DNG returning JPEG is preserved as the actual bytes by the
  // vault, not forcibly transformed here. The source's header determines route.
- hold=false;await service.configure(lenses[0],4,false,'surface');const p=service.capture();await delay();
+ hold=false;const second=await service.configure(lenses[0],4,false,'surface');assert.notEqual(second.generation,c.generation);assert.throws(()=>service.setExposure(1,c.generation),/会话已改变/);const p=service.capture();await delay();
  const jpeg=Uint8Array.of(255,216,255,9);let actual=0;outputs.at(-1).emit(null,{main:{getComponent:async()=>({byteBuffer:jpeg.buffer})},release:async()=>actual++});
  const j=await p;assert(!j.raw);assert.equal(j.sha256,digest(jpeg));assert.equal(actual,1);await assert.rejects(service.capture(),/尚未就绪/);await service.close();
+ config.badExposure=true;const none=await service.configure(lenses[1],2000,false,'surface');assert.equal(none.exposure,undefined);assert.throws(()=>service.setExposure(1,none.generation),/未公开/);await service.close();config.badExposure=false;
+ config.unsupportedExposure=true;const unsupported=await service.configure(lenses[1],2000,false,'surface');assert.equal(unsupported.exposure,undefined);await service.close();config.unsupportedExposure=false;
  config.failOutput=true;await assert.rejects(service.configure(lenses[0],4,true,'surface'),/不支持所选格式/);config.failOutput=false;
  await service.configure(lenses[1],2000,false,'surface');config.failCapture=true;await assert.rejects(service.capture(),/快门请求失败/);config.failCapture=false;await service.close();
  await service.configure(lenses[1],2000,false,'surface');config.failRotate=true;await assert.rejects(service.capture(),/rotation unavailable/);config.failRotate=false;await service.close();
@@ -75,5 +79,5 @@ try{
   await assert.rejects(timeout,/没有收到本次快门/);await assert.rejects(service.capture(),/尚未就绪/);
   const late=create();outputs.at(-1).emit(null,late);await service.close();assert.equal(late.count,1);assert.equal(received.length,3);
  }finally{global.setTimeout=realTimer;}
- console.log('PASS actual controller with simulated CameraKit: device dedup, real-profile selection, rotation/config order, unsolicited/duplicate photo release, close waits physical bytes, one shutter, actual returned format, unsupported stream, provider failure, synchronous rotation failure, close/config race, forced background release and late timeout retention. No physical-camera claims.');
+ console.log('PASS actual controller with simulated CameraKit: device dedup, real-profile selection, rotation/config order, unsolicited/duplicate photo release, close waits physical bytes, one shutter, actual returned format, unsupported stream, provider failure, synchronous rotation failure, close/config race, forced background release and late timeout retention, hardware EV range/readback quantization/bounds/stale session/shutter/failure. No physical-camera claims.');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

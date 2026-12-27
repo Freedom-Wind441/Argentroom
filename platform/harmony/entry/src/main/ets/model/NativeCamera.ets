@@ -6,13 +6,13 @@ import { image } from '@kit.ImageKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Document } from './NativeStudio';
-import { NativeProfile, nativeCapturePlan, selectPhotoProfile, JPEG_FORMAT, DNG_FORMAT } from './NativeCapturePolicy';
+import { NativeProfile, NativeExposure, nativeCapturePlan, selectPhotoProfile, JPEG_FORMAT, DNG_FORMAT, exposureRange, exposureRequest } from './NativeCapturePolicy';
 export interface NativeLens {
   label:string; device:camera.CameraDevice;
   preview:camera.Profile[];photos:camera.Profile[];
   hasJPEG:boolean;hasDNG:boolean;
 }
-export interface NativeConfiguration {width:number;height:number;format:number;previewWidth:number;previewHeight:number;rotation:number}
+export interface NativeConfiguration {width:number;height:number;format:number;previewWidth:number;previewHeight:number;rotation:number;generation:number;exposure?:NativeExposure}
 function profiles(incoming:camera.Profile[]):NativeProfile[]{
   return incoming.map((p:camera.Profile):NativeProfile=>({format:Number(p.format),width:p.size.width,height:p.size.height}));
 }
@@ -68,6 +68,9 @@ class SessionResources {
   closed:boolean=false;
   needsRestart:boolean=false;
   format:number=JPEG_FORMAT;
+  generation:number=0;
+  lastExposureRequest?:number;
+  lastExposureValue?:number;
 }
 export class NativeCamera {
   private current?:SessionResources;
@@ -129,7 +132,7 @@ export class NativeCamera {
     const plan=nativeCapturePlan(profiles(lens.photos),profiles(lens.preview),format,full);
     if(plan.photoIndex<0||plan.previewIndex<0||surfaceID.length===0){throw new Error('没有可用的真实拍照/预览输出组合');}
     const photo=lens.photos[plan.photoIndex],preview=lens.preview[plan.previewIndex];
-    const r=new SessionResources();r.format=format;
+    const r=new SessionResources();r.format=format;r.generation=epoch;
     this.current=r;
     try{
       const manager=camera.getCameraManager(this.context);
@@ -157,8 +160,40 @@ export class NativeCamera {
       await r.session.start();r.started=true;
       if(epoch!==this.generation){throw new Error('相机窗口已关闭');}
       return {width:photo.size.width,height:photo.size.height,format:format,
-        previewWidth:preview.size.width,previewHeight:preview.size.height,rotation:Number(rotation)};
+        previewWidth:preview.size.width,previewHeight:preview.size.height,rotation:Number(rotation),generation:epoch,exposure:this.readExposure(r)};
     }catch(e){await this.releaseCurrent();throw new Error('设备未能建立所选拍照会话：'+String(e));}
+  }
+  private readExposure(r:SessionResources):NativeExposure|undefined{
+    const session=r.session;
+    if(!session||!r.started||r.closed){return undefined;}
+    try{
+      if(!session.isExposureModeSupported(camera.ExposureMode.EXPOSURE_MODE_CONTINUOUS_AUTO)){return undefined;}
+      return exposureRange(session.getExposureBiasRange(),session.getExposureValue());
+    }catch(_e){return undefined;}
+  }
+  /** Only use real public CameraKit AE target compensation in a configured
+   * session. Reject stale controls or any command during a shutter/close.
+   * Return the provider's effective quantized value, not the slider request. */
+  setExposure(value:number,generation:number):NativeExposure{
+    const r=this.current;
+    if(!r||!r.started||r.closed||r.needsRestart||r.shot||!r.session||
+        generation!==this.generation||generation!==r.generation){throw new Error('相机测光会话已改变');}
+    const range=this.readExposure(r);
+    if(!range){throw new Error('设备未公开可用的曝光补偿范围');}
+    const target=exposureRequest(range,value);
+    if(target===undefined){throw new Error('曝光补偿无效');}
+    // ArkUI may emit both Click and End for one gesture. Do not send a
+    // second identical camera command when the provider reports the same
+    // quantized result. A changed device readback invalidates the dedup.
+    if(Math.abs(target-range.actual)<0.0001 ||
+       (r.lastExposureRequest===target&&r.lastExposureValue===range.actual)){return range;}
+    try{
+      r.session.setExposureBias(target);
+      const readback=this.readExposure(r);
+      if(!readback){throw new Error('未获得系统曝光补偿回读');}
+      r.lastExposureRequest=target;r.lastExposureValue=readback.actual;
+      return readback;
+    }catch(e){r.lastExposureRequest=undefined;r.lastExposureValue=undefined;throw new Error('拍摄测光补偿设置未确认：'+String(e));}
   }
   rotate():number|undefined{
     const r=this.current;

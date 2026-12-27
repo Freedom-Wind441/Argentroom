@@ -4,7 +4,7 @@ import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { NativeCamera, NativeLens, NativeConfiguration } from '../model/NativeCamera';
 import { Document } from '../model/NativeStudio';
-import { DNG_FORMAT, JPEG_FORMAT, SurfaceFit, fitSurface } from '../model/NativeCapturePolicy';
+import { DNG_FORMAT, JPEG_FORMAT, SurfaceFit, NativeExposure, fitSurface, exposureLabel } from '../model/NativeCapturePolicy';
 class CameraSurface extends XComponentController {
   created:(id:string)=>void=(_id:string):void=>{};
   destroyed:(id:string)=>void=(_id:string):void=>{};
@@ -25,6 +25,8 @@ export struct NativeCameraPage {
   @State private shooting:boolean=false;
   @State private closing:boolean=false;
   @State private configuration:NativeConfiguration|undefined=undefined;
+  @State private exposure:NativeExposure|undefined=undefined;
+  @State private exposureDraft:number=0;
   @State private status:string='正在准备真实相机';
   @State private fit:SurfaceFit={width:1,height:1};
   @State private areaWidth:number=390;
@@ -48,7 +50,7 @@ export struct NativeCameraPage {
     };
     this.surface.destroyed=(id:string):void=>{
       if(id!==this.surfaceID){return;}
-      this.surfaceID='';this.generation++;this.started=false;this.configuration=undefined;
+      this.surfaceID='';this.generation++;this.started=false;this.configuration=undefined;this.exposure=undefined;
       this.service?.close(false);
     };
     try{display.on('change',this.displayListener);}catch(_e){}
@@ -86,11 +88,12 @@ export struct NativeCameraPage {
     const lens=this.lenses[this.selected],service=this.service;
     if(!this.alive||!lens||!service||!this.surfaceID||this.closing||this.shooting){return;}
     const generation=++this.generation;
-    this.configuring=true;this.configuration=undefined;this.status='正在绑定实际镜头和输出流';
+    this.configuring=true;this.configuration=undefined;this.exposure=undefined;this.status='正在绑定实际镜头和输出流';
     try{
       const c=await service.configure(lens,this.format,this.full,this.surfaceID);
       if(!this.alive||generation!==this.generation||this.closing){return;}
-      this.configuration=c;this.updateFit();this.status='真实取景 · 无实时胶片渲染';
+      this.configuration=c;this.exposure=c.exposure;this.exposureDraft=c.exposure?.actual??0;
+      this.updateFit();this.status='真实取景 · 无实时胶片渲染';
     }catch(e){if(this.alive&&generation===this.generation&&!this.closing){
       this.status=String(e)+'。请选择其他已列出的格式或返回系统相机。';
     }}finally{if(this.alive&&generation===this.generation&&!this.closing){this.configuring=false;}}
@@ -104,7 +107,18 @@ export struct NativeCameraPage {
     const old=this.configuration;const rotation=this.service?.rotate();
     if(rotation!==undefined&&rotation!==old.rotation){
       this.configuration={width:old.width,height:old.height,format:old.format,previewWidth:old.previewWidth,
-        previewHeight:old.previewHeight,rotation:rotation};this.updateFit();
+        previewHeight:old.previewHeight,rotation:rotation,generation:old.generation,exposure:this.exposure};this.updateFit();
+    }
+  }
+  private commitExposure(value:number):void{
+    const config=this.configuration,service=this.service;
+    if(!this.alive||this.closing||this.configuring||this.shooting||!config||!service||!this.exposure){return;}
+    try{
+      const measured=service.setExposure(value,config.generation);
+      this.exposure=measured;this.exposureDraft=measured.actual;
+      this.status='系统回读拍摄测光补偿 '+exposureLabel(measured.actual)+' · 非胶片显影曝光';
+    }catch(e){
+      this.exposureDraft=this.exposure.actual;this.status=String(e);
     }
   }
   private async shutter():Promise<void>{
@@ -122,7 +136,7 @@ export struct NativeCameraPage {
     }catch(e){if(this.alive&&!this.closing){
       this.status=String(e)+' 原片库中已收到的文件不会被自动清除。';
       // A timed-out or failed session is never reused for another shutter.
-      this.configuration=undefined;await service.close();
+      this.configuration=undefined;this.exposure=undefined;await service.close();
     }}finally{if(this.alive&&!this.closing){this.shooting=false;}}
   }
   private async leave(doc:Document|undefined=undefined,note:string=''):Promise<void>{
@@ -165,6 +179,28 @@ export struct NativeCameraPage {
           Text('实际文件以回调和解码为准').fontSize(11).fontColor('#B6ACA0')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       }.width('100%')
+      if(this.exposure){
+        Column({space:3}){
+          Row({space:8}){
+            Text('拍摄测光补偿').fontSize(12).fontColor('#F4F0EA')
+            Blank()
+            Text('系统 '+exposureLabel(this.exposure.actual)).fontSize(12).fontColor(this.accent)
+            Button('归零').height(40).fontSize(12).fontColor('#F4F0EA').backgroundColor('#2F2924')
+              .enabled(!this.closing&&!this.configuring&&!this.shooting&&this.exposure.minimum<=0&&this.exposure.maximum>=0)
+              .onClick(()=>this.commitExposure(0))
+          }.width('100%')
+          Slider({value:this.exposureDraft,min:this.exposure.minimum,max:this.exposure.maximum,
+            step:Math.min(0.1,this.exposure.maximum-this.exposure.minimum),style:SliderStyle.OutSet})
+            .selectedColor(this.accent).trackColor('#49413A').accessibilityText('拍摄测光补偿请求')
+            .enabled(!this.closing&&!this.configuring&&!this.shooting)
+            .onChange((v:number,mode:SliderChangeMode)=>{
+              this.exposureDraft=v;
+              if(mode===SliderChangeMode.End||mode===SliderChangeMode.Click){this.commitExposure(v);}
+            })
+          Text('请求 '+exposureLabel(this.exposureDraft)+' · 以设备量化后的回读为准')
+            .fontSize(11).fontColor('#B6ACA0').width('100%')
+        }.width('100%')
+      }
       Row({space:8}){
         Text(this.status).fontSize(12).fontColor('#E6DDD2').layoutWeight(1).maxLines(4)
         if(this.configuring||this.shooting||this.closing){LoadingProgress().width(24).height(24).color(this.accent);}

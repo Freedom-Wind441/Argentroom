@@ -58,3 +58,21 @@ export function fitSurface(w:number,h:number,nativeWidth:number,nativeHeight:num
   const scale=Math.min(w/a,h/b);
   return {width:Math.max(1,Math.floor(a*scale)),height:Math.max(1,Math.floor(b*scale))};
 }
+
+export interface NativeExposure {minimum:number;maximum:number;actual:number}
+// The public CameraKit range's first two values are minimum and maximum.
+// Provider quantization is hardware-dependent; never invent a step or
+// replace actual getExposureValue() with the requested slider value.
+export function exposureRange(range:number[]|undefined,value:number):NativeExposure|undefined{
+  if(!range||range.length<2||!Number.isFinite(range[0])||!Number.isFinite(range[1])||!Number.isFinite(value)||
+    range[0]>=range[1]||value<range[0]-0.001||value>range[1]+0.001){return undefined;}
+  return {minimum:range[0],maximum:range[1],actual:Math.max(range[0],Math.min(range[1],value))};
+}
+export function exposureRequest(range:NativeExposure,value:number):number|undefined{
+  if(!Number.isFinite(value)){return undefined;}
+  return Math.max(range.minimum,Math.min(range.maximum,value));
+}
+export function exposureLabel(value:number):string{
+  const v=Math.abs(value)<0.05?0:value;
+  return (v>=0?'+':'')+v.toFixed(1)+' EV';
+}

@@ -148,3 +148,27 @@ DNG and five synthetic Display-P3 ingress renders, output ownership and
 cancellation. This is not a physical screen/GPU accuracy validation.
 The optional native host test takes an actual N-API addon and the licensed
 DNG path: `node platform/harmony/host-contact-native-check.mjs <addon> <dng>`.
+
+### Real hardware AE compensation
+
+The optional native CameraKit viewfinder exposes a capture-exposure slider
+only when a configured running physical/session input reports an actual
+finite valid `getExposureBiasRange()` and `getExposureValue()` under ordinary
+continuous AE. The range's first two elements are the provider minimum and
+maximum; the UI request step is not advertised as hardware precision.
+Click/release sends a clamped public `setExposureBias()` request and reads
+back the provider's effective (hardware-quantized) value, not the requested
+number. Duplicate Click+End callbacks do not write twice. A session-generation
+check prevents old controls from changing a new device, a closing session,
+or an in-flight shutter. Unavailable/invalid hardware and errors are explicit;
+there is no simulated exposure or global film-exposure change. No claim of
+sensor frame convergence or actual physical-camera performance is made.
+
+Primary references: [CameraKit AutoExposure](https://developer.huawei.com/consumer/en/doc/harmonyos-references/arkts-apis-camera-autoexposure/),
+[AutoExposureQuery](https://developer.huawei.com/consumer/en/doc/harmonyos-references/arkts-apis-camera-autoexposurequery/),
+[OpenHarmony native public interface implementation](https://github.com/openharmony/multimedia_camera_framework/blob/master/frameworks/native/camera/base/src/session/capture_session.cpp)
+and [ArkUI slider modes](https://developer.huawei.com/consumer/en/doc/harmonyos-references/ts-basic-components-slider/).
+Host tests exercise real production controller logic through simulated
+provider boundaries (valid/invalid ranges, round-to-hardware readback,
+no duplicate request, stale lens/session, shutter rejection, failure).
+Actual Huawei sensor behavior still requires a legally signed device build.
