@@ -4,7 +4,7 @@ name: v1.4.7 focused studio evidence
 on:
   push:
     branches: ['product/studio-lean-1.4.7']
-    paths: ['.github/workflows/v147-studio-evidence.yml']
+    paths: ['.github/workflows/v147-studio-evidence.yml', 'app/gradle.lockfile']
   workflow_dispatch:
 permissions:
   contents: read
