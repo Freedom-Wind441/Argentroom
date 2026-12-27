@@ -232,6 +232,12 @@ internal object SpCameraDevelop {
     /** This process's shots, oldest first; the camera's thumbnail shows the last one. */
     val shots: StateFlow<List<SpCameraShot>> = mutable.asStateFlow()
 
+    internal fun shutterRequest(recipe: SpCameraRecipe, useDng: Boolean, appOnly: Boolean,
+        dedicatedRawOnly: Boolean = false): SpCameraCaptureFiles.Request =
+        SpCameraCaptureFiles.Request(recipe.filmId, recipe.metering.name, recipe.exposureEv, useDng, appOnly,
+            square = recipe.square, filmicLc = recipe.filmicLc, checkRawMeter = recipe.checkRawMeter,
+            shotSettings = recipe.shotSettings, dedicatedRawOnly = dedicatedRawOnly)
+
     /** Called by the serial intake lane, never from a UI callback. Persist
      * the recipe before optional preview work. A missing journal can still
      * leave a readable original, but is never a successful submission. */
@@ -243,12 +249,7 @@ internal object SpCameraDevelop {
         val app = context.applicationContext
         try {
             capture.enqueue(
-                SpCameraCaptureFiles.Request(
-                    recipe.filmId, recipe.metering.name, recipe.exposureEv, useDng, appOnly,
-                    square = recipe.square, filmicLc = recipe.filmicLc, checkRawMeter = recipe.checkRawMeter,
-                    shotSettings = recipe.shotSettings,
-                    dedicatedRawOnly = dedicatedRawOnly,
-                ),
+                shutterRequest(recipe, useDng, appOnly, dedicatedRawOnly),
             )
         } catch (failure: Exception) {
             val retained = runCatching { capture.keepOriginal(useDng, retainBackupDng = true) }.getOrNull() ?: throw failure
@@ -354,7 +355,11 @@ internal object SpCameraDevelop {
                     capture.dng.length() > 0L || capture.jpeg.length() > 0L -> {
                         // Orphan file from a crash before journal commit: retain privately without
                         // guessing user consent to publish to the public gallery.
-                        capture.retainAvailablePrivate()
+                        val admission = capture.readShutter()
+                        val original = capture.retainAvailablePrivate(preferRaw = admission?.useDng == true)
+                        if (admission != null && original != null) {
+                            addShot(app, original, admission.recipe(), phase = SpShotPhase.FAILED)
+                        }
                     }
                     else -> capture.discard()
                 }
@@ -507,7 +512,6 @@ internal object SpCameraDevelop {
         val recipeSaved = runCatching {
             val settings = AppSettings.from(app)
             settings.awaitLoaded()
-            val key = checkNotNull(Recipes.keyFor(SpCameraStorage.uriFor(app, planned)))
             val profiles = withContext(io) { EngineHolder.get(app).listProfiles() }
             val aspect = withContext(io) {
                 if (p.dedicatedRawOnly) dedicatedRawAspect(app,p.capture,p.recipe.shotSettings?.rawFraming)
@@ -520,7 +524,7 @@ internal object SpCameraDevelop {
                 p.recipe.shotSettings?.rawFraming ?: CameraRawFraming())
             else state.cameraJpegBaseOnly = p.recipe.shotSettings?.outputPreset?.reconstructJpegHdr != true
             val json = Presets.toJsonString(state)
-            check(RecipeWorkRuntime.submit { app.appContainer.recipes.saveJson(key, json, planned.name) }.await())
+            check(RecipeWorkRuntime.submit { saveInitialCameraRecipe(app, SpCameraStorage.uriFor(app, planned), json) }.await())
         }.onFailure {
             if (it is CancellationException) throw it
             Diag.w("camera private recipe failed: ${it.javaClass.simpleName}")
@@ -795,6 +799,49 @@ internal object SpCameraDevelop {
                 else -> Recipes.saveJson(app, key, json, original.lastPathSegment.orEmpty())
             }
         }
+    }
+
+    /** Recover a capture snapshot for a retained original which never reached
+     * development (late RAW, interrupted callback, or a JPEG fallback's RAW
+     * sibling). Never overwrite a real edit/reset or assume a doubtful RAW
+     * crop. A normal published print already has its exact recipe/receipt. */
+    internal fun restoreShutterVersion(app: Context, original: Uri): Boolean {
+        val request = SpCameraStorage.retainedShutter(app, original) ?: return false
+        val snapshot = request.shotSettings ?: return false
+        val key = Recipes.keyFor(original) ?: return false
+        if (Recipes.exists(app, key) || Recipes.wasCleared(app, key)) return true
+        val profiles = app.assets.list("spektra/profiles").orEmpty()
+            .filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }.sorted()
+        if (request.film !in profiles) return false
+        val settings = AppSettings.from(app)
+        val raw = SpCameraStorage.isDng(app, original)
+        var aspect = captureAspect(app, original)
+        var framing = CameraRawFraming()
+        if (raw) {
+            // Header dimensions and the actual EXIF focal value are only a
+            // conservative proof for recovery; do NOT decode a large original
+            // twice simply to restore a small JSON snapshot.
+            val exif = runCatching { androidx.exifinterface.media.ExifInterface(
+                File(SpCameraStorage.directory(app), checkNotNull(original.lastPathSegment))) }.getOrNull()
+            val requested = snapshot.rawFraming
+            if (exif != null) {
+                val w = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, 0)
+                val h = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, 0)
+                val focal = exif.getAttributeDouble(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, Double.NaN)
+                    .toFloat().takeIf { it.isFinite() && it > 0f }
+                if (w > 0 && h > 0 && requested.matchesFullFrame(w,h) && requested.matchesFocalLength(focal)) {
+                    val turn = readExifOrientation(app,original).rotation.degrees
+                    val sourceAspect = w.toFloat()/h
+                    aspect = if (turn == 90 || turn == 270) 1f/sourceAspect else sourceAspect
+                    framing = requested
+                }
+            }
+        }
+        val state = cameraEdit(app, request.recipe(), profiles, settings, aspect).state
+        applyCameraFilmFormat(state, aspect, request.square, framing)
+        state.cameraJpegBaseOnly = !raw && snapshot.outputPreset?.reconstructJpegHdr != true
+        state.inputCctfDecoding = false
+        return saveInitialCameraRecipe(app, original, Presets.toJsonString(state))
     }
 
     /** A first open's settings with the camera's choices on top (see the file comment). */

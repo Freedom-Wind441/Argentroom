@@ -206,6 +206,11 @@ internal fun prepareIncomingImage(
         PhotoBrowse.rememberOrigin(copy.toString(), incoming.toString())
     }
     val source = copy ?: incoming
+    if (isCurrent() && SpCameraStorage.isRetainedOriginal(app, source)) {
+        // The private admission of a failed/incomplete develop is still a
+        // real original. Restore only a missing, never-reset camera snapshot.
+        runCatching { com.argentroom.app.camera.SpCameraDevelop.restoreShutterVersion(app, source) }
+    }
     val print = if (metadata.kind.isStill && isCurrent()) {
         // Every route, including a temporary picker copy, verifies the bytes that would
         // actually be adopted. No name-based guessing, directory scan or UI-thread IO.

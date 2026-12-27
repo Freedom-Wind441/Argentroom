@@ -37,6 +37,7 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
     private val running = File(staging, "$stem.running")
     private val temporary = File(staging, "$stem.tmp")
     private val staged = listOf(jpeg, dng, pending, running, temporary)
+    private val shutter = File(File(directory, "shutter-recipes"), "$stem.properties")
 
     // Set once on the callback lane, before handing the capture to the worker.
     // Only CameraX's DNG callback (or recovery in the next process) owns this file.
@@ -51,9 +52,29 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
     }
 
     fun alreadyExists(): Boolean =
-        staged.any(File::exists) || original(true).exists() || original(false).exists()
+        staged.any(File::exists) || shutter.exists() || original(true).exists() || original(false).exists()
 
-    fun enqueue(request: Request) {
+    /** A private admission record, never a publication queue. It survives an
+     * interruption before CameraX's saved callbacks or a failed develop.
+     * Keep it while either real original remains, independently of the film
+     * recipe which the user may later edit or explicitly reset. */
+    fun recordShutter(request: Request) {
+        require(request.shotSettings != null)
+        val dir = checkNotNull(shutter.parentFile)
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw IOException("camera shutter recipe directory unavailable")
+        if (shutter.exists()) throw IOException("camera shutter recipe already recorded")
+        writeRequest(request, File(dir, "$stem.tmp"), shutter)
+    }
+
+    fun readShutter(): Request? = read(shutter)
+
+    fun discardUncapturedShutter() {
+        if (!jpeg.exists() && !dng.exists() && !original(false).exists() && !original(true).exists()) shutter.delete()
+    }
+
+    fun enqueue(request: Request) = writeRequest(request, temporary, pending)
+
+    private fun writeRequest(request: Request, temp: File, destination: File) {
         val properties = Properties().apply {
             setProperty("version", if (request.shotSettings == null) "3" else JOURNAL_VERSION.toString())
             setProperty("film", request.film)
@@ -69,13 +90,13 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
             request.shotSettings?.let { setProperty("shotSettings", it.encode()) }
         }
         try {
-            temporary.outputStream().use {
+            temp.outputStream().use {
                 properties.store(it, null)
                 it.fd.sync()
             }
-            move(temporary, pending)
+            move(temp, destination)
         } finally {
-            temporary.delete()
+            temp.delete()
         }
     }
 
@@ -174,6 +195,7 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
 
     fun discard() {
         for (file in staged) file.delete()
+        discardUncapturedShutter()
     }
 
     private fun move(source: File, destination: File) {

@@ -168,9 +168,27 @@ class CameraPrintLedgerTest {
         val originalBytes = file.readBytes()
         val uri = SpCameraStorage.uriFor(app, file)
         val row = Uri.parse("content://media/external/images/media/901")
-        val media = TestPrintRows()
+        val media = TestPrintRows().apply {
+            attachInfo(app, android.content.pm.ProviderInfo().also {
+                it.authority = "media"; it.name = javaClass.name; it.packageName = app.packageName
+                it.exported = true
+            })
+        }
         ShadowContentResolver.registerProviderInternal("media", media)
         media.rows[row] = TestPrintRows.Row(print, pending = true)
+        // The real provider-state query plus exact source bytes are both
+        // independently exercised. Robolectric's synthetic provider has no
+        // system media process, so give its ContentResolver a fresh real file
+        // stream on each read, never a synthetic success hash.
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(row) {
+            media.rows.getValue(row).file.inputStream()
+        }
+        fun providerPending(): Int = checkNotNull(app.contentResolver.query(row,
+            arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)).use {
+            assertTrue(it.moveToFirst()); it.getInt(0)
+        }
+        assertEquals(1,providerPending())
+        assertArrayEquals(print.readBytes(), app.contentResolver.openInputStream(row)!!.use { it.readBytes() })
         val ledger = CameraPrintLedger(app)
         val record = checkNotNull(ledger.prepare(uri, recipe, print.length(),
             ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes())),
@@ -181,6 +199,7 @@ class CameraPrintLedgerTest {
         // Simulate a kill immediately after the provider unpends the committed
         // verified row: no callback has written receipt.json yet.
         media.rows.getValue(row).pending = false
+        assertEquals(0,providerPending())
         assertFalse(File(record.directory, "receipt.json").exists())
         assertEquals(uri, CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
         assertTrue(File(record.directory, "receipt.json").isFile)

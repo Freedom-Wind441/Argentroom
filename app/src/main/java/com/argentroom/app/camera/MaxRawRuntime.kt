@@ -54,6 +54,9 @@ internal object MaxRawRuntime {
         if (current != null || !size.valid || focalMm <= 0f || !focalMm.isFinite()) return false
         val snapshot = recipe.shotSettings ?: return false
         val app = context.applicationContext
+        // Freeze once for BOTH the private admission and successful queue.
+        val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
+            checkRawMeter = false)
         val owner = Flight()
         current = owner
         mutableBusy.value = true // Compose disposes its CameraX use cases.
@@ -94,6 +97,8 @@ internal object MaxRawRuntime {
                     SpCameraStorage.newCapture(app).also {
                         if (it.dng.parentFile?.usableSpace?.let { free -> free >= size.diskBytes } != true)
                             error("storage")
+                        it.recordShutter(SpCameraDevelop.shutterRequest(frozen, useDng = true, appOnly = appOnly,
+                            dedicatedRawOnly = true))
                     }
                 }
                 target = capture
@@ -115,8 +120,6 @@ internal object MaxRawRuntime {
                 // Release capturing memory BEFORE a queued full RAW develop.
                 reservation?.close(); reservation = null
                 if (result?.saved != null && result.saved == capture.dng.absoluteFile && capture.dng.length() > 0L) {
-                    val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
-                        checkRawMeter = false)
                     submitted = withContext(ProcessDispatchers.io) {
                         SpCameraDevelop.submit(app, capture, frozen, useDng = true, appOnly = appOnly,
                             dedicatedRawOnly = true) != null
@@ -146,6 +149,7 @@ internal object MaxRawRuntime {
                     if (!submitted) target?.takeIf { it.dng.isFile && it.dng.length() > 0L }?.let {
                         withContext(ProcessDispatchers.io) { runCatching { it.retainDngOnly() } }
                     }
+                    if (!submitted) target?.let { withContext(ProcessDispatchers.io) { it.discardUncapturedShutter() } }
                 } finally {
                     if (current === owner) {
                         current = null

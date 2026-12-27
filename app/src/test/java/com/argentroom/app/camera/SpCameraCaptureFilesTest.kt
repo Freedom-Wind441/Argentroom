@@ -24,6 +24,23 @@ class SpCameraCaptureFilesTest {
         assertEquals(guarded, capture.readInterrupted())
     }
 
+    @Test fun privateShutterBeforeAnyCallbackNeverAuthorizesPublicationAndSurvivesRetention() = withCapture { capture ->
+        val frozen = request.copy(shotSettings = CameraShotSettings(
+            "fujifilm_velvia_100", "kodak_2383", ColourIntent.CLASSIC, ColorSpace.SRGB, 97,
+            FrameSpec(FilmBorder.STRIP_135), false, true, false,
+        ))
+        capture.recordShutter(frozen)
+        assertEquals(frozen, capture.readShutter())
+        assertNull(capture.readQueued())
+        assertNull(capture.readInterrupted())
+        capture.dng.writeBytes(byteArrayOf(8,9,10))
+        val original = capture.retainAvailablePrivate(preferRaw = true)
+        assertEquals(capture.original(true), original)
+        assertEquals(frozen, capture.readShutter())
+        assertNull(capture.readQueued())
+        assertNull(capture.readInterrupted())
+    }
+
     @Test
     fun retainedRollSurvivesRestartAndDoesNotExposeStagingOrUnrelatedFiles() = withCapture { capture ->
         val dir = capture.original(false).parentFile!!

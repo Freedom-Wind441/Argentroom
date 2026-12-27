@@ -45,7 +45,7 @@ jobs:
             --tests '*CameraPrintLedgerTest' --tests '*CameraPrintReviewUiTest' \
             --tests '*SpCameraCaptureFilesTest' --tests '*CameraOriginalContinuityTest' \
             --tests '*SpCameraInspectionUiTest' --tests '*SpCameraBenchUiTest' \
-            --tests '*CameraGalleryPreviewTest' --tests '*ExportTransactionTest' \
+            --tests '*CameraGalleryPreviewTest' --tests '*CameraOriginalArchiveTest' --tests '*ExportTransactionTest' \
             --tests '*ExportLocationHandoffTest' --tests '*ExportRuntimeCancellationTest' --stacktrace
       - name: Upload actual host results and screenshots
         if: always()

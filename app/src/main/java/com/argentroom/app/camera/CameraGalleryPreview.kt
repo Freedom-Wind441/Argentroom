@@ -85,6 +85,7 @@ internal fun CameraGalleryReviewDialog(
     review: CameraGalleryReview,
     onClose: () -> Unit,
     onEdit: (Uri) -> Unit,
+    onArchive: (() -> Unit)? = null,
 ) = Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
     Column(
         Modifier.padding(16.dp).widthIn(max = 460.dp).fillMaxWidth()
@@ -105,6 +106,12 @@ internal fun CameraGalleryReviewDialog(
                 .background(SpStyle.accent).spPressable { onEdit(review.original) }.padding(10.dp),
                 contentAlignment = Alignment.Center) {
                 Text(stringResource(R.string.camera_proof_edit), style = SpDesign.panelTitle, color = SpStyle.ink)
+            }
+        }
+        if (onArchive != null) {
+            Box(Modifier.fillMaxWidth().heightIn(min = SpDesign.hitSize).clip(RoundedCornerShape(14.dp))
+                .background(SpStyle.well).spPressable(onClick = onArchive).padding(10.dp), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.camera_archive_title), style = SpDesign.label, color = SpStyle.primary)
             }
         }
         Box(Modifier.fillMaxWidth().heightIn(min = SpDesign.hitSize).clip(RoundedCornerShape(14.dp))

@@ -261,6 +261,43 @@ class CameraOriginalContinuityTest {
         }
     }
 
+    @Test fun incompleteShutterRecoversOriginalFilmAndCropWithoutCreatingAPrintOrOverwritingReset() {
+        val capture = SpCameraStorage.newCapture(app)
+        val profile = "fujifilm_velvia_100"
+        val framing = CameraRawFraming(2f, listOf(128 to 96))
+        val snap = CameraShotSettings(profile,"kodak_2383",com.argentroom.app.look.ColourIntent.CLASSIC,
+            com.argentroom.engine.ColorSpace.SRGB,95,FrameSpec(FilmBorder.STRIP_135),false,true,false,
+            rawFraming=framing)
+        val recipe = SpCameraRecipe(profile,SpCameraMetering.HIGHLIGHT_WEIGHTED,1.25f,square=false,shotSettings=snap)
+        capture.recordShutter(SpCameraDevelop.shutterRequest(recipe,true,false))
+        // Self-created 16-bit CFA DNG with real disk bytes and metadata. This
+        // verifies retained URI/EXIF/recipe routing, not Android JNI rendering.
+        val tags=14
+        val mosaic=8+2+12*tags+4
+        val b=java.nio.ByteBuffer.allocate(mosaic+128*96*2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        b.put(0x49.toByte()).put(0x49.toByte()).putShort(42.toShort()).putInt(8).putShort(tags.toShort())
+        fun tag(id:Int,type:Int,count:Int,value:Int) { b.putShort(id.toShort()).putShort(type.toShort()).putInt(count).putInt(value) }
+        tag(256,4,1,128); tag(257,4,1,96); tag(258,3,1,16); tag(259,3,1,1); tag(262,3,1,32803)
+        tag(273,4,1,mosaic); tag(274,3,1,6); tag(277,3,1,1); tag(278,4,1,96); tag(279,4,1,128*96*2)
+        tag(284,3,1,1); tag(33421,3,2,0x00020002); tag(33422,1,4,0x02010100); tag(50706,1,4,0x00000401)
+        b.putInt(0); repeat(128*96) { b.putShort((it%12000).toShort()) }
+        capture.dng.writeBytes(b.array())
+        val retained = checkNotNull(capture.retainAvailablePrivate(preferRaw=true))
+        val uri = SpCameraStorage.uriFor(app,retained)
+        val key = checkNotNull(Recipes.keyFor(uri)); val before = hash(uri)
+        assertFalse(Recipes.exists(app,key)); assertNull(capture.readQueued())
+        assertEquals(uri,open(uri).source)
+        val state=ParamsState(); assertTrue(Recipes.load(app,key,state))
+        assertEquals(profile,state.filmProfile); assertEquals(1.25f,state.exposureCompensationEv)
+        assertTrue(state.crop); assertEquals(.375f,state.cropSize.first,0.001f); assertEquals(.5f,state.cropSize.second,0.001f)
+        assertEquals(FilmBorder.STRIP_135,state.cameraOutputFrame?.style)
+        assertArrayEquals(before,hash(uri))
+        assertNull(CameraPrintLedger(app).latestPublishedForOriginal(uri))
+        Recipes.delete(app,key); assertEquals(uri,open(uri).source)
+        assertFalse(Recipes.exists(app,key)); assertTrue(Recipes.wasCleared(app,key))
+        assertArrayEquals(before,hash(uri))
+    }
+
     @Test fun retainedDngRoutesToItsOwnRecipeWithoutADuplicate() {
         val files = SpCameraStorage.newCapture(app)
         try {

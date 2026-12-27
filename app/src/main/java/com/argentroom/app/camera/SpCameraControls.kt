@@ -247,6 +247,7 @@ internal fun CompositionMenu(
     lenses: List<CameraHardwareLens> = emptyList(),
     selectedLens: CameraHardwareLens? = null,
     onLens: (CameraHardwareLens?) -> Unit = {},
+    onArchive: (() -> Unit)? = null,
 ) {
     var open by remember(enabled, raw != null) { mutableStateOf(false) }
     val aids = grid != GridMode.OFF || level || monitor
@@ -329,6 +330,13 @@ internal fun CompositionMenu(
                 modifier = Modifier.semantics { selected = level },
                 onClick = { open = false; if (enabled) onLevel(!level) },
             )
+            if (onArchive != null) {
+                HorizontalDivider(color = glassPalette().ink.copy(alpha = .12f))
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.camera_archive_title), style = SpDesign.parameter, color = glassPalette().ink) },
+                    onClick = { open = false; if (enabled) onArchive() },
+                )
+            }
         }
     }
 }

@@ -565,6 +565,7 @@ private fun SpCameraContent(
     val currentOpen by rememberUpdatedState(onOpenInEditor)
     var checking by remember { mutableStateOf(false) }
     var galleryReview by remember { mutableStateOf<CameraGalleryReview?>(null) }
+    var archiveOpen by remember { mutableStateOf(false) }
     fun explicitEditOriginal(original: Uri) {
         if (checking) return
         checking = true
@@ -573,7 +574,7 @@ private fun SpCameraContent(
                 val readable = SpCameraStorage.canOpenOriginal(app, original)
                 if (resumed && attached.get()) {
                     if (readable) {
-                        galleryReview = null
+                        galleryReview = null; archiveOpen = false
                         currentOpen(original)
                     } else feedback.say(R.string.camera_drive_temp_unavailable)
                 }
@@ -588,16 +589,29 @@ private fun SpCameraContent(
         if (session != null && streaming && resumed) CameraLens(session, previewView) else null
     }
     DisposableEffect(lens) { onDispose { lens?.close() } }
+    // Native photo viewers may stop this Activity; CameraX deliberately resets
+    // controls when its camera closes. Freeze the last admitted composition,
+    // not a stale request on the resumed/recreated control object. Do not force
+    // a new file or carry AF locks across a different photographed scene.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        if (lens != null && !maxBusy) {
+            val wanted = lens.desiredZoom.takeIf { it.isFinite() && it > 0f }
+            if (pendingZoomAfterRebind == null && wanted != null) {
+                pendingZoomAfterRebind = wanted
+                pendingExposure = lens.exposure?.ev
+            }
+        }
+    }
     LaunchedEffect(lens, zoom?.zoomRatio) {
         lens?.observeZoom(zoom?.zoomRatio)
     }
     // Restore preserved zoom ratio after a format rebind (e.g. toggling RAW+JPEG <-> JPEG)
     // once the new camera session is open and reports its real zoom bounds.
-    LaunchedEffect(lens, cameraOpen, zoom?.minZoomRatio, zoom?.maxZoomRatio) {
+    LaunchedEffect(lens, cameraOpen, resumed, streaming, zoom?.minZoomRatio, zoom?.maxZoomRatio) {
         val wanted = pendingZoomAfterRebind ?: return@LaunchedEffect
         val activeLens = lens ?: return@LaunchedEffect
         val range = zoom ?: return@LaunchedEffect
-        if (!cameraOpen) return@LaunchedEffect
+        if (!resumed || !streaming || !cameraOpen || session?.cameraInfo?.cameraState?.value?.type != CameraState.Type.OPEN) return@LaunchedEffect
         pendingZoomAfterRebind = null
         val wantedEv = pendingExposure
         pendingExposure = null
@@ -688,7 +702,7 @@ private fun SpCameraContent(
             (it.latent != null || it.captureProof != null || it.developed != null)
     }
     var inspecting by remember(proof?.id, session, resumed) { mutableStateOf(false) }
-    val reviewing = (inspecting && proof != null) || galleryReview != null
+    val reviewing = (inspecting && proof != null) || galleryReview != null || archiveOpen
     val adjustable = !busy && !armed && !reviewing && !presetOpen && !checking
 
     // This is a viewer operation, not a navigation-to-editor operation.
@@ -876,6 +890,7 @@ private fun SpCameraContent(
     }
     BackHandler(enabled = presetOpen || reviewing || armed || filmsOpen) {
         if (presetOpen) presetOpen = false
+        else if (archiveOpen) archiveOpen = false
         else if (galleryReview != null) galleryReview = null
         else if (reviewing) inspecting = false else if (armed) cancelTimer() else filmsOpen = false
     }
@@ -951,7 +966,7 @@ private fun SpCameraContent(
                 SpRoundGlass {
                     SpChromeButton(
                         stringResource(R.string.spcam_back), SpGlyph.BACK, modifier = Modifier.rotate(controlRotation),
-                        onClick = { if (galleryReview != null) galleryReview = null else if (reviewing) inspecting = false
+                        onClick = { if (archiveOpen) archiveOpen = false else if (galleryReview != null) galleryReview = null else if (reviewing) inspecting = false
                             else if (armed) cancelTimer() else if (filmsOpen) filmsOpen = false else onClose() },
                     )
                 }
@@ -1001,6 +1016,7 @@ private fun SpCameraContent(
                         monitor = !monitor
                         studioTouch.select()
                     },
+                    onArchive = { archiveOpen = true },
                 )
                 SpCamButton(
                     title = stringResource(R.string.camera_output_title), glyph = SpCamGlyph.OUTPUT,
@@ -1231,7 +1247,12 @@ private fun SpCameraContent(
         }
         galleryReview?.let { review ->
             CameraGalleryReviewDialog(review, onClose = { galleryReview = null },
-                onEdit = ::explicitEditOriginal)
+                onEdit = { explicitEditOriginal(it) },
+                onArchive = { galleryReview = null; archiveOpen = true })
+        }
+        if (archiveOpen) {
+            CameraOriginalArchiveDialog(onClose = { archiveOpen = false },
+                onOpenInEditor = { explicitEditOriginal(it) })
         }
         CameraFeedbackLayer(
             feedback, shots, controlRotation, reduceMotion, Modifier.align(Alignment.Center),
