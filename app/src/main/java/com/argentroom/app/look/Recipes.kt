@@ -262,6 +262,24 @@ object Recipes {
         }
     }
 
+    /** A verified batch receipt may undo its own write. Existing reset markers are untouched. */
+    internal fun restoreBatchSnapshot(ctx: Context, key: String, previous: RecipeDocument?, expectedGeneration: Long): Boolean =
+        withGate(key) { operation ->
+            if (operation.generation != expectedGeneration) return@withGate false
+            if (previous == null) {
+                if (!AtomicJsonStore.delete(file(ctx, key))) return@withGate false
+            } else {
+                require(previous.sourceKey == key)
+                val envelope = RecipeDocumentCodec.encode(key, previous.params.toString(),
+                    previous.sourceName, previous.manualRotationDeg, previous.updatedAtMillis)
+                AtomicJsonStore.writeUtf8(file(ctx, key), envelope, AtomicJsonStore.MAX_RECIPE_BYTES)
+            }
+            // Prevent an editor save queued using the batch's earlier generation.
+            operation.generation++
+            directoryChanges.incrementAndGet()
+            true
+        }
+
     private fun clearedMarker(ctx: Context, key: String): File {
         RecipeDocumentCodec.validateKey(key)
         return File(File(ctx.filesDir, "recipes_cleared"), key)

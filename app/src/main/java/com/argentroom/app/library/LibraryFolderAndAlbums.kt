@@ -180,10 +180,26 @@ internal fun LibraryFolderAndAlbums(
         }
         // Cleared only after the snackbar, since clearing changes this effect's key.
         try {
-            snackbar.showSnackbar(message)
+            val undo = outcome.undo
+            val display = if (undo != null && undo.count < outcome.applied) {
+                message + " · " + res.getString(R.string.library_paste_undo_limited, undo.count)
+            } else message
+            val choice = snackbar.showSnackbar(
+                display,
+                actionLabel = undo?.let { res.getString(R.string.album_undo) },
+                duration = if (undo != null) SnackbarDuration.Long else SnackbarDuration.Short,
+            )
+            if (undo != null && choice == SnackbarResult.ActionPerformed) vm.undoPaste(undo)
         } finally {
             vm.pasteShown()
         }
+    }
+    val undoOutcome = (paste as? LibraryPasteState.UndoDone)?.result
+    LaunchedEffect(undoOutcome) {
+        if (undoOutcome == null) return@LaunchedEffect
+        try {
+            snackbar.showSnackbar(res.getString(R.string.library_paste_undo_result, undoOutcome.restored, undoOutcome.skipped))
+        } finally { vm.pasteUndoShown() }
     }
     val selecting = selection.isNotEmpty() && tab == LibraryTab.FOLDER
     val galleryState by galleryVm.state.collectAsStateWithLifecycle()

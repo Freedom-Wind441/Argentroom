@@ -39,6 +39,8 @@ internal interface RecipeRepository {
 
     /** Deletes the recipe for [key], if any, and bumps its generation. */
     fun delete(key: String?)
+    /** Batch undo only: restore exact prior recipe or absence, without creating a reset marker. */
+    fun restoreBatchSnapshot(key: String, previous: RecipeDocument?, expectedGeneration: Long): Boolean = false
 
     /**
      * The most recently saved recipe of any photo other than [excludeKey], or null when there
@@ -71,6 +73,8 @@ internal class FileRecipeRepository(context: Context) : RecipeRepository {
         expectedGeneration: Long?,
     ) = Recipes.saveJson(app, key, paramsJson, sourceName, rotationDegrees, expectedGeneration)
     override fun delete(key: String?) = Recipes.delete(app, key)
+    override fun restoreBatchSnapshot(key: String, previous: RecipeDocument?, expectedGeneration: Long) =
+        Recipes.restoreBatchSnapshot(app, key, previous, expectedGeneration)
     override fun <T> atomically(key: String, block: () -> T): T = Recipes.withOperationGate(key, block)
     override fun wasCleared(key: String): Boolean = Recipes.wasCleared(app, key)
     override fun previousEdit(excludeKey: String?): PreviousEdit? =

@@ -416,6 +416,8 @@
     <string name="library_order_smallest">Smallest first</string>
     <string name="library_select_action">Select</string>
     <string name="library_select_all">Select all</string>
+    <string name="library_paste_undo_limited">Undo available for %1$d photos</string>
+    <string name="library_paste_undo_result">Restored %1$d edits · %2$d left unchanged</string>
     <string name="library_paste_edit">Paste edit</string>
     <string name="library_paste_no_source">Edit a photo first. Paste edit gives the selected frames the look of the photo open in the editor.</string>
     <plurals name="library_selected_count">

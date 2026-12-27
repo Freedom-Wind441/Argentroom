@@ -133,6 +133,7 @@ internal class AppContainer(context: Context) {
                 writeLock = libraryWriteLock,
                 queryStore = LibraryViewModel.androidQueryStore(settings),
                 aspectReader = LibraryViewModel.androidAspectReader(app),
+                undoLook = LibraryViewModel.androidLookUndo(recipes),
             )
         },
         galleryViewModel = {
@@ -150,6 +151,7 @@ internal class AppContainer(context: Context) {
                 dispatchers.io,
                 hasEdit = LibraryViewModel.androidEditLookup(app),
                 aspectReader = LibraryViewModel.androidAspectReader(app),
+                undoLook = LibraryViewModel.androidLookUndo(recipes),
                 writes = processScope,
                 sync = albumSync,
                 importer = AlbumImports.androidImporter(app),

@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project')
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -86,6 +86,8 @@ jobs:
               --tests '*CameraPortableProjectTest' --tests '*CameraOriginalArchiveTest' \
               --tests '*CameraOriginalContinuityTest' --tests '*CameraPrintLedgerTest' \
               --tests '*SpCameraCaptureFilesTest' --tests '*GalleryEntrySemanticsUiTest' --stacktrace
+          elif [[ "$GITHUB_REF" == refs/heads/research/capture-safe-look-sync ]]; then
+            ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest               --tests '*LookSyncTest' --tests '*CameraSafeLookRepositoryTest'               --tests '*LibraryViewModelTest' --tests '*RecipeOperationGateTest'               --tests '*RecipeDocumentCodecTest' --stacktrace
           elif [[ "$GITHUB_REF" == refs/heads/research/camera-indoor-calibration ]]; then
             ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
               --tests '*CameraOutputRecipesUiTest' --tests '*CameraShotSettingsTest' \

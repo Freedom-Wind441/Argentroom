@@ -63,6 +63,8 @@ internal class LibraryViewModel(
     private val writeLock: Mutex = Mutex(),
     private val queryStore: LibraryQueryStore = LibraryQueryStore.None,
     private val aspectReader: LibraryAspectReader = LibraryAspectReader { null },
+    private val undoLook: suspend (LookSync.Undo) -> LookSync.UndoResult =
+        { LookSync.UndoResult(0, it.count) },
 ) : ViewModel() {
     private val aspectTracker = LibraryAspects(viewModelScope, io, aspectReader)
 
@@ -258,6 +260,29 @@ internal class LibraryViewModel(
         if (_paste.value is LibraryPasteState.Done) _paste.value = LibraryPasteState.Idle
     }
 
+    fun undoPaste(undo: LookSync.Undo) {
+        val shown = (_paste.value as? LibraryPasteState.Done)?.result ?: return
+        if (shown.undo !== undo) return
+        _paste.value = LibraryPasteState.Running(undo.count)
+        writeScope.launch {
+            writeLock.withLock {
+                val result = try { withContext(io) { undoLook(undo) } }
+                catch (cancelled: CancellationException) {
+                    _paste.value = LibraryPasteState.Idle
+                    throw cancelled
+                } catch (_: Exception) {
+                    LookSync.UndoResult(restored = 0, skipped = undo.count)
+                }
+                _paste.value = LibraryPasteState.UndoDone(result)
+                if (result.restored > 0) refresh()
+            }
+        }
+    }
+
+    fun pasteUndoShown() {
+        if (_paste.value is LibraryPasteState.UndoDone) _paste.value = LibraryPasteState.Idle
+    }
+
     /** Re-read the folder. Called when the screen is shown, so new frames appear. */
     fun refresh() {
         val tree = store.treeUri ?: run {
@@ -435,6 +460,9 @@ internal class LibraryViewModel(
          */
         fun androidLookPaste(recipes: RecipeRepository): suspend (String, List<LookSync.Target>) -> LookSync.Result =
             { source, targets -> RecipeWorkRuntime.submit { LookSync.paste(recipes, source, targets) }.await() }
+
+        fun androidLookUndo(recipes: RecipeRepository): suspend (LookSync.Undo) -> LookSync.UndoResult =
+            { undo -> RecipeWorkRuntime.submit { LookSync.undo(recipes, undo) }.await() }
 
         fun androidSidecars(context: Context, recipes: RecipeRepository): LibrarySidecarPort {
             val resolver = context.applicationContext.contentResolver

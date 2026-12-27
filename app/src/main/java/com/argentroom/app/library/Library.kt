@@ -283,6 +283,7 @@ internal sealed interface LibraryPasteState {
     data object Idle : LibraryPasteState
     data class Running(val count: Int) : LibraryPasteState
     data class Done(val result: LookSync.Result) : LibraryPasteState
+    data class UndoDone(val result: LookSync.UndoResult) : LibraryPasteState
 }
 
 /** Where the chosen folder lives, and its grant. Production: AppSettings + ContentResolver. */
