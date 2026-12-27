@@ -65,6 +65,7 @@ internal data class SourceDecodeResult(
     val usedPlatformFallback: Boolean,
     /** The RAW OOM ladder returned a smaller decode than requested (#288: never persist it). */
     val memoryDegraded: Boolean = false,
+    val jpegHdrEvidence:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN,
 )
 
 /**
@@ -323,7 +324,8 @@ internal suspend fun decodeSourceRequest(
             )
             throw ExportSourceDegradedException(usedPlatformFallback, rotated.width, rotated.height)
         }
-        val decoded = SourceDecodeResult(rotated, usedPlatformFallback, rawMemoryDegraded.get())
+        val decoded = SourceDecodeResult(rotated, usedPlatformFallback, rawMemoryDegraded.get(),
+            bitmapTimings?.jpegHdrEvidence?:JpegHdrInputEvidence.UNKNOWN)
         ownedImage = null
         decoded
     } catch (failure: Throwable) {
@@ -386,14 +388,14 @@ internal suspend fun decodeSourceRequestDiskCached(
                 "proxy disk cache hit ${hit.image.width}x${hit.image.height} " +
                     "ms=${(System.nanoTime() - startNs) / 1_000_000L}",
             )
-            SourceDecodeResult(hit.image, hit.usedPlatformFallback)
+            SourceDecodeResult(hit.image, hit.usedPlatformFallback,jpegHdrEvidence=hit.jpegHdrEvidence)
         } else {
             val decoded = decodeSourceRequest(request, maxEdge, io)
             // Blocking and non-throwing: no cancellation point between the decode and return.
             // A memory-degraded RAW decode is smaller than its key promises; storing it would
             // pin the low-resolution proxy for every later open, so it is used but not kept.
             if (key != null && !decoded.memoryDegraded) {
-                ProxyDiskCache.write(ctx, key, decoded.image, decoded.usedPlatformFallback)
+                ProxyDiskCache.write(ctx, key, decoded.image, decoded.usedPlatformFallback,decoded.jpegHdrEvidence)
             }
             decoded
         }

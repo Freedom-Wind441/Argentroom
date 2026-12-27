@@ -70,7 +70,7 @@ internal class CreativePreviewBasis(
                 // long-lived neutral cache. Keep the ordinary fallback.
                 fresh.image.close();reject(base);return@run
             }
-            val accepted=cache.publish(base.ticket,fresh.image)
+            val accepted=cache.publish(base.ticket,fresh.image,inputHdr=fresh.jpegHdrEvidence)
             if(accepted&&fresh.usedPlatformFallback&&cache.isCurrent(base.ticket))onPlatformFallback()
         }
         return cache.acquire(base.ticket)

@@ -53,6 +53,8 @@ internal fun WhiteBalance.withAsShot(enabled: Boolean): WhiteBalance = when {
 internal interface SpEditorHost : SpMaterialHost {
     val state: ParamsState
     val isRaw: Boolean
+    val jpegHdrEvidence:com.argentroom.app.render.JpegHdrInputEvidence
+        get()=com.argentroom.app.render.JpegHdrInputEvidence.UNKNOWN
     /** Long/short of the photo as shown (for film_format_mm from the frame's short side). */
     val imageAspect: Float
     val enabled: Boolean
@@ -118,6 +120,7 @@ internal fun ColumnScope.SpProcessControls(
                 else -> (film?.name ?: spS(R.string.sp_film)) + " · " + (paper?.name ?: spS(R.string.sp_paper))
             }
             SpHelp(pair)
+            SpJpegInputChoice(host)
             SpLatitudeSection(host.latitude, onRetry = host::retryLatitude)
             SpSectionTitle(spS(R.string.sp_metering_exposure))
             // A matrix meter and the newer balanced meter are different engine

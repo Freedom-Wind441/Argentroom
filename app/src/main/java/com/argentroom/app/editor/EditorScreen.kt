@@ -1207,6 +1207,10 @@ internal fun EditorScreen(
     } else null
     // RAW cleanup acts inside the RAW decode, so it is only offered for a RAW.
     val isRawSource = sourceKind == SourceKind.RAW
+    val currentJpegHdrEvidence=screen.beforePreviewState.value?.takeIf{sourceRenderAllowed}
+        ?.jpegHdrEvidence(sourceUri?.toString(),sourceKind.name,state.cameraJpegBaseOnly)
+        ?:com.argentroom.app.render.JpegHdrInputEvidence.UNKNOWN
+    val liveJpegHdrEvidence by rememberUpdatedState(currentJpegHdrEvidence)
     fun toolShown(c: Category) = c != Category.RAW_CLEANUP || isRawSource
     // One tool's controls, shared by every branch so the per-tool `when` below
     // is not duplicated.
@@ -1230,6 +1234,7 @@ internal fun EditorScreen(
             filmPreviewVm = filmPreviewVm,
             printPreviewVm = printPreviewVm,
             isRawSource = isRawSource,
+            jpegHdrEvidence=currentJpegHdrEvidence,
             preview = preview,
             previewBusy = previewBusy,
             interacting = interacting,
@@ -1486,6 +1491,7 @@ internal fun EditorScreen(
         override fun retryLatitude() { spLatitudeRetry++ }
         override val state: ParamsState get() = session.params
         override val isRaw: Boolean get() = sourceKind == SourceKind.RAW
+        override val jpegHdrEvidence:com.argentroom.app.render.JpegHdrInputEvidence get()=liveJpegHdrEvidence
         override val imageAspect: Float get() = preview?.let { it.width.toFloat() / it.height.coerceAtLeast(1) } ?: 1.5f
         override val enabled: Boolean get() = engine != null && spRenderAllowed && !spExportInFlight
         override val filmId: String get() = session.params.filmProfile

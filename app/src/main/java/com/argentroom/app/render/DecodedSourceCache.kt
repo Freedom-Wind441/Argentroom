@@ -247,7 +247,7 @@ internal class DecodedSourceCache(
      * A reference can outlive an entry, but must not pin its LinearImage. A replacement
      * under the very same URI/request gets a fresh identity, unlike the request ticket.
      */
-    internal class FrameIdentity {
+    internal class FrameIdentity(val jpegHdrEvidence:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN) {
         @Volatile var retired = false
             private set
         fun retire() { retired = true }
@@ -261,9 +261,10 @@ internal class DecodedSourceCache(
         // only by this entry; never by an already-published display Bitmap.
         private val original:Lease? = null,
         private val neutralDisplay:NeutralDisplayReference?=null,
+        inputHdr:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN,
     ) {
         private var leases = 0
-        val identity = FrameIdentity()
+        val identity=FrameIdentity(original?.identity?.jpegHdrEvidence?:inputHdr)
         private val originalImage get()=original?.image?:image
         private val originalIdentity get()=original?.identity?:identity
         private val creativeReference get()=original==null&&
@@ -382,7 +383,8 @@ internal class DecodedSourceCache(
      * Consume [img], publishing it only while [ticket] remains current. Stale detached results are
      * closed here and can never evict a newer cache entry.
      */
-    fun publish(ticket: Ticket, img: LinearImage, original:Lease?=null,neutralDisplay:NeutralDisplayReference?=null): Boolean {
+    fun publish(ticket: Ticket, img: LinearImage, original:Lease?=null,neutralDisplay:NeutralDisplayReference?=null,
+                inputHdr:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN): Boolean {
         var accepted = false
         var transferredOriginal=false
         val previous = try {
@@ -403,7 +405,7 @@ internal class DecodedSourceCache(
                         // Entry construction is the ownership-transfer point for img. If it fails,
                         // the catch below closes the still-unowned incoming image exactly once.
                         constructionHooks.beforeEntryConstruction()
-                        entry = Entry(ticket.request, img, constructionHooks,original,neutralDisplay)
+                        entry = Entry(ticket.request,img,constructionHooks,original,neutralDisplay,inputHdr)
                         transferredOriginal=true
                     }
                     accepted = true

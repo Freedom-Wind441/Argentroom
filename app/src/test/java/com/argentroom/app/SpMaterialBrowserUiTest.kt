@@ -54,6 +54,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -99,6 +101,8 @@ class SpMaterialBrowserUiTest {
         }
         override val imageAspect = 1.5f
         override val isRaw = false
+        override var jpegHdrEvidence by androidx.compose.runtime.mutableStateOf(
+            com.argentroom.app.render.JpegHdrInputEvidence.UNKNOWN)
         override var enabled = true
         override val filmId get() = state.filmProfile
         override val printId get() = state.printProfile
@@ -942,6 +946,31 @@ class SpMaterialBrowserUiTest {
         link.performScrollTo().assertIsOff().performClick()
         compose.runOnIdle { assertEquals(before, s.snapshot()); s.scanFilm = true }
         link.assertDoesNotExist()
+    }
+
+    @Test fun jpegInputChoiceUsesActualEvidenceAndPreservesTheRestOfTheRecipe(){
+        val s=host.state
+        screen { SpJpegInputChoice(host) }
+        label(R.string.photo_input_intent).assertDoesNotExist()
+        compose.runOnIdle{host.jpegHdrEvidence=com.argentroom.app.render.JpegHdrInputEvidence.NO_GAIN_MAP}
+        label(R.string.photo_input_intent).assertDoesNotExist()
+        compose.runOnIdle{host.jpegHdrEvidence=com.argentroom.app.render.JpegHdrInputEvidence.RECONSTRUCTED}
+        label(R.string.photo_input_hdr_reconstructed).assertIsDisplayed().performClick()
+        label(R.string.photo_input_sdr_base).assertIsDisplayed().performClick()
+        compose.runOnIdle{
+            assertTrue(s.cameraJpegBaseOnly)
+            assertEquals("cinestill_800t",s.filmProfile)
+            assertEquals("kodak_2383",s.printProfile)
+            host.jpegHdrEvidence=com.argentroom.app.render.JpegHdrInputEvidence.VERIFIED_SDR_BASE
+        }
+        label(R.string.photo_input_sdr_base).assertIsDisplayed().performClick()
+        label(R.string.photo_input_hdr_reconstructed).performClick()
+        compose.runOnIdle{
+            assertFalse(s.cameraJpegBaseOnly)
+            host.jpegHdrEvidence=com.argentroom.app.render.JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP
+        }
+        label(R.string.photo_input_intent).assertDoesNotExist()
+        label(R.string.photo_input_hdr_unavailable).assertIsDisplayed()
     }
 
     @Test fun everyMeterCanBeReachedOnAShortWideLayoutWithoutSilentSubstitution() {

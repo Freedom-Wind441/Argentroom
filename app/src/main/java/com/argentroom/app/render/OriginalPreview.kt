@@ -27,6 +27,13 @@ internal class OriginalPreview private constructor(
 
     fun markSettled(revision: Long) { settledRevision = revision }
 
+    /** Only evidence for the actual current rendered source and input choice.
+     * It must never make controls from an old photo available on a new one. */
+    fun jpegHdrEvidence(uri:String?,kind:String,baseOnly:Boolean):JpegHdrInputEvidence=
+        if(settledRevision>0&&!identity.retired&&!bitmap.isRecycled&&kind=="PHOTO"&&
+            key.decode.uri==uri&&key.decode.kind==kind&&key.decode.jpegBaseOnly==baseOnly)
+            identity.jpegHdrEvidence else JpegHdrInputEvidence.UNKNOWN
+
     fun proofFrame(uri: String, revision: Long): DecodedSourceCache.FrameIdentity? =
         identity.takeIf {
             revision > 0L && revision == settledRevision && key.decode.uri == uri &&

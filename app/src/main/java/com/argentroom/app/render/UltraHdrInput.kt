@@ -35,7 +35,8 @@ internal data class GainMapParams(
             epsilonSdr.size != 3 || epsilonHdr.size != 3
         ) return false
         if (!displayRatioForFullHdr.isFinite() || displayRatioForFullHdr <= 1.001f) return false
-        if (!minDisplayRatioForHdrTransition.isFinite()) return false
+        if (!minDisplayRatioForHdrTransition.isFinite()||minDisplayRatioForHdrTransition<1f||
+            minDisplayRatioForHdrTransition>displayRatioForFullHdr) return false
         var hasDynamicRange = false
         for (c in 0..2) {
             val rMin = ratioMin[c]
@@ -44,7 +45,7 @@ internal data class GainMapParams(
             if (!rMin.isFinite() || !rMax.isFinite() || !gm.isFinite() ||
                 !epsilonSdr[c].isFinite() || !epsilonHdr[c].isFinite()
             ) return false
-            if (rMin <= 0f || rMax <= 0f || gm <= 0f) return false
+            if (rMin <= 0f || rMax < rMin || gm <= 0f) return false
             if (rMax > 1.001f || rMin < 0.999f) hasDynamicRange = true
         }
         return hasDynamicRange
@@ -302,8 +303,15 @@ internal fun unpackAlphaGain(bytes: ByteArray, width: Int, height: Int, stride: 
 
 /** Extract gainmap metadata and pixel array from an API 34+ Ultra HDR Bitmap, or null if absent/unusable. */
 @RequiresApi(34)
-internal fun tryExtractGainMap(src: Bitmap): ExtractedGainMap? = runCatching {
+internal fun tryExtractGainMap(src: Bitmap,maxScratchBytes:Long=Long.MAX_VALUE): ExtractedGainMap? = runCatching {
     if (src.isRecycled || !src.hasGainmap()) return null
+    // Gain is applied in the base image's linear RGB gamut. If the
+    // platform's getPixels would instead gamut-convert an unsupported RGB
+    // image to sRGB, applying per-channel gains in that new gamut is wrong.
+    val baseSpace=src.colorSpace?:return null
+    val srgb=baseSpace==android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
+    if(src.config!=Bitmap.Config.ARGB_8888||src.hasAlpha()||
+        (!srgb&&BitmapInputProfile.table(baseSpace)==null))return null
     val gm = src.gainmap ?: return null
     if (android.os.Build.VERSION.SDK_INT >= 36) {
         if (gm.gainmapDirection != android.graphics.Gainmap.GAINMAP_DIRECTION_SDR_TO_HDR) return null
@@ -330,6 +338,14 @@ internal fun tryExtractGainMap(src: Bitmap): ExtractedGainMap? = runCatching {
     if (gw <= 0 || gh <= 0) return null
     val pixelCount = Math.multiplyExact(gw, gh)
     if (pixelCount > 64 * 1024 * 1024) return null
+    // Actual extraction's transient ownership: packed RGB bytes + IntArray,
+    // plus a software copy for a hardware-backed gain plane. A base-only
+    // preview must not allocate an arbitrarily large plane just to show a
+    // setting. The existing actual HDR path keeps its prior size ceiling.
+    val scratch=if(contents.config==Bitmap.Config.ALPHA_8)contents.byteCount.toLong()
+        else contents.byteCount.toLong()+pixelCount.toLong()*4L+
+            if(contents.config==Bitmap.Config.HARDWARE)pixelCount.toLong()*4L else 0L
+    if(scratch>maxScratchBytes)return null
 
     if (contents.config == Bitmap.Config.ALPHA_8) {
         val buf = ByteBuffer.allocate(contents.byteCount)

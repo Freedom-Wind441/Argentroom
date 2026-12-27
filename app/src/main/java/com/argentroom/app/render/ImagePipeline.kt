@@ -94,6 +94,7 @@ class DecodeTimings {
     /** True when an API 34+ Ultra HDR gainmap was reconstructed into scene-linear ProPhoto RGB. */
     var reconstructedHdrGainMap: Boolean = false
     var cameraBaseOnly: Boolean = false
+    internal var jpegHdrEvidence=JpegHdrInputEvidence.UNKNOWN
     /** True only if actual NDK ingress emitted the final geometry directly. */
     var fusedOrientation: Boolean = false
     var orientationDegrees: Int = 0
@@ -314,9 +315,19 @@ fun decodeToLinearProPhoto(
     // This Bitmap is our temporary decode, never the stored original. Camera
     // JPEG base is color-managed exactly like an SDR photo; do not amplify
     // the vendor's already processed image by an unwanted HDR gain map.
-    if (jpegBaseOnly && Build.VERSION.SDK_INT >= 34 && src.hasGainmap()) {
-        src.gainmap = null
-        timings?.cameraBaseOnly = true
+    if (Build.VERSION.SDK_INT >= 34) {
+        if(!src.hasGainmap())timings?.jpegHdrEvidence=JpegHdrInputEvidence.NO_GAIN_MAP
+        else if(jpegBaseOnly){
+            // Actual gain bytes must be readable, not merely advertised.
+            // This bounded proof is only needed for interactive source UI,
+            // not for full-size output of the deliberately selected base.
+            if(timings!=null&&maxEdge<EXPORT_MAX_EDGE_PX){
+                timings.jpegHdrEvidence=if(tryExtractGainMap(src,24L*1024*1024)!=null)
+                    JpegHdrInputEvidence.VERIFIED_SDR_BASE else JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP
+            }
+            src.gainmap=null
+            timings?.cameraBaseOnly=true
+        }
     }
     timings?.bitmapDecodeMs = (System.nanoTime() - decodeStart) / 1_000_000L
     try {
@@ -573,6 +584,10 @@ fun bitmapToLinearProPhoto(
             tryExtractGainMap(src)
         } else null
         timings?.reconstructedHdrGainMap = extractedGain != null
+        if(timings!=null&&Build.VERSION.SDK_INT>=34&&src.hasGainmap()){
+            timings.jpegHdrEvidence=if(extractedGain!=null)JpegHdrInputEvidence.RECONSTRUCTED
+                else JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP
+        }
         val f = buf.asFloatBuffer()
         // getPixels converts to sRGB. For an opaque wide RGB8 base, read the
         // native channels in their original primaries instead. Gain comes

@@ -48,6 +48,7 @@ internal fun ColumnScope.EditorToolContent(
     filmPreviewVm: StockPreviewViewModel,
     printPreviewVm: StockPreviewViewModel,
     isRawSource: Boolean,
+    jpegHdrEvidence:com.argentroom.app.render.JpegHdrInputEvidence,
     preview: Bitmap?,
     previewBusy: Boolean,
     interacting: State<Boolean>,
@@ -120,7 +121,8 @@ internal fun ColumnScope.EditorToolContent(
         else -> null
     }
     when (tool) {
-        Category.INPUT -> InputSection(state, onEditCrop = { toolVm.onAction(EditorToolAction.OpenCrop) })
+        Category.INPUT -> InputSection(state,onEditCrop={toolVm.onAction(EditorToolAction.OpenCrop)},
+            jpegHdrEvidence=jpegHdrEvidence)
         Category.RAW_WB -> ImportRawSection(state, isRaw = isRawSource,
             onPickNeutral = { toolVm.onAction(EditorToolAction.PickNeutral) })
         Category.RAW_CLEANUP -> RawCleanupSection(state)
