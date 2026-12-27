@@ -12,6 +12,9 @@ typedef struct ARContext ARContext;
 typedef struct ARCancel ARCancel;
 typedef struct ARLinearRaw ARLinearRaw;
 
+enum {
+    AR_ROUTE_LEGACY_AUTO=0, AR_ROUTE_PRINT=1, AR_ROUTE_DIRECT_SCAN=2, AR_ROUTE_DI=3
+};
 typedef struct {
     const char* film_id;        /* exact bundled profile identifier */
     const char* print_id;       /* NULL/empty uses film target print; slides scan directly */
@@ -38,6 +41,10 @@ typedef struct {
     // Optical print highlight expansion, as in Android's physical paper
     // model. Legacy native recipes leave it zero; not display HDR.
     int32_t print_extended_range;
+    // Explicit native presentation routes; zero preserves the previous
+    // automatic positive direct scan / negative print behavior.
+    int32_t output_route;
+    int32_t digital_blue_compensation;
 } AROptions;
 
 typedef struct {

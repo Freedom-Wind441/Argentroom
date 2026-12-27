@@ -110,3 +110,49 @@ engine print flags (including the positive dormant-flag route).
 Production Harmony N-API wrote each exact independent writer artifact and
 reopened its source and recipe. No device, install or hardware performance
 claim is made by these host checks.
+
+## Native film process: print, direct scan and digital intermediate
+
+The portable output route now uses the real shared physical engine. A native
+recipe without the new field still uses the historical native automatic
+route (negative print, reversal direct scan). A projected foreign Android
+recipe instead retains its actual effective route. A direct scan and a
+digital intermediate are **different** negative processes; neither is
+described as optical paper printing. DI uses the film's genuine target
+printing-density calibration. The original `scanFilm`, `digitalIntermediate`
+and `diBlue` flags are retained as exact tokens unless their effective route
+or active control is changed. EDR remains dormant while scanning/DI. A
+historical explicit positive-to-paper route is retained, not silently
+converted to direct reversal; normal reversal choices cannot select DI.
+A previously saved native project without the route field cannot claim
+equivalence with a foreign non-default route it never displayed.
+
+`verify_native_scan_projects.py` starts from the frozen, actual Android
+CC0-camera export documented above. Nine derivatives include real direct
+scan, DI, blue correction, DI + crop/physical rebate, changed negative
+film, switch to reversal and back, and reactivation of print. One
+controlled historical fixture deliberately sets the dormant DI flag
+under direct scan to test exact preservation; it is not represented as
+a second camera capture. The writer permits no unsupported arbitrary
+custom development, advanced grade, or unrepresented legacy material
+controls. Six invalid transitions are rejected without publishing.
+The existing six EDR packages have the exact previous hashes. The
+production Harmony project writer produces all nine new package bytes
+and the fourteen previous material/EDR bytes identically. The Android
+import test checks actual `ParamsState.toParams()` route/blue flags, dormant
+EDR, crop, physical rebate, distinct original archive keys, and the
+unmodified DNG SHA.
+
+Independent `ar_native_scan_routes_test` decodes the genuine CC0
+iPhone XS DNG at 16-bit, 504×378. Historical native output is byte-identical
+to the earlier baseline; explicit print, negative scan, DI and DI blue
+compensation have distinct real output. Direct independent shared C++
+parameters, using the actual cancellable production call, match each
+route, including monochrome negative DI and monochrome direct scan.
+An uncropped 645 rebate is 555×410 in both scanning modes; cropped 135 DI
+is 293×291. Removing the rebate exactly recovers the unframed DI. EDR
+and the selected dormant paper do not change normal DI/negative scan.
+On the historical explicit positive print route, the active paper's
+real EDR table does matter, verified separately. These are host renderer
+and native model proofs, not measurements of any physical phone or
+claim that every advanced Android control has been ported.

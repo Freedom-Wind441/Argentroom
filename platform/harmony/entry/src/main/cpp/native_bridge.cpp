@@ -56,7 +56,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -104,6 +104,19 @@ void recipe(napi_env e,napi_value v,Task& t){
             t.printEDRSpecified=true;t.options.print_extended_range=boolean(e,value)?1:0;
         }
     }
+    auto optional=[&](const char* key)->napi_value{
+        bool has=false;AR_NAPI(napi_has_named_property(e,v,key,&has));
+        if(!has)return nullptr;
+        napi_value value=prop(e,v,key);napi_valuetype type;AR_NAPI(napi_typeof(e,value,&type));
+        return type==napi_undefined?nullptr:value;
+    };
+    if(auto value=optional("outputRoute"))
+        t.options.output_route=integer(e,value,AR_ROUTE_PRINT,AR_ROUTE_DI);
+    if(auto value=optional("digitalBlueCompensation")){
+        t.diBlueSpecified=true;t.options.digital_blue_compensation=boolean(e,value)?1:0;
+    }
+    if(t.options.output_route==AR_ROUTE_DI&&ar_camera_project_default_route(t.film.c_str())==AR_ROUTE_DIRECT_SCAN)
+        throw std::runtime_error("positive film has no DI route");
     if(t.raw){
         bool hasBalance=false;AR_NAPI(napi_has_named_property(e,v,"rawWhiteBalance",&hasBalance));
         if(hasBalance){
@@ -399,10 +412,11 @@ napi_value raw(napi_env e,napi_callback_info info){
 }
 napi_value supportsPrintHighlightExpansion(napi_env e,napi_callback_info call){
     try{
-        size_t n=2;napi_value args[2];AR_NAPI(napi_get_cb_info(e,call,&n,args,nullptr,nullptr));
-        if(n!=2)throw std::runtime_error("expected film and print identity");
+        size_t n=3;napi_value args[3];AR_NAPI(napi_get_cb_info(e,call,&n,args,nullptr,nullptr));
+        if(n<2||n>3)throw std::runtime_error("expected film and print identity and optional route");
         const auto film=str(e,args[0]),paper=str(e,args[1],true);
-        const auto status=ar_camera_project_print_edr_available(film.c_str(),paper.c_str());
+        const int route=n==3?integer(e,args[2],0,AR_ROUTE_DI):AR_ROUTE_LEGACY_AUTO;
+        const auto status=ar_camera_project_print_edr_available_for_route(film.c_str(),paper.c_str(),route);
         napi_value result;AR_NAPI(napi_get_boolean(e,status==1,&result));return result;
     }catch(const std::exception& err){return error(e,err);}
 }
@@ -437,6 +451,11 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         setNumber(look,"halo",info.halation);setNumber(look,"headroom",info.headroom);
         setBool(e,look,"autoExposure",info.auto_exposure!=0);setBool(e,look,"grain",info.grain!=0);setBool(e,look,"fast",true);
         setBool(e,look,"printHighlightExpansion",info.print_extended_range!=0);
+        if(info.recipe_state==2){
+            const int route=ar_camera_project_effective_route(info.film_id,info.scan_film,info.digital_intermediate);
+            if(route>0)setInt(e,look,"outputRoute",route);
+            setBool(e,look,"digitalBlueCompensation",info.di_blue!=0);
+        }
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
         setNumber(look,"frameFog",info.frame_fog);setNumber(look,"frameLeaks",info.frame_leaks);
@@ -495,6 +514,15 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
            (!t.frame.empty()&&(num(e,prop(e,target,"frameFog"))!=info.frame_fog||
                                 num(e,prop(e,target,"frameLeaks"))!=info.frame_leaks));
         ARProjectEdits edits{};
+        edits.output_route=t.options.output_route;
+        edits.material_edr_known=t.printEDRSpecified?1:0;
+        edits.print_extended_range=t.options.print_extended_range;
+        const int previousRoute=ar_camera_project_effective_route(info.film_id,info.scan_film,info.digital_intermediate);
+        if(t.options.output_route&&t.options.output_route!=previousRoute)edits.mask|=AR_PROJECT_EDIT_ROUTE;
+        const int currentRoute=t.options.output_route?t.options.output_route:ar_camera_project_default_route(t.film.c_str());
+        if(currentRoute==AR_ROUTE_DI&&t.diBlueSpecified&&t.options.digital_blue_compensation!=info.di_blue){
+            edits.mask|=AR_PROJECT_EDIT_DI_BLUE;edits.di_blue=t.options.digital_blue_compensation;
+        }
         if(changedMaterials){
             edits.mask|=AR_PROJECT_EDIT_MATERIALS;edits.film_id=t.film.c_str();edits.print_id=t.paper.c_str();
             edits.material_edr_known=t.printEDRSpecified?1:0;edits.print_extended_range=t.options.print_extended_range;

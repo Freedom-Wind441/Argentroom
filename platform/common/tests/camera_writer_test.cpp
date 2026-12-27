@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ARCameraProjectWriter.hpp"
+#include "ARBridge.h"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -25,6 +26,31 @@ int main(int argc,char** argv) {
         } else if (kind=="b" || kind=="jpeg") {
             c.filmEV=-.75; c.paperEV=1; c.shadows=-12;
             c.crop=Crop{true,.62,.39,.35,.25};
+        } else if (kind=="route-scan") {
+            c.outputRoute=AR_ROUTE_DIRECT_SCAN;c.currentNativeRoute=AR_ROUTE_DIRECT_SCAN;
+        } else if (kind=="route-di") {
+            c.outputRoute=AR_ROUTE_DI;c.currentNativeRoute=AR_ROUTE_DI;
+        } else if (kind=="route-blue") {
+            c.diBlue=true;c.currentNativeRoute=AR_ROUTE_DI;
+        } else if (kind=="route-di-frame") {
+            c.currentNativeRoute=AR_ROUTE_DI;c.frame=FilmRebate{"135",.5,0};
+            c.crop=Crop{true,.5,.5,.55,.4};
+        } else if (kind=="route-di-film") {
+            c.materials=Materials{"kodak_vision3_500t","",true,AR_ROUTE_DI};
+        } else if (kind=="route-scan-film") {
+            c.materials=Materials{"kodak_vision3_500t","",true,AR_ROUTE_DIRECT_SCAN};
+        } else if (kind=="route-positive") {
+            c.materials=Materials{"fujifilm_velvia_100","",true,AR_ROUTE_DIRECT_SCAN};
+            c.outputRoute=AR_ROUTE_DIRECT_SCAN;
+        } else if (kind=="route-back-print") {
+            c.outputRoute=AR_ROUTE_PRINT;c.currentNativeRoute=AR_ROUTE_PRINT;c.currentNativeEDR=true;
+        } else if (kind=="route-back-negative") {
+            c.materials=Materials{"kodak_portra_400","",true,AR_ROUTE_PRINT};
+            c.outputRoute=AR_ROUTE_PRINT;
+        } else if (kind=="route-wrong-native") {
+            c.currentNativeRoute=AR_ROUTE_PRINT;c.filmEV=-1;
+        } else if (kind=="route-print-legacy") {
+            c.outputRoute=AR_ROUTE_PRINT;
         } else if (kind=="edr-on") {
             c.printEDR=true;
         } else if (kind=="edr-off") {

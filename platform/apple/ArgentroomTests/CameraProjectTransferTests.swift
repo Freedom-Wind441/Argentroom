@@ -63,7 +63,7 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(try fresh.reopen(independent.id).0.recipe,next)
         let independentOriginal=try fresh.prepareOriginalAndroidPackage(independent.id)
         XCTAssertEqual(try Data(contentsOf:independentOriginal.url),sourceData)
-        var differentStock=next;differentStock.film="fujifilm_velvia_100"
+        var differentStock=next;differentStock.film="fujifilm_velvia_100";differentStock.outputRoute = .directScan
         differentStock.printHighlightExpansion=nil // pre-EDR native stored look
         XCTAssertThrowsError(try fresh.prepareDerivedAndroidPackage(saved.id,recipe:differentStock,uprightWidth:4000,uprightHeight:3000))
         differentStock.printHighlightExpansion=true
@@ -104,7 +104,7 @@ final class CameraProjectTransferTests:XCTestCase {
             XCTAssertEqual(reopened.recipe.film,target.film)
             return reopened
         }
-        var slide=base;slide.film="fujifilm_velvia_100";slide.paperID=""
+        var slide=base;slide.film="fujifilm_velvia_100";slide.paperID="";slide.outputRoute = .directScan
         let slideProject=try derived(parent,slide,"a73f1cf3ca7b144a6b3043f612ae4132a3e4b4f8827f5207dafe964526d0521b")
         var paper=base;paper.paperID="kodak_portra_endura"
         let paperProject=try derived(parent,paper,"069de3db19ff19e663d25571a8bf1f8689dd4de99583138a8a5d5c306303d4e8")
@@ -198,4 +198,69 @@ final class CameraProjectTransferTests:XCTestCase {
         try changed.write(to:dest)
         XCTAssertThrowsError(try CameraProjectTransfer.read(dest))
     }
+    func testActualNativeScanAndDIDerivatives()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let sourceData=try Data(contentsOf:fixture)
+        let parent=try CameraProjectTransfer.read(fixture)
+        XCTAssertEqual(parent.recipe.outputRoute,.paperPrint)
+        XCTAssertTrue(parent.recipe.highlightExpansionEnabled)
+        func sha(_ b:Data)->String{SHA256.hash(data:b).map{String(format:"%02x",$0)}.joined()}
+        func derive(_ p:CameraProjectTransfer,_ r:Recipe,_ hash:String)throws->CameraProjectTransfer{
+            let m=try CameraProjectTransfer.derivedManifest(p.manifest,current:r,uprightWidth:4032,uprightHeight:3024)
+            let pkg=try OriginalCameraPackage.make(manifest:m,source:p.source,derived:true)
+            XCTAssertEqual(sha(try Data(contentsOf:pkg.url)),hash)
+            let next=try CameraProjectTransfer.read(pkg.url)
+            XCTAssertEqual(next.hash,parent.hash)
+            XCTAssertEqual(next.recipe.resolvedRoute,r.resolvedRoute)
+            XCTAssertEqual(next.recipe.digitalBlueCompensation,r.digitalBlueCompensation)
+            XCTAssertTrue(next.recipe.highlightExpansionEnabled)
+            return next
+        }
+        var scan=parent.recipe;scan.outputRoute = .directScan
+        let scanned=try derive(parent,scan,"d1cc893bbab8ca42e716105d09802d2cda6819cddc5b580f73f2227fb5a75d50")
+        var di=parent.recipe;di.outputRoute = .digitalIntermediate
+        let intermediate=try derive(parent,di,"e4239b99501c95637b6db637d419bccedcb356062cabac509ad091b63ed15cf3")
+        var blue=intermediate.recipe;blue.digitalBlueCompensation=true
+        let compensated=try derive(intermediate,blue,"7012dd75e163116cfa2a45f756e2046ca6579edba483f9f76caa5ed73d0c6f40")
+        var frame=intermediate.recipe;frame.frame=FilmFrame(format:.full35,fog:0.5,leaks:0)
+        frame.crop=NativeCrop(centerX:0.5,centerY:0.5,sizeX:0.55,sizeY:0.4)
+        let framed=try derive(intermediate,frame,"7b4b414a06d9f32f7fd43b55e98154252a00680144d8bb880e90627959ab9223")
+        var stock=compensated.recipe;stock.film="kodak_vision3_500t";stock.paperID=""
+        _ = try derive(compensated,stock,"22b2139fea89bb83e496a4339c7ca0f462d8c06adc7b16640e891b5d685147d6")
+        var positive=compensated.recipe;positive.film="fujifilm_velvia_100";positive.paperID="";positive.outputRoute = .directScan
+        let slide=try derive(compensated,positive,"18d1d320f2c4e47bb5dfe38e2520dd5e842d0357c3376e223cd86bc515f341a3")
+        var negative=slide.recipe;negative.film="kodak_portra_400";negative.paperID="";negative.outputRoute = .paperPrint
+        _ = try derive(slide,negative,"dbd4d1ecbc99f1dbe266f272c4cc8804004a1a97a4436827902da1a0eadc5161")
+        var physical=compensated.recipe;physical.outputRoute = .paperPrint
+        _ = try derive(compensated,physical,"cc0c0ef47ea8c8d62d985259fd73c7c92f6984ea8135cc126a925ad555491512")
+        var wrong=intermediate.recipe;wrong.outputRoute=nil;wrong.paperEV=1
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(intermediate.manifest,current:wrong,uprightWidth:4032,uprightHeight:3024))
+        var bad=slide.recipe;bad.outputRoute = .digitalIntermediate
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(slide.manifest,current:bad,uprightWidth:4032,uprightHeight:3024))
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:assets)
+        guard case .raw(let raw)=try parent.workingSource()else{return XCTFail("DNG became JPEG")}
+        let linear=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:350_000,settings:parent.recipe.rawSettings)
+        XCTAssertEqual(linear.info.processed_bits,16)
+        let paper=try await renderer.renderRaw(linear,recipe:parent.recipe)
+        let direct=try await renderer.renderRaw(linear,recipe:scanned.recipe)
+        let digital=try await renderer.renderRaw(linear,recipe:intermediate.recipe)
+        let corrected=try await renderer.renderRaw(linear,recipe:compensated.recipe)
+        XCTAssertNotEqual(paper.pixels,direct.pixels);XCTAssertNotEqual(direct.pixels,digital.pixels)
+        XCTAssertNotEqual(digital.pixels,corrected.pixels)
+        var noEDR=intermediate.recipe;noEDR.printHighlightExpansion=false
+        let directNoEDR=try await renderer.renderRaw(linear,recipe:noEDR)
+        XCTAssertEqual(digital.pixels,directNoEDR.pixels)
+        let rebate=try await renderer.renderRaw(linear,recipe:framed.recipe)
+        var frameScan=framed.recipe;frameScan.outputRoute = .directScan
+        let rebateScan=try await renderer.renderRaw(linear,recipe:frameScan)
+        XCTAssertEqual(rebate.width,rebateScan.width);XCTAssertEqual(rebate.height,rebateScan.height)
+        XCTAssertNotEqual(rebate.pixels,rebateScan.pixels)
+        var legacy=parent.recipe;legacy.outputRoute=nil
+        let old=try await renderer.renderRaw(linear,recipe:legacy)
+        XCTAssertEqual(old.pixels,paper.pixels)
+        XCTAssertEqual(try Data(contentsOf:fixture),sourceData)
+        XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
 }

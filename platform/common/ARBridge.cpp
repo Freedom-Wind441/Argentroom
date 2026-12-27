@@ -88,24 +88,36 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         !std::isfinite(o.camera_shadows)||std::abs(o.camera_shadows)>100.f||
         !std::isfinite(o.camera_whites)||std::abs(o.camera_whites)>100.f||
         !std::isfinite(o.camera_blacks)||std::abs(o.camera_blacks)>100.f||
-        (o.print_extended_range!=0&&o.print_extended_range!=1))
+        (o.print_extended_range!=0&&o.print_extended_range!=1)||
+        o.output_route<AR_ROUTE_LEGACY_AUTO||o.output_route>AR_ROUTE_DI||
+        (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1))
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
     const auto& film=profile_meta(context,o.film_id);
+    const bool direct=o.output_route==AR_ROUTE_DIRECT_SCAN||
+        (o.output_route==AR_ROUTE_LEGACY_AUTO&&film.positive);
+    const bool di=o.output_route==AR_ROUTE_DI;
+    const bool printing=!direct&&!di;
+    if(di&&film.positive)
+        return fail(SPK_ERR_BAD_ARGS,"digital intermediate requires a negative film");
     const std::string paper=o.print_id&&*o.print_id?o.print_id:film.targetPrint;
-    if(!film.positive&&!id_ok(paper.c_str()))
-        return fail(SPK_ERR_PROFILE_INVALID,"negative film has no valid target print");
-    if(!film.positive&&film.monochrome){
+    if(printing&&!id_ok(paper.c_str()))
+        return fail(SPK_ERR_PROFILE_INVALID,"physical print requires a valid target paper");
+    if(printing&&film.monochrome){
         const auto& target=profile_meta(context,paper);
         if(!target.monochrome)
             return fail(SPK_ERR_PROFILE_INVALID,"silver negative requires compatible monochrome printing stock");
     }
+    if(di&&!id_ok((film.targetPrint.empty()?paper:film.targetPrint).c_str()))
+        return fail(SPK_ERR_PROFILE_INVALID,"digital intermediate requires genuine target printing density");
     spk_params p{};
     spk_default_params(&p);
     p.film_profile=o.film_id;
     p.print_profile=paper.empty()?"kodak_2383":paper.c_str();
-    p.scan_film=film.positive?1:0;
+    p.scan_film=direct?1:0;
+    p.digital_intermediate=di?1:0;
+    p.digital_intermediate_blue_compensation=o.digital_blue_compensation;
     p.input_cctf_decoding=encoded_input?1:0;
     p.output_color_space=SPK_CS_SRGB;
     p.output_cctf_encoding=1;
@@ -149,6 +161,11 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         // The canvas predictor accepts prepared scene dimensions only.
         // Preserve real engine crop for the render, but query the crop's size.
         spk_params canvas=p;canvas.crop=0;
+        // The core routes an active negative DI through scan_film with the
+        // film itself as the scanned profile. The public canvas API accepts
+        // physical scan geometry, not a DI request. Mirror ONLY this routing
+        // for the bounds query; the actual render retains the genuine DI.
+        if(di){canvas.scan_film=1;canvas.digital_intermediate=0;}
         const int32_t scene_w=expected_w,scene_h=expected_h;
         auto rc=spk_query_film_edge_canvas(context->engine,&canvas,scene_w,scene_h,&expected_w,&expected_h);
         if(rc!=SPK_OK)return fail(rc,spk_last_error_message());

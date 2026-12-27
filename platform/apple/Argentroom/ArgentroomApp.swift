@@ -498,7 +498,27 @@ struct StudioView:View {
             if studio.isRaw {rawInputPanel}
             dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
             if studio.currentFilm?.positive == true {
-                Text("反转片 · 直接扫描，无相纸曝光").font(.caption).foregroundStyle(.secondary)
+                if studio.recipe.resolvedRoute == .paperPrint{
+                    Text("历史配方 · 正片反相印放").font(.caption).foregroundStyle(.secondary)
+                    Button("恢复反转片直接扫描"){studio.recipe.outputRoute = .directScan}.buttonStyle(.bordered)
+                }else{
+                    Text("反转片 · 直接扫描").font(.caption).foregroundStyle(.secondary)
+                }
+            }else{
+                Picker("输出工艺",selection:Binding(get:{studio.recipe.resolvedRoute},
+                    set:{studio.recipe.outputRoute=$0})){
+                    ForEach(NativeOutputRoute.allCases,id:\.self){route in Text(route.title).tag(route)}
+                }.pickerStyle(.menu).accessibilityIdentifier("native-output-route")
+            }
+            if studio.recipe.resolvedRoute == .directScan{
+                Text(studio.currentFilm?.positive == true ? "正片扫描，无相纸曝光。" :
+                    "保留底片负像和片基颜色，不进行反相印放。").font(.caption).foregroundStyle(.secondary)
+            }else if studio.recipe.resolvedRoute == .digitalIntermediate{
+                Text("使用底片目标印片的校准曲线进行数字中间片处理，不模拟相纸印放。").font(.caption).foregroundStyle(.secondary)
+                dial("DI 亮度",value:$studio.recipe.paperEV,range:-3...3,suffix:" EV")
+                Toggle("DI 蓝通道补偿",isOn:Binding(get:{studio.recipe.digitalBlueCompensation ?? false},
+                    set:{studio.recipe.digitalBlueCompensation=$0}))
+                    .accessibilityIdentifier("native-di-blue")
             }else{
                 if let chosen=studio.compatiblePapers.first(where:{$0.id==studio.recipe.paperID}),
                    let image=StockArtwork.image(chosen.id){

@@ -365,4 +365,51 @@ class CameraPortableProjectTest {
         File(dir,"android-edr-import-evidence.json").writeText(results.toString(2))
     }
 
+    @Test fun actualNativeScanAndDIDerivativesRoundTrip() {
+        val root=System.getenv("ARGENTROOM_SCAN_ROOT")
+        org.junit.Assume.assumeTrue("real scan and DI proof not requested",root!=null)
+        val dir=File(checkNotNull(root))
+        val sha="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        data class Route(val name:String,val scan:Boolean,val di:Boolean,val blue:Boolean,
+            val film:String="kodak_portra_400",val frame:Boolean=false)
+        val cases=listOf(Route("route-scan",true,false,false),Route("route-di",false,true,false),
+            Route("route-blue",false,true,true),Route("route-di-frame",false,true,false,frame=true),
+            Route("route-di-film",false,true,true,"kodak_vision3_500t"),
+            Route("route-scan-film",true,true,true,"kodak_vision3_500t"),
+            Route("route-positive",true,false,true,"fujifilm_velvia_100"),
+            Route("route-back-negative",false,false,true),Route("route-back-print",false,false,true))
+        val expected=org.json.JSONObject(File(dir,"scan-fixtures-evidence.json").readText())
+        val results=org.json.JSONArray();val keys=mutableSetOf<String>()
+        for(case in cases){
+            val input=File(dir,case.name+".argentroom");val fileSHA=digest(input.readBytes())
+            assertEquals(expected.getJSONObject(case.name).getString("sha"),fileSHA)
+            val (copy,uri)=destination(input.name);input.copyTo(copy,overwrite=true)
+            val source=CameraPortableProject.restore(app,uri);assertEquals(sha,digest(file(source).readBytes()))
+            val key=checkNotNull(Recipes.keyFor(source));assertTrue(keys.add(key))
+            val st=ParamsState();assertTrue(Recipes.load(app,key,st))
+            val params=st.toParams()
+            assertEquals(case.scan,st.scanFilm);assertEquals(case.di,st.digitalIntermediate)
+            assertEquals(case.blue,st.digitalIntermediateBlueCompensation)
+            assertEquals(case.scan,params.io.scanFilm);assertEquals(case.di,params.io.digitalIntermediate)
+            assertEquals(case.blue,params.io.digitalIntermediateBlueCompensation)
+            assertEquals(case.film,params.filmProfile)
+            assertTrue(params.printRender.extendedDynamicRange)
+            assertEquals(case.frame,st.filmEdge.active)
+            assertEquals(case.frame,params.camera.filmEdge.active)
+            if(case.frame){
+                assertTrue(st.filmEdge.preserveComposition);assertEquals("135",st.filmEdge.format)
+                assertEquals(.5f,st.filmEdge.fog,.00001f);assertTrue(params.io.crop)
+                assertEquals(.55f,params.io.cropSize.first,.00001f)
+                assertEquals(.4f,params.io.cropSize.second,.00001f)
+            }
+            assertEquals(.5f,st.exposureCompensationEv,.00001f);assertEquals(4200f,st.rawTemperature,.00001f)
+            assertEquals(fileSHA,digest(input.readBytes()))
+            results.put(org.json.JSONObject().put("name",case.name).put("sha",fileSHA).put("sourceSHA",sha)
+                .put("scan",params.io.scanFilm).put("di",params.io.digitalIntermediate)
+                .put("blue",params.io.digitalIntermediateBlueCompensation)
+                .put("edr",params.printRender.extendedDynamicRange).put("frame",params.camera.filmEdge.active))
+        }
+        File(dir,"android-scan-import-evidence.json").writeText(results.toString(2))
+    }
+
 }

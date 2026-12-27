@@ -33,6 +33,8 @@ typedef struct {
     double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
     int32_t has_unmapped_geometry,has_unmapped_masks,has_unmapped_stamp;
     int32_t print_extended_range;
+    /* Original raw flags, including a dormant DI flag under scan. */
+    int32_t scan_film,digital_intermediate,di_blue;
 } ARCameraProjectInfo;
 
 /* Validates schema/version, exact bounded source identity and the currently
@@ -43,6 +45,11 @@ int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t length,ARCameraPr
 /* Pure catalog query; empty paper resolves the real target print. 1 =
  * active optical expansion table, 0 = dormant/not available, -1 invalid. */
 int32_t ar_camera_project_print_edr_available(const char* film,const char* paper);
+/* Explicit historical positive print may also use its actual paper table. */
+int32_t ar_camera_project_print_edr_available_for_route(const char* film,const char* paper,int32_t route);
+/* AR_ROUTE enum in ARBridge.h. Returns -1 for an unknown film/flag. */
+int32_t ar_camera_project_effective_route(const char* film,int32_t scan,int32_t di);
+int32_t ar_camera_project_default_route(const char* film);
 /* Explicit, limited reverse mapping of existing Android-origin edited
  * recipes. Callers MUST already verify the original manifest and source
  * receipt; this only edits bounded JSON tokens and keeps untouched bytes. */
@@ -55,7 +62,8 @@ enum {
     AR_PROJECT_EDIT_RAW_WB=1u<<10, AR_PROJECT_EDIT_CROP=1u<<11,
     AR_PROJECT_EDIT_MATERIALS=1u<<12, AR_PROJECT_EDIT_FRAME=1u<<13,
     AR_PROJECT_EDIT_PRINT_EDR=1u<<14,
-    AR_PROJECT_EDIT_ALL=(1u<<15)-1
+    AR_PROJECT_EDIT_ROUTE=1u<<15, AR_PROJECT_EDIT_DI_BLUE=1u<<16,
+    AR_PROJECT_EDIT_ALL=(1u<<17)-1
 };
 typedef struct {
     uint32_t mask;
@@ -74,6 +82,9 @@ typedef struct {
      * recipe actually represents that control. Zero known preserves legacy
      * clients; an explicit EDR edit uses print_extended_range itself. */
     int32_t material_edr_known,print_extended_range;
+    /* Current native effective route (0 = legacy auto). Explicit ROUTE
+     * edits require a nonzero AR_ROUTE; never overwrite dormant flags. */
+    int32_t output_route,di_blue;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

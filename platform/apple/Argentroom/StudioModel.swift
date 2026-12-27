@@ -126,21 +126,23 @@ final class StudioModel: ObservableObject {
     func fieldNote(for id:String)->StockFieldNotes.Note?{stockFieldNotes?.note(id)}
     var currentFilm:FilmStock?{films.first{$0.id==recipe.film}}
     var compatiblePapers:[FilmStock]{
-        guard let film=currentFilm,!film.positive else{return []}
+        guard let film=currentFilm,recipe.resolvedRoute == .paperPrint else{return []}
         return papers.filter{!film.monochrome || $0.monochrome}
     }
     var canExpandPrintHighlights:Bool{
-        recipe.film.withCString{film in
-            recipe.paperID.withCString{paper in ar_camera_project_print_edr_available(film,paper)==1}
+        guard recipe.resolvedRoute == .paperPrint else{return false}
+        return recipe.film.withCString{film in
+            recipe.paperID.withCString{paper in ar_camera_project_print_edr_available_for_route(film,paper,recipe.resolvedRoute.rawValue)==1}
         }
     }
     private func selectingFilm(_ stock:FilmStock,from base:Recipe)->Recipe{
         // Same stock: retain the user's deliberate paper choice. A different
         // stock loads that negative's actual catalog target, as Android does;
         // the bridge resolves the empty ID from its real optical profile.
-        // Reversal films always use direct scanning.
         guard base.film != stock.id else{return base}
         var next=base;next.film=stock.id;next.paperID=""
+        if stock.positive{next.outputRoute = .directScan}
+        else if films.first(where:{$0.id==base.film})?.positive == true{next.outputRoute = .paperPrint}
         return next
     }
     func selectFilm(_ stock:FilmStock){
@@ -195,7 +197,9 @@ final class StudioModel: ObservableObject {
             // physical edge. This exclusion is explicit in the proof UI;
             // applying a film preserves the user's original frame recipe.
             variant.frame=nil
-            let paper=stock.positive ? "反转片 · 直接扫描":(papers.first(where:{$0.id==variant.paperID})?.name ?? "默认匹配相纸")
+            let paper=variant.resolvedRoute == .paperPrint ?
+                (papers.first(where:{$0.id==variant.paperID})?.name ?? "默认匹配相纸") :
+                variant.resolvedRoute.title
             do{
                 let output:Raster
                 if let smallRaw{output=try await renderer.renderRaw(smallRaw,recipe:variant)}
@@ -464,7 +468,9 @@ final class StudioModel: ObservableObject {
     func resetAdjustments(){
         endAdjustment()
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
-        if recipe.printHighlightExpansion != nil{next.printHighlightExpansion=false}
+        next.outputRoute=recipe.outputRoute
+        next.printHighlightExpansion=canExpandPrintHighlights && recipe.printHighlightExpansion != nil ? false:recipe.printHighlightExpansion
+        next.digitalBlueCompensation=recipe.resolvedRoute == .digitalIntermediate && recipe.digitalBlueCompensation != nil ? false:recipe.digitalBlueCompensation
         recipe=next
     }
     func open(_ data:Data,name:String="相册照片") {

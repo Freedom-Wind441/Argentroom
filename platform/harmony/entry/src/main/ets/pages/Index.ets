@@ -6,7 +6,7 @@ import { filmCover } from '../model/FilmCovers';
 import native from 'libentry.so';
 import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
 import { NativeCameraPage } from './NativeCameraPage';
-import { ProofStock, proofDefaults, proofVariant, selectedPaper } from '../model/ContactProofPolicy';
+import { ProofStock, proofDefaults, proofVariant, selectedPaper, selectedRoute } from '../model/ContactProofPolicy';
 
 interface ContactTile {id:string;bitmap?:image.PixelMap;width:number;height:number;paper:string;failure?:string}
 
@@ -70,6 +70,10 @@ struct Index {
   @State private paperEV: number = 0;
   @State private printHighlightExpansion: boolean = false;
   private printHighlightExplicit: boolean = false;
+  @State private outputRoute:number=0;
+  @State private digitalBlueCompensation:boolean=false;
+  private diBlueExplicit:boolean=false;
+  private routeLabels:SelectOption[]=[{value:'光学印放'},{value:'直接扫描'},{value:'数字中间片 · DI'}];
   @State private halo: number = 1;
   @State private headroom: number = 4;
   @State private fast: boolean = true;
@@ -150,6 +154,8 @@ struct Index {
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
       headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure,
       printHighlightExpansion: this.printHighlightExplicit ? this.printHighlightExpansion : undefined,
+      outputRoute:this.outputRoute===0?undefined:this.outputRoute,
+      digitalBlueCompensation:this.diBlueExplicit?this.digitalBlueCompensation:undefined,
       rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
       frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks,
       cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
@@ -192,6 +198,8 @@ struct Index {
         this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
         this.printHighlightExplicit=r.printHighlightExpansion!==undefined;
         this.printHighlightExpansion=r.printHighlightExpansion??false;
+        this.outputRoute=r.outputRoute??0;this.diBlueExplicit=r.digitalBlueCompensation!==undefined;
+        this.digitalBlueCompensation=r.digitalBlueCompensation??false;
         this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
         this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
@@ -306,16 +314,21 @@ struct Index {
   }
   private compatiblePapers(): Film[] {
     const current = this.currentFilm();
-    if (!current || current.group === 'color_reversal') { return []; }
+    if (!current || this.resolvedRoute()!==1) { return []; }
     return this.papers.filter((paper: Film) => !current.monochrome || paper.monochrome);
   }
+  private resolvedRoute():number{
+    return this.outputRoute===0?(this.currentFilm()?.group==='color_reversal'?2:1):this.outputRoute;
+  }
   private canExpandPrintHighlights():boolean{
-    return native.supportsPrintHighlightExpansion(this.film,this.paperID);
+    return this.resolvedRoute()===1&&native.supportsPrintHighlightExpansion(this.film,this.paperID,this.resolvedRoute());
   }
   private chooseFilm(stock: Film): void {
     if (this.exporting) { return; }
     this.stopFilmSearch();
+    const nextRoute=selectedRoute(this.recipe(),this.asProofStock(stock),this.currentFilm()?.group==='color_reversal');
     this.paperID=selectedPaper(this.paperID,this.film,this.asProofStock(stock));
+    this.outputRoute=nextRoute??0;
     this.film = stock.id;
     this.schedule();
   }
@@ -364,8 +377,9 @@ struct Index {
       for(const stock of stocks){
         if(!this.contactValid(generation)){return;}
         let bitmap:image.PixelMap|undefined=undefined;
-        const variant=proofVariant(base,this.asProofStock(stock));
-        const paper=stock.group==='color_reversal'?'反转片 · 直接扫描':(this.papers.find((p:Film)=>p.id===variant.paperID)?.name??'默认匹配相纸');
+        const variant=proofVariant(base,this.asProofStock(stock),this.currentFilm()?.group==='color_reversal');
+        const route=variant.outputRoute??(stock.group==='color_reversal'?2:1);
+        const paper=route===1?(this.papers.find((p:Film)=>p.id===variant.paperID)?.name??'默认匹配相纸'):this.routeLabels[route-1].value;
         try{
           const result=await service.contactRender(doc,input,variant,()=>this.contactValid(generation));
           if(!this.contactValid(generation)){return;}
@@ -600,7 +614,7 @@ struct Index {
               .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
             Button('传回 Android · 新显影版本').fontSize(12).height(36).backgroundColor('#35302B')
               .enabled(!this.exporting&&!this.importing).onClick(()=>this.copyDerivedProject())
-            Text('可回写兼容曝光、影调、光晕、颗粒、自定义 RAW 白平衡、构图及标准胶片、相纸和保留画面的物理片边；未适配的高级路线不改写，原 Android 工程持续独立保留。')
+            Text('可回写兼容曝光、影调、光晕、颗粒、自定义 RAW 白平衡、构图及标准胶片、相纸、负片直接扫描/DI 与保留画面的物理片边；未适配的高级路线不改写，原 Android 工程持续独立保留。')
               .fontSize(11).fontColor('#AAA49B')
 
           }
@@ -834,9 +848,27 @@ struct Index {
             .fontSize(12).fontColor('#AAA49B')
         }
         this.Dial('底片曝光 · EV', this.filmEV, -4, 4, (v: number) => { this.filmEV = v; })
-        if (this.currentFilm()?.group === 'color_reversal') {
-          Text('反转片 · 直接扫描，无相纸曝光').fontSize(12).fontColor('#AAA49B')
-        } else {
+        if(this.currentFilm()?.group==='color_reversal'){
+          if(this.resolvedRoute()===1){
+            Text('历史配方 · 正片反相印放').fontSize(12).fontColor('#AAA49B')
+            Button('恢复反转片直接扫描').onClick(()=>{this.outputRoute=2;this.schedule();})
+          }else{Text('反转片 · 直接扫描').fontSize(12).fontColor('#AAA49B')}
+        }else{
+          Select(this.routeLabels).selected(this.resolvedRoute()-1).accessibilityText('输出工艺')
+            .onSelect((index:number)=>{this.outputRoute=index+1;this.schedule();})
+        }
+        if(this.resolvedRoute()===2){
+          Text(this.currentFilm()?.group==='color_reversal'?'正片扫描，无相纸曝光。':'保留底片负像和片基颜色，不进行反相印放。').fontSize(12).fontColor('#AAA49B')
+        }else if(this.resolvedRoute()===3){
+          Text('使用底片目标印片的校准曲线，不模拟相纸印放。').fontSize(12).fontColor('#AAA49B')
+          this.Dial('DI 亮度 · EV',this.paperEV,-3,3,(v:number)=>{this.paperEV=v;})
+          Row(){
+            Text('DI 蓝通道补偿').fontSize(14).fontColor('#F4F0EA')
+            Blank()
+            Toggle({type:ToggleType.Switch,isOn:this.digitalBlueCompensation}).selectedColor(this.accent)
+              .onChange((v:boolean)=>{this.diBlueExplicit=true;this.digitalBlueCompensation=v;this.schedule();})
+          }
+        }else{
           Select(this.paperOptions()).selected(this.paperIndex()).accessibilityText('相纸 / 印片')
             .onSelect((index: number) => { this.paperID = index <= 0 ? '' : this.compatiblePapers()[index - 1].id; this.schedule(); })
           if(this.paperIndex()>0){

@@ -48,6 +48,10 @@ final class CameraProjectTransfer:@unchecked Sendable {
             r.halo=info.halation;r.headroom=info.headroom
             r.grain=info.grain != 0;r.autoExposure=info.auto_exposure != 0
             r.printHighlightExpansion=info.print_extended_range != 0
+            r.outputRoute=r.film.withCString{
+                NativeOutputRoute(rawValue:ar_camera_project_effective_route($0,info.scan_film,info.digital_intermediate))
+            }
+            r.digitalBlueCompensation=info.di_blue != 0
             if info.is_raw != 0,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
                 r.rawImport=RawImportSettings(mode:mode,temperature:info.raw_temperature,tint:info.raw_tint)
             }
@@ -74,6 +78,16 @@ final class CameraProjectTransfer:@unchecked Sendable {
         let changedMaterials = current.film != base.film || current.paperID != base.paperID
         let changedFrame = current.frame != base.frame
         var e=ARProjectEdits()
+        e.output_route=current.outputRoute?.rawValue ?? 0
+        e.material_edr_known=current.printHighlightExpansion == nil ? 0:1
+        e.print_extended_range=current.highlightExpansionEnabled ? 1:0
+        if let selected=current.outputRoute, selected != base.resolvedRoute{
+            e.mask |= UInt32(AR_PROJECT_EDIT_ROUTE)
+        }
+        if current.resolvedRoute == .digitalIntermediate, let blue=current.digitalBlueCompensation,
+           blue != (base.digitalBlueCompensation ?? false){
+            e.mask |= UInt32(AR_PROJECT_EDIT_DI_BLUE);e.di_blue=blue ? 1:0
+        }
         if changedMaterials{
             e.mask |= UInt32(AR_PROJECT_EDIT_MATERIALS)
             e.material_edr_known=current.printHighlightExpansion == nil ? 0:1
@@ -135,7 +149,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
         }
         guard rc==0,let bytes=output.bytes,output.length>0 else{
             if changedMaterials || changedFrame {
-                throw StudioError.native("原 Android 工程含尚未等价适配的胶片、相纸或片边路径，例如旧本机配方未确认相纸高光扩展、直接扫负片 / DI、特殊冲洗、银盐级别、旧固定裁切或日期信息。可复制原始工程，或独立保留本机版本。原工程没有修改。")
+                throw StudioError.native("原 Android 工程含尚未等价适配的胶片、相纸或片边路径，例如旧本机配方未确认相纸高光扩展、未映射的旧工艺、特殊冲洗、银盐级别、旧固定裁切或日期信息。可复制原始工程，或独立保留本机版本。原工程没有修改。")
             }
             throw StudioError.native("回写的控制超出该 Android 原配方兼容范围，原工程未修改。")
         }

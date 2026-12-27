@@ -145,6 +145,34 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertFalse(toggle.isEnabled,"A silver print has no active colour expansion curve")
         XCTAssertEqual(toggle.value as? String,"0")
     }
+    @MainActor func testIPhoneNativeOutputProcessesHaveDistinctControls()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone output routes")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
+        let search=app.textFields["film-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
+        let card=app.buttons["film.kodak_portra_400"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout:12));card.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let selector=app.buttons["native-output-route"].firstMatch
+        for _ in 0..<4 where !selector.exists || !selector.isHittable {app.swipeUp()}
+        XCTAssertTrue(selector.waitForExistence(timeout:10));selector.tap()
+        let di=app.buttons["数字中间片 · DI"].firstMatch
+        XCTAssertTrue(di.waitForExistence(timeout:8));di.tap()
+        let blue=app.switches["native-di-blue"].firstMatch
+        XCTAssertTrue(blue.waitForExistence(timeout:10))
+        for _ in 0..<3 where !blue.isHittable {app.swipeUp()}
+        XCTAssertTrue(blue.isHittable&&blue.isEnabled);blue.tap()
+        XCTAssertEqual(blue.value as? String,"1")
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        proof.name="iPhone-real-DI-workspace";proof.lifetime = .keepAlways;add(proof)
+        for _ in 0..<4 where !selector.isHittable {app.swipeDown()}
+        XCTAssertTrue(selector.isHittable);selector.tap()
+        let direct=app.buttons["直接扫描"].firstMatch
+        XCTAssertTrue(direct.waitForExistence(timeout:8));direct.tap()
+        XCTAssertFalse(blue.exists)
+        XCTAssertFalse(app.switches["print-highlight-expansion"].exists)
+    }
     @MainActor func testIPhonePersonalLookPersistsAcrossLaunch() throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone looks test")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()

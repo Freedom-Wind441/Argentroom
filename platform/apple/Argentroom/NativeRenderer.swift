@@ -344,6 +344,20 @@ struct NativeCrop:Equatable,Codable,Sendable {
     }
 }
 
+enum NativeOutputRoute:Int32,Codable,CaseIterable,Sendable {
+    case paperPrint=1,directScan=2,digitalIntermediate=3
+    var title:String {
+        switch self {
+        case .paperPrint:return "光学印放"
+        case .directScan:return "直接扫描"
+        case .digitalIntermediate:return "数字中间片 · DI"
+        }
+    }
+    static func auto(_ film:String)->Self{
+        film.withCString{NativeOutputRoute(rawValue:ar_camera_project_default_route($0)) ?? .paperPrint}
+    }
+}
+
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -362,6 +376,9 @@ struct Recipe: Equatable, Codable, Sendable {
     // Android values or user choices remain versioned with the recipe.
     var printHighlightExpansion:Bool? = nil
     var highlightExpansionEnabled:Bool { printHighlightExpansion ?? false }
+    var outputRoute:NativeOutputRoute? = nil
+    var digitalBlueCompensation:Bool? = nil
+    var resolvedRoute:NativeOutputRoute { outputRoute ?? NativeOutputRoute.auto(film) }
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
     var frame:FilmFrame? = nil
     // Source-specific crop; looks without this field remain unchanged.
@@ -376,6 +393,8 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.halation_amount=Float(halo);opts.headroom_ev=Float(headroom)
         opts.fast=fast ? 1:0;opts.grain=grain ? 1:0;opts.auto_exposure=autoExposure ? 1:0
         opts.print_extended_range=highlightExpansionEnabled ? 1:0
+        opts.output_route=outputRoute?.rawValue ?? 0
+        opts.digital_blue_compensation=(digitalBlueCompensation ?? false) ? 1:0
         opts.camera_highlights=Float(highlights);opts.camera_shadows=Float(shadows)
         opts.camera_whites=Float(whites);opts.camera_blacks=Float(blacks)
         opts.frame_fog=Float(frame?.fog ?? 0);opts.frame_leaks=Float(frame?.leaks ?? 0)

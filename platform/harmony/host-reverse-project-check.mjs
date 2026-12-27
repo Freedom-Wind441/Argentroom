@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected,standard,expectedMaterials,edrFixtures]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -52,7 +52,7 @@ try{
  await store.exportOriginal(project.id,immutable);assert.deepEqual(fs.readFileSync(immutable),sourceBytes);
  await assert.rejects(store.exportPrepared(derivative,immutable));assert.deepEqual(fs.readFileSync(immutable),sourceBytes);
  await assert.rejects(store.prepareDerived(project.id,base,4000,3000));
- await assert.rejects(store.prepareDerived(project.id,{...target,film:'fujifilm_velvia_100',printHighlightExpansion:undefined},4000,3000));
+ await assert.rejects(store.prepareDerived(project.id,{...target,film:'fujifilm_velvia_100',outputRoute:2,printHighlightExpansion:undefined},4000,3000));
  const restarted=new CameraProjects(path.join(root,'files'));
  const clone=await restarted.importURI(derivedPath);
  assert.equal(clone.manifest.sourceSha256,sourceHash);assert.equal(clone.manifest.recipe.filmEV,-.75);
@@ -63,7 +63,7 @@ try{
    const standardProject=await store.importURI(standard);
    const base=standardProject.manifest.recipe;
    const cases=[
-    ['slide',{...base,film:'fujifilm_velvia_100',paperID:''}],
+    ['slide',{...base,film:'fujifilm_velvia_100',paperID:'',outputRoute:2}],
     ['negative',{...base,film:'kodak_vision3_500t',paperID:'fujifilm_crystal_archive_typeii'}],
     ['silver',{...base,film:'kodak_tri_x_400',paperID:''}],
     ['paper',{...base,paperID:'kodak_portra_endura'}],
@@ -88,7 +88,7 @@ try{
    materialResults.push(await checkStandard('frameoff',base,projects.frame));
    materialResults.push(await checkStandard('slide-to-negative',{...base,paperID:''},projects.slide));
    const lcParent=await store.importURI(path.join(expectedMaterials,'..','lc-parent.argentroom'));
-   materialResults.push(await checkStandard('lc-exit',{...base,film:'fujifilm_velvia_100',paperID:''},lcParent));
+   materialResults.push(await checkStandard('lc-exit',{...base,film:'fujifilm_velvia_100',paperID:'',outputRoute:2},lcParent));
    await assert.rejects(store.prepareDerived(standardProject.id,{...base,film:'kodak_tri_x_400',paperID:'kodak_2383'},4032,3024));
    const copied=path.join(root,'standard-original.argentroom');fs.writeFileSync(copied,'');
    await store.exportOriginal(standardProject.id,copied);
@@ -103,7 +103,7 @@ try{
        ['edr-switch',project,{...project.manifest.recipe,film:'kodak_vision3_500t',paperID:''}],
        ['edr-enable-switch',standardProject,{...base,paperID:'kodak_portra_endura',printHighlightExpansion:true}],
        ['edr-disable-switch',project,{...project.manifest.recipe,film:'kodak_vision3_500t',paperID:'',printHighlightExpansion:false}],
-       ['edr-positive',project,{...project.manifest.recipe,film:'fujifilm_velvia_100',paperID:''}]
+       ['edr-positive',project,{...project.manifest.recipe,film:'fujifilm_velvia_100',paperID:'',outputRoute:2}]
      ];
      const proof=[];
      for(const [name,source,recipe] of edrCases){
@@ -118,6 +118,38 @@ try{
        proof.push({name,sha:digest(actual),edr:recipe.printHighlightExpansion});
      }
      console.log(JSON.stringify({actualProductionPrintEDR:proof,legacyUndefinedRefused:true,sourcePreserved:true}));
+   }
+   if(scanFixtures){
+     const routeProjects={},proof=[];
+     async function checkRoute(name,source,recipe){
+       const transfer=await store.prepareDerived(source.id,recipe,4032,3024);
+       const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+       await store.exportPrepared(transfer,output);
+       const bytes=fs.readFileSync(output);
+       assert.deepEqual(bytes,fs.readFileSync(path.join(scanFixtures,name+'.argentroom')));
+       const fresh=await restarted.importURI(output);
+       assert.equal(fresh.manifest.recipe.outputRoute,recipe.outputRoute);
+       assert.equal(digest(fs.readFileSync(fresh.path)),sourceHash);
+       assert.equal(fresh.manifest.recipe.printHighlightExpansion,true);
+       routeProjects[name]=fresh;proof.push({name,sha:digest(bytes),route:recipe.outputRoute});
+       return fresh;
+     }
+     const a=project.manifest.recipe;
+     const direct=await checkRoute('route-scan',project,{...a,outputRoute:2});
+     const di=await checkRoute('route-di',project,{...a,outputRoute:3});
+     const blue=await checkRoute('route-blue',di,{...di.manifest.recipe,digitalBlueCompensation:true});
+     await checkRoute('route-di-frame',di,{...di.manifest.recipe,frameFormat:'135',frameFog:.5,frameLeaks:0,
+       cropActive:true,cropCenterX:.5,cropCenterY:.5,cropSizeX:.55,cropSizeY:.4});
+     await checkRoute('route-di-film',blue,{...blue.manifest.recipe,film:'kodak_vision3_500t',paperID:''});
+     const dormant=await store.importURI(path.join(scanFixtures,'controlled-dormant-parent.argentroom'));
+     await checkRoute('route-scan-film',dormant,{...dormant.manifest.recipe,film:'kodak_vision3_500t',paperID:''});
+     const positive=await checkRoute('route-positive',blue,{...blue.manifest.recipe,film:'fujifilm_velvia_100',paperID:'',outputRoute:2});
+     await checkRoute('route-back-negative',positive,{...positive.manifest.recipe,film:'kodak_portra_400',paperID:'',outputRoute:1});
+     await checkRoute('route-back-print',blue,{...blue.manifest.recipe,outputRoute:1});
+     await assert.rejects(store.prepareDerived(di.id,{...di.manifest.recipe,outputRoute:undefined,paperEV:1},4032,3024));
+     await assert.rejects(store.prepareDerived(di.id,{...di.manifest.recipe,outputRoute:1,printHighlightExpansion:undefined},4032,3024));
+     await assert.rejects(store.prepareDerived(positive.id,{...positive.manifest.recipe,outputRoute:3},4032,3024));
+     console.log(JSON.stringify({actualNativeRouteWriters:proof,sourcePreserved:true,dormantFlagsPreserved:true,legacyMismatchRefused:true}));
    }
    console.log(JSON.stringify({actualAndroidStandardParent:originalSHA,materialResults,
      androidImporterValidated:true,originalAndUnknownFieldsRetained:true,independentSourceCopies:true}));

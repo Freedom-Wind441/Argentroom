@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ARCameraProjectWriter.hpp"
 #include "ARCameraProject.h"
+#include "ARBridge.h"
 #include "profiles/json_min.h"
 #include <algorithm>
 #include <cmath>
@@ -49,6 +50,10 @@ Material material(const std::string& id,bool film) {
         [](const Material& m,const std::string& key){return std::string_view(m.id)<key;});
     check(at!=std::end(catalog)&&id==at->id&&at->film==film,"unknown or wrong-stage stock");
     return *at;
+}
+int route(const Material& film,bool scan,bool di){
+    if(scan)return AR_ROUTE_DIRECT_SCAN;
+    return di&&!film.positive?AR_ROUTE_DI:AR_ROUTE_PRINT;
 }
 const Value* child(const Value& node,const char* key) {
     check(node.is_object(),"missing object");
@@ -141,23 +146,73 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
             set(input.at("cropSize"),pair(crop.sizeX,crop.sizeY,.00001));
         }
     }
-    if (c.materials) {
+    const auto originalFilm=material(info.film_id,true);
+    const int originalRoute=route(originalFilm,info.scan_film,info.digital_intermediate);
+    const int originalAuto=originalFilm.positive?AR_ROUTE_DIRECT_SCAN:AR_ROUTE_PRINT;
+    // An old local project with no route field must not export a different
+    // optical process from its actual displayed result.
+    const int knownRoute=c.currentNativeRoute?c.currentNativeRoute:
+        (c.materials?c.materials->nativeRoute:0);
+    if(!c.outputRoute&&!c.materials){
+        check(knownRoute ? knownRoute==originalRoute : originalRoute==originalAuto,
+              "native projection does not represent original output route");
+    }
+    int destinationRoute=0;
+    std::string destinationPaper;
+    if (c.materials||c.outputRoute||c.diBlue) {
         const auto old=material(info.film_id,true);
-        const auto next=material(c.materials->film,true);
+        const std::string nextID=c.materials?c.materials->film:std::string(info.film_id);
+        const auto next=material(nextID,true);
         const auto& output=r.at("output");
         const bool scan=flagValue(output,"scanFilm"),di=flagValue(output,"digitalIntermediate");
-        const bool filmChanged=c.materials->film!=info.film_id;
-        // Only routes that the native renderer actually displays are
-        // transferable. Never silently turn a negative scan or DI into a
-        // paper print. The original full recipe can always be copied.
-        check(!di&&scan==old.positive,"unsupported previous material route");
+        const bool filmChanged=nextID!=info.film_id;
+        const int previousRoute=route(old,scan,di);
+        bool nextScan=scan,nextDI=di;
+        if(filmChanged&&(old.positive||next.positive)){
+            nextScan=next.positive;nextDI=false;
+        }
+        // Select an explicit route only when selected by the native user.
+        // A direct scan with a dormant DI flag remains exactly that until
+        // the effective route is deliberately changed.
+        if(c.outputRoute){
+            check(*c.outputRoute>=AR_ROUTE_PRINT&&*c.outputRoute<=AR_ROUTE_DI,"invalid route edit");
+            check(!(next.positive&&*c.outputRoute==AR_ROUTE_DI),"positive film has no DI route");
+            if(route(next,nextScan,nextDI)!=*c.outputRoute){
+                nextScan=*c.outputRoute==AR_ROUTE_DIRECT_SCAN;
+                nextDI=*c.outputRoute==AR_ROUTE_DI;
+            }
+        }
+        destinationRoute=route(next,nextScan,nextDI);
+        if(c.materials){
+            const int native=c.materials->nativeRoute;
+            if(native){
+                check(native>=AR_ROUTE_PRINT&&native<=AR_ROUTE_DI&&native==destinationRoute,
+                      "inconsistent native material route");
+            }else{
+                // Pre-route native projects only displayed native auto.
+                check(!di&&previousRoute==(old.positive?AR_ROUTE_DIRECT_SCAN:AR_ROUTE_PRINT)
+                      &&destinationRoute==(next.positive?AR_ROUTE_DIRECT_SCAN:AR_ROUTE_PRINT),
+                      "legacy native project did not represent prior material route");
+            }
+        }
+        if(c.diBlue)check(destinationRoute==AR_ROUTE_DI,"blue compensation requires DI");
+        if(c.outputRoute){
+            check(!knownRoute||knownRoute==destinationRoute,"inconsistent explicit native route");
+            if(destinationRoute==AR_ROUTE_PRINT&&previousRoute!=AR_ROUTE_PRINT&&info.print_extended_range){
+                const bool wanted=c.printEDR.value_or(true);
+                const bool matches=c.currentNativeEDR.has_value()?
+                    c.currentNativeEDR.value_or(!wanted)==wanted:
+                    (c.materials&&c.materials->nativePrintEDR.value_or(!wanted)==wanted);
+                check(matches,"activating print requires an explicit highlight expansion value");
+            }
+        }
         check(numericValue(r,"filmDevelopmentSeconds")==0&&numericValue(r,"printDevelopmentSeconds")==0,
               "unsupported custom development");
         const bool desiredEDR=c.printEDR.value_or(info.print_extended_range!=0);
         // A legacy native project never rendered EDR merely because its
         // foreign original contained it. Require an explicit local value
         // when an active material route must carry that control.
-        if(!old.positive||!next.positive){
+        if(c.materials&&(destinationRoute==AR_ROUTE_PRINT||previousRoute==AR_ROUTE_PRINT)){
             check(!desiredEDR||(c.materials->nativePrintEDR && *c.materials->nativePrintEDR),
                   "legacy native project did not represent print highlight recovery");
             if(c.materials->nativePrintEDR)
@@ -186,7 +241,7 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
             // {C=0,M=0,Y=68} instead, so those routes are not yet equivalent.
             check(film.silver||!chosen.silver||id=="lab_print_2302","unsupported colour negative on graded silver paper");
         };
-        if(!old.positive)validatePartner(old,info.print_id);
+        if(previousRoute==AR_ROUTE_PRINT)validatePartner(old,info.print_id);
         if(const auto* balance=child(r,"creativeWb"))
             check(!flagValue(*balance,"balanceToFilmStock"),"unsupported film-balanced color correction");
         if(const auto* grade=child(r,"grade")){
@@ -195,8 +250,8 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
                   "unsupported display look");
             if(!look.empty())set(grade->at("displayLook"),"\"\""); // plain stock selection leaves LC
         }
-        std::string paper=c.materials->paper;
-        if(next.positive) {
+        std::string paper=c.materials?c.materials->paper:std::string(info.print_id);
+        if(next.positive&&destinationRoute==AR_ROUTE_DIRECT_SCAN) {
             // The native reversal route has no paper picker. Android keeps
             // the dormant prior paper ID; it has no effect on the scan.
             check(paper.empty()||paper==info.print_id,"positive film has no active print partner");
@@ -205,24 +260,26 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
             material(paper,false);
         } else {
             if(paper.empty())paper=next.target;
-            validatePartner(next,paper);
+            if(destinationRoute==AR_ROUTE_PRINT)validatePartner(next,paper);
+            else material(paper,false);
         }
-        if(filmChanged)set(r.at("filmProfile"),"\""+c.materials->film+"\"");
+        if(filmChanged)set(r.at("filmProfile"),"\""+nextID+"\"");
         if(paper!=info.print_id)put(r,"printProfile","\""+paper+"\"");
-        if(scan!=next.positive)put(output,"scanFilm",next.positive?"true":"false");
+        if(scan!=nextScan)put(output,"scanFilm",nextScan?"true":"false");
+        if(di!=nextDI)put(output,"digitalIntermediate",nextDI?"true":"false");
+        if(c.diBlue&&*c.diBlue!=flagValue(output,"diBlue"))put(output,"diBlue",*c.diBlue?"true":"false");
+        destinationPaper=paper;
     }
     if(c.printEDR) {
         const auto current=material(info.film_id,true);
         const auto next=c.materials?material(c.materials->film,true):current;
-        const auto& output=r.at("output");
-        check(!flagValue(output,"digitalIntermediate")&&flagValue(output,"scanFilm")==current.positive,
-              "unsupported previous highlight recovery route");
-        std::string paper=c.materials?c.materials->paper:std::string(info.print_id);
+        if(!destinationRoute)destinationRoute=route(current,info.scan_film,info.digital_intermediate);
+        std::string paper=destinationPaper.empty()?std::string(info.print_id):destinationPaper;
         if(paper.empty())paper=next.target;
         // Like Android, EDR is paper highlight expansion, not a negative
         // scan / reversal or silver-paper effect. Keep dormant original
         // flags untouched unless the user selected a real colour print route.
-        check(!next.positive&&!next.silver&&material(paper,false).printEDR,"highlight recovery requires a colour print with a bundled expansion table");
+        check(destinationRoute==AR_ROUTE_PRINT&&!next.silver&&material(paper,false).printEDR,"highlight recovery requires a colour print with a bundled expansion table");
         if(const auto* settings=child(r,"print"))
             put(*settings,"extendedDynamicRange",*c.printEDR?"true":"false");
         else put(r,"print",*c.printEDR?"{\"extendedDynamicRange\":true}":"{\"extendedDynamicRange\":false}");
@@ -269,18 +326,36 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
     return result;
 }
 }
-bool printEDRAvailable(const std::string& filmID,const std::string& paperID){
+int defaultRoute(const std::string& filmID){return material(filmID,true).positive?AR_ROUTE_DIRECT_SCAN:AR_ROUTE_PRINT;}
+int effectiveRoute(const std::string& filmID,bool scan,bool di){
+    return route(material(filmID,true),scan,di);
+}
+bool printEDRAvailable(const std::string& filmID,const std::string& paperID,int selectedRoute){
     const auto film=material(filmID,true);
-    return !film.positive&&!film.silver&&material(paperID.empty()?film.target:paperID,false).printEDR;
+    check(selectedRoute>=AR_ROUTE_LEGACY_AUTO&&selectedRoute<=AR_ROUTE_DI,"invalid output route");
+    const int actual=selectedRoute?selectedRoute:defaultRoute(filmID);
+    return actual==AR_ROUTE_PRINT&&!film.silver&&material(paperID.empty()?film.target:paperID,false).printEDR;
 }
 std::string editManifest(const std::string& original,const Changes& changes){
     return editTokens(original,inspect(original),changes);
 }
 }
 extern "C" {
+int32_t ar_camera_project_default_route(const char* film){
+    if(!film)return -1;
+    try{return ar::portable::defaultRoute(film);}catch(...){return -1;}
+}
+int32_t ar_camera_project_effective_route(const char* film,int32_t scan,int32_t di){
+    if(!film||scan<0||scan>1||di<0||di>1)return -1;
+    try{return ar::portable::effectiveRoute(film,scan!=0,di!=0);}catch(...){return -1;}
+}
 int32_t ar_camera_project_print_edr_available(const char* film,const char* paper){
     if(!film||!paper)return -1;
-    try{return ar::portable::printEDRAvailable(film,paper)?1:0;}catch(...){return -1;}
+    try{return ar::portable::printEDRAvailable(film,paper,AR_ROUTE_LEGACY_AUTO)?1:0;}catch(...){return -1;}
+}
+int32_t ar_camera_project_print_edr_available_for_route(const char* film,const char* paper,int32_t route){
+    if(!film||!paper)return -1;
+    try{return ar::portable::printEDRAvailable(film,paper,route)?1:0;}catch(...){return -1;}
 }
 int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,const ARProjectEdits* e,AREditedManifest* out){
     if(!out)return 1;
@@ -305,7 +380,12 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
             if(!e->film_id||!e->print_id)return 1;
             c.materials=ar::portable::Materials{e->film_id,e->print_id};
             if(flag(e->material_edr_known))c.materials->nativePrintEDR=flag(e->print_extended_range);
+            c.materials->nativeRoute=e->output_route;
         }
+        c.currentNativeRoute=e->output_route;
+        if(flag(e->material_edr_known))c.currentNativeEDR=flag(e->print_extended_range);
+        if(e->mask&AR_PROJECT_EDIT_ROUTE)c.outputRoute=e->output_route;
+        if(e->mask&AR_PROJECT_EDIT_DI_BLUE)c.diBlue=flag(e->di_blue);
         if(e->mask&AR_PROJECT_EDIT_PRINT_EDR)c.printEDR=flag(e->print_extended_range);
         if(e->mask&AR_PROJECT_EDIT_FRAME){
             if(!e->frame_format)return 1;

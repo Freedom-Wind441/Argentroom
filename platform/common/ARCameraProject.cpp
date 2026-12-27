@@ -124,6 +124,12 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
             require(printSettings->is_object());
             out.print_extended_range=boolean(child(*printSettings,"extendedDynamicRange"),false);
         }
+        if(const auto* route=child(recipe,"output")){
+            require(route->is_object());
+            out.scan_film=boolean(child(*route,"scanFilm"),false);
+            out.digital_intermediate=boolean(child(*route,"digitalIntermediate"),false);
+            out.di_blue=boolean(child(*route,"diBlue"),false);
+        }
         const auto& print=object(recipe,"enlarger");
         out.paper_ev=std::log2(num(child(print,"printExposure"),1,1.0/256.0,256));
         const auto& hal=object(recipe,"halation");

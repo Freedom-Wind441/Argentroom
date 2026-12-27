@@ -73,4 +73,28 @@ final class StudioContactSheetTests:XCTestCase{
         await studio.buildContactProofs(request){_ in stale+=1}
         XCTAssertEqual(stale,0);XCTAssertFalse(studio.applyContactStock("kodak_portra_400",request:request))
     }
+    @MainActor func testNativeOutputRouteSurvivesStockSelectionAndProof()async throws{
+        let studio=StudioModel();studio.openSample()
+        let portra=try XCTUnwrap(studio.films.first{$0.id=="kodak_portra_400"})
+        let vision=try XCTUnwrap(studio.films.first{$0.id=="kodak_vision3_500t"})
+        let slide=try XCTUnwrap(studio.films.first{$0.id=="fujifilm_velvia_100"})
+        studio.selectFilm(portra);studio.recipe.outputRoute = .digitalIntermediate
+        studio.recipe.digitalBlueCompensation=true
+        studio.recipe.printHighlightExpansion=true
+        XCTAssertFalse(studio.canExpandPrintHighlights)
+        let req=StudioContactRequest(source:studio.photoIdentity,recipe:studio.recipe,stocks:[portra.id,vision.id,slide.id])
+        var entries:[StudioContactProof]=[]
+        await studio.buildContactProofs(req){entries.append($0)}
+        XCTAssertEqual(entries.count,3);XCTAssertTrue(entries.allSatisfy{$0.failure==nil&&$0.image != nil})
+        XCTAssertTrue(entries[0].paper.contains("DI"));XCTAssertTrue(entries[1].paper.contains("DI"))
+        XCTAssertEqual(entries[2].paper,"直接扫描")
+        XCTAssertTrue(studio.applyContactStock(vision.id,request:req))
+        XCTAssertEqual(studio.recipe.resolvedRoute,.digitalIntermediate)
+        XCTAssertTrue(studio.recipe.digitalBlueCompensation ?? false)
+        studio.selectFilm(slide);XCTAssertEqual(studio.recipe.resolvedRoute,.directScan)
+        studio.selectFilm(portra);XCTAssertEqual(studio.recipe.resolvedRoute,.paperPrint)
+        XCTAssertTrue(studio.canExpandPrintHighlights)
+        XCTAssertTrue(studio.recipe.highlightExpansionEnabled)
+    }
+
 }

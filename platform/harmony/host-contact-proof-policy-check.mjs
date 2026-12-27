@@ -4,7 +4,7 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ar-contact-proof-'));
 try{
  const src=fs.readFileSync(new URL('./entry/src/main/ets/model/ContactProofPolicy.ets',import.meta.url),'utf8').replace("import { Recipe } from 'libentry.so';",'');
  const p=path.join(dir,'policy.ts');fs.writeFileSync(p,src);
- const {proofDefaults,selectedPaper,proofVariant,PROOF_CAP,PROOF_OUTPUT_CAP}=await import(pathToFileURL(p).href);
+ const {proofDefaults,selectedPaper,selectedRoute,proofVariant,PROOF_CAP,PROOF_OUTPUT_CAP}=await import(pathToFileURL(p).href);
  const stock=(id,group='color_negative',monochrome=false)=>({id,name:id,group,monochrome});
  const films=[stock('fujifilm_velvia_100','color_reversal'),stock('kodak_portra_400'),stock('fujifilm_provia_100f','color_reversal'),stock('kodak_vision3_500t'),stock('kodak_tri_x_400','black_and_white',true),stock('extra')];
  const base={film:films[1].id,filmEV:.7,paperID:'colour',paperEV:-.1,highlights:15,shadows:22,whites:5,blacks:-3,halo:.8,headroom:4,fast:false,grain:true,autoExposure:true,printHighlightExpansion:true,
@@ -15,6 +15,12 @@ try{
  const original=JSON.stringify(base);const variant=proofVariant(base,films[4]);
  assert.equal(JSON.stringify(base),original);assert.equal(variant.film,films[4].id);assert.equal(variant.paperID,'');assert.equal(variant.frameFormat,'');
  for(const k of Object.keys(base).filter(k=>!['film','paperID','frameFormat','frameFog','frameLeaks'].includes(k)))assert.equal(variant[k],base[k],k);
+ assert.equal(selectedRoute({...base,outputRoute:3},films[3],false),3);
+ assert.equal(selectedRoute({...base,outputRoute:3},films[0],false),2);
+ assert.equal(selectedRoute({...base,film:films[0].id,outputRoute:2},films[1],true),1);
+ assert.equal(selectedRoute({...base,outputRoute:3},films[1],false),3);
+ const diProof=proofVariant({...base,outputRoute:3,digitalBlueCompensation:true},films[3],false);
+ assert.equal(diProof.outputRoute,3);assert.equal(diProof.digitalBlueCompensation,true);
  assert.equal(variant.frameFog,0);assert.equal(variant.frameLeaks,0);assert.equal(PROOF_CAP,300000);assert.equal(PROOF_OUTPUT_CAP,650000);
  console.log('PASS proof policy: at most six unique real catalog IDs, catalog default route for different stock; explicit current-stock paper retained, source calibration/crop/colour/exposure exact, frame exclusion explicit, original recipe unchanged');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}

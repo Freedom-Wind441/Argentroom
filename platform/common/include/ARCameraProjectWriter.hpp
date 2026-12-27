@@ -16,12 +16,18 @@ struct CustomWB { double kelvin, tint; };
 struct Materials {
     std::string film,paper;
     std::optional<bool> nativePrintEDR = std::nullopt;
+    int nativeRoute = 0;
+
 };
 struct FilmRebate { std::string format; double fog, leaks; }; // empty = off
 struct Changes {
     std::optional<double> filmEV, paperEV, highlights, shadows, whites, blacks;
     std::optional<double> halation, headroom;
     std::optional<bool> grain, autoExposure, printEDR;
+    std::optional<int> outputRoute;
+    int currentNativeRoute = 0;
+    std::optional<bool> currentNativeEDR;
+    std::optional<bool> diBlue;
     std::optional<CustomWB> customWB;  // DNG only
     std::optional<Crop> crop;
     std::optional<Materials> materials;

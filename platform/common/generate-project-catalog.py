@@ -21,6 +21,8 @@ for id, r in sorted(by_id.items()):
     film = r['stage'] == 'filming'
     positive = r['type'] == 'positive'
     silver = r['channelModel'] == 'bw'
+    if film and positive != (display[id]['group'] == 'color_reversal'):
+        raise ValueError('display reversal grouping disagrees with physical film polarity: ' + id)
     if r['stage'] not in ('filming','printing') or r['type'] not in ('positive','negative') or r['channelModel'] not in ('color','bw'):
         raise ValueError('unknown stock route')
     # Check all three real product sources, not a second manually maintained list.

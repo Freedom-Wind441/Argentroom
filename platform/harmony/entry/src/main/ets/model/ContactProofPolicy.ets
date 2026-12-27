@@ -18,7 +18,13 @@ export function selectedPaper(base:string,currentFilm:string,stock:ProofStock):s
   // Re-selecting the current stock must retain an explicit paper.
   return currentFilm===stock.id?base:'';
 }
-export function proofVariant(base:Recipe,stock:ProofStock):Recipe{
+export function selectedRoute(base:Recipe,stock:ProofStock,currentPositive:boolean):number|undefined{
+  if(base.film===stock.id){return base.outputRoute;}
+  if(stock.group==='color_reversal'){return 2;}
+  if(currentPositive){return 1;}
+  return base.outputRoute;
+}
+export function proofVariant(base:Recipe,stock:ProofStock,currentPositive:boolean=false):Recipe{
   // Every actual artistic and source-specific value is copied; only the
   // chosen film, compatible paper, and explicitly excluded physical rebate
   // differ. This small variant never becomes the saved recipe itself.
@@ -26,6 +32,7 @@ export function proofVariant(base:Recipe,stock:ProofStock):Recipe{
     highlights:base.highlights,shadows:base.shadows,whites:base.whites,blacks:base.blacks,halo:base.halo,
     headroom:base.headroom,fast:base.fast,grain:base.grain,autoExposure:base.autoExposure,
     printHighlightExpansion:base.printHighlightExpansion,
+    outputRoute:selectedRoute(base,stock,currentPositive),digitalBlueCompensation:base.digitalBlueCompensation,
     rawWhiteBalance:base.rawWhiteBalance,rawTemperature:base.rawTemperature,rawTint:base.rawTint,
     cropActive:base.cropActive,cropCenterX:base.cropCenterX,cropCenterY:base.cropCenterY,cropSizeX:base.cropSizeX,cropSizeY:base.cropSizeY,
     frameFormat:'',frameFog:0,frameLeaks:0};
