@@ -478,8 +478,9 @@ bool di_constants(const DiInputs& in, DiConstants* outp, std::string* error) {
         out.matrix_fit_rms = 0.0;
         return true;  // no colour fit, no blue compensation
     }
-    const NdArray& lut = *in.spectra_lut;
-    if (lut.shape.size() != 3 || lut.shape[2] != kN) {
+    const SpectraTable& lut = *in.spectra_lut;
+    if (lut.shape.size() != 3 || lut.shape[0] <= 0 || lut.shape[1] <= 0 || lut.shape[2] != kN ||
+        lut.size() != static_cast<size_t>(lut.shape[0]) * static_cast<size_t>(lut.shape[1]) * kN) {
         if (error) *error = "digital intermediate: spectra LUT has the wrong shape";
         return false;
     }
@@ -507,29 +508,33 @@ bool di_constants(const DiInputs& in, DiConstants* outp, std::string* error) {
     std::vector<double> fitE, fitR;
     fitE.reserve(cells * 3);
     fitR.reserve(cells * 3);
-    for (size_t cell = 0; cell < cells; ++cell) {
-        const double* sp = &lut.data[cell * kN];
-        double e[3] = {0, 0, 0}, X[3] = {0, 0, 0};
-        for (int l = 0; l < kN; ++l)
+    auto fit = [&](const auto* data) {
+        for (size_t cell = 0; cell < cells; ++cell) {
+            const auto* sp = &data[cell * kN];
+            double e[3] = {0, 0, 0}, X[3] = {0, 0, 0};
+            for (int l = 0; l < kN; ++l)
+                for (int c = 0; c < 3; ++c) {
+                    e[c] += static_cast<double>(sp[l]) * wts[static_cast<size_t>(l) * 3 + c];
+                    X[c] += static_cast<double>(sp[l]) * static_cast<double>(kCieCmf1931[l][c]);
+                }
+            const double sum = X[0] + X[1] + X[2];
+            if (!(X[1] > 1e-9) || !(sum > 0.0)) continue;
+            if (!(e[0] > 0.0 && e[1] > 0.0 && e[2] > 0.0)) continue;
+            if (!inside_pointer(X[0] / sum, X[1] / sum)) continue;
+            double en[3], xn[3], r[3];
             for (int c = 0; c < 3; ++c) {
-                e[c] += sp[l] * wts[static_cast<size_t>(l) * 3 + c];
-                X[c] += sp[l] * static_cast<double>(kCieCmf1931[l][c]);
+                en[c] = e[c] / e_white[c] / (X[1] / x_white[1]);
+                xn[c] = X[c] / X[1];
             }
-        const double sum = X[0] + X[1] + X[2];
-        if (!(X[1] > 1e-9) || !(sum > 0.0)) continue;
-        if (!(e[0] > 0.0 && e[1] > 0.0 && e[2] > 0.0)) continue;
-        if (!inside_pointer(X[0] / sum, X[1] / sum)) continue;
-        double en[3], xn[3], r[3];
-        for (int c = 0; c < 3; ++c) {
-            en[c] = e[c] / e_white[c] / (X[1] / x_white[1]);
-            xn[c] = X[c] / X[1];
+            m3_apply(xyz_to_work, xn, r);
+            for (int a = 0; a < 3; ++a)
+                for (int b = 0; b < 3; ++b) { G[a][b] += en[a] * en[b]; B[a][b] += en[a] * r[b]; }
+            for (int c = 0; c < 3; ++c) { fitE.push_back(en[c]); fitR.push_back(r[c]); rr += r[c] * r[c]; }
+            ++used;
         }
-        m3_apply(xyz_to_work, xn, r);
-        for (int a = 0; a < 3; ++a)
-            for (int b = 0; b < 3; ++b) { G[a][b] += en[a] * en[b]; B[a][b] += en[a] * r[b]; }
-        for (int c = 0; c < 3; ++c) { fitE.push_back(en[c]); fitR.push_back(r[c]); rr += r[c] * r[c]; }
-        ++used;
-    }
+    };
+    if (lut.compact()) fit(lut.exact_half.data());
+    else fit(lut.wide.data());
     if (used < 100) {
         if (error) *error = "digital intermediate: too few spectra to fit the colour step";
         return false;

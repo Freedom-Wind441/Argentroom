@@ -115,6 +115,21 @@ NdArray build_filming_tc_lut(const Profile& film, const NdArray& spectra_lut,
                              double in_gamut_knee_power = 6.0,
                              const char* camera_filter = nullptr);
 
+// Engine-only compact original spectral table. The returned derived table
+// remains float64, and all integration uses the same float64 operation order.
+NdArray build_filming_tc_lut(const Profile& film, const SpectraTable& spectra_lut,
+                             const double* illuminant,
+                             float spectral_gaussian_blur = 0.0f,
+                             bool apply_window = true, bool apply_surface = false,
+                             const float* filter_uv = nullptr,
+                             const float* filter_ir = nullptr,
+                             InputGamutCompress input_gamut_compress =
+                                 InputGamutCompress::kOff,
+                             double in_gamut_knee_threshold = 0.0,
+                             double in_gamut_knee_limit = 1.0,
+                             double in_gamut_knee_power = 6.0,
+                             const char* camera_filter = nullptr);
+
 // expose(): rgb (npix,3, linear ProPhoto, double — the materialized pipeline
 // runs the image as float64; one-shot no-op-geometry renders instead use
 // expose_f32_gain below, which widens the caller's float32 frame per pixel
