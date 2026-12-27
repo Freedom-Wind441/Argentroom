@@ -14,6 +14,23 @@ import com.argentroom.app.look.*
 import com.argentroom.app.settings.*
 import com.argentroom.app.ui.*
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import com.argentroom.app.silverphase.SpCatalog
+import com.argentroom.app.silverphase.SpCover
+import com.argentroom.app.silverphase.SpGlyph
+import com.argentroom.app.silverphase.SpStock
+import com.argentroom.app.look.FilmicLcStandard
+import kotlinx.coroutines.withContext
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -46,9 +63,12 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 
+private data class ReceiptView(val receipt: VersionReceipt, val film: SpStock?, val paperLabel: String?)
+
 @Composable
 internal fun VersionsSection(
     ui: VersionsUiState,
+    expectedKey: String?,
     onSave: (name: String) -> Unit,
     onApply: (PhotoVersion) -> Unit,
     onReplaceWithCurrent: (PhotoVersion) -> Unit,
@@ -60,12 +80,19 @@ internal fun VersionsSection(
         style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.semantics { heading() },
     )
-    if (!ui.available) {
+    if (expectedKey == null) {
         Text(
             stringResource(R.string.editor_versions_unavailable),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        return
+    }
+    // bind() arrives asynchronously from the editor. Never show a previous
+    // source's actionable crop/masks in the next photo during that interval.
+    if (ui.key != expectedKey) {
+        Text(stringResource(R.string.version_receipt_loading), style=MaterialTheme.typography.bodySmall,
+            color=MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     Text(
@@ -75,7 +102,26 @@ internal fun VersionsSection(
     )
 
     val prefix = stringResource(R.string.editor_versions_default_prefix)
-    var naming by remember { mutableStateOf<String?>(null) }
+    var naming by remember(expectedKey) { mutableStateOf<String?>(null) }
+    val inputs = ui.versions.map { it.id to it.paramsJson }
+    // Parse only for this open panel. No full ParamsState/GPU decode, no photo loads,
+    // no render, and no synchronous parsing of masks on the UI thread.
+    val context = LocalContext.current.applicationContext
+    var receipts by remember(expectedKey, inputs) { mutableStateOf(emptyMap<String, ReceiptView>()) }
+    LaunchedEffect(expectedKey, inputs) {
+        receipts = withContext(ProcessDispatchers.io) {
+            if (inputs.isEmpty()) return@withContext emptyMap()
+            val films = SpCatalog.all(context).associateBy { it.id }
+            val catalog = StockCatalog.stocks(context)
+            inputs.associate { (id, json) ->
+                val info = VersionReceipt.parse(json)
+                id to ReceiptView(info, info.filmId?.let(films::get),
+                    info.printId?.let { catalog[it]?.displayName ?: it })
+            }
+        }
+    }
+    if (ui.loading) Text(stringResource(R.string.version_receipt_loading), style=MaterialTheme.typography.bodySmall,
+        color=MaterialTheme.colorScheme.onSurfaceVariant)
     val full = ui.versions.size >= PhotoVersionCodec.MAX_VERSIONS
     // Tonal: this sits in the Presets panel under its filled "Save preset".
     FilledTonalButton(
@@ -96,14 +142,17 @@ internal fun VersionsSection(
     // One grouped list, the same segmented rows as Settings and Photo info.
     Column(verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP)) {
     ui.versions.forEachIndexed { i, version ->
+      key(expectedKey, version.id) {
         VersionRow(
             version = version,
+            receiptView = receipts[version.id],
             shape = segmentShape(i, ui.versions.size),
             onApply = { onApply(version) },
             onReplaceWithCurrent = { onReplaceWithCurrent(version) },
             onRename = { name -> onRename(version, name) },
             onDelete = { onDelete(version) },
         )
+      }
     }
     }
 
@@ -118,9 +167,11 @@ internal fun VersionsSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VersionRow(
     version: PhotoVersion,
+    receiptView: ReceiptView?,
     shape: androidx.compose.ui.graphics.Shape,
     onApply: () -> Unit,
     onReplaceWithCurrent: () -> Unit,
@@ -129,55 +180,85 @@ private fun VersionRow(
 ) {
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var replacing by remember { mutableStateOf(false) }
     val when_ = remember(version.updatedAtMillis) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(version.updatedAtMillis))
     }
-    Surface(shape = shape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                version.name,
-                style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                when_,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        TextButton(onClick = onApply) {
-            Text(stringResource(R.string.editor_versions_apply))
-        }
-        Box {
-            IconButton(onClick = { menu = true }, modifier = Modifier.minimumInteractiveComponentSize()) {
-                Icon(
-                    SpectraIcons.MoreVert,
-                    contentDescription = stringResource(R.string.editor_versions_more, version.name),
-                )
+    val receipt=receiptView?.receipt
+    val film=receiptView?.film
+    val filmLabel=film?.name ?: receipt?.filmId
+    val paperLabel=receiptView?.paperLabel
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = shape, color = colors.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().testTag("version.${version.id}")) {
+        Column(Modifier.fillMaxWidth().padding(start=12.dp,end=4.dp,top=6.dp,bottom=4.dp),
+            verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if (filmLabel != null) SpCover(film?.coverAsset, SpGlyph.FILM,
+                    Modifier.width(64.dp).height(40.dp).clip(RoundedCornerShape(6.dp)), reqWidth=64.dp)
+                Column(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(2.dp)) {
+                    Text(version.name, style=MaterialTheme.typography.titleMedium,
+                        maxLines=2, overflow=TextOverflow.Ellipsis)
+                    if (filmLabel != null) {
+                        Text(if (receipt?.displayLook == FilmicLcStandard.ID)
+                            stringResource(R.string.version_receipt_display_look, filmLabel) else filmLabel,
+                            style=MaterialTheme.typography.bodySmall,color=colors.primary)
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                        Icon(SpectraIcons.MoreVert, contentDescription = stringResource(R.string.editor_versions_more, version.name))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_versions_update)) },
+                            onClick = { menu = false; replacing = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_versions_rename)) },
+                            onClick = { menu = false; renaming = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.editor_versions_delete)) },
+                            onClick = { menu = false; onDelete() },
+                        )
+                    }
+                }
             }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.editor_versions_update)) },
-                    onClick = { menu = false; onReplaceWithCurrent() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.editor_versions_rename)) },
-                    onClick = { menu = false; renaming = true },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.editor_versions_delete)) },
-                    onClick = { menu = false; onDelete() },
-                )
+            if (receipt != null) {
+                val route = when {
+                    receipt.directScan -> stringResource(R.string.version_receipt_direct)
+                    receipt.digitalIntermediate && film?.isPositive != true -> stringResource(R.string.version_receipt_di)
+                    else -> paperLabel
+                }
+                if (route != null) Text(route, style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant,
+                    modifier=Modifier.padding(end=8.dp))
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    receipt.filmExposureEv?.takeIf { kotlin.math.abs(it) >= .005 }?.let {
+                        ReceiptTag(stringResource(R.string.version_receipt_film_exposure, it))
+                    }
+                    if (receipt.cropped) ReceiptTag(stringResource(R.string.version_receipt_crop))
+                    if (receipt.masks>0) ReceiptTag(stringResource(R.string.version_receipt_masks,receipt.masks))
+                    if (receipt.filmEdge!=null) ReceiptTag(stringResource(R.string.version_receipt_edge,
+                        receipt.filmEdge.replace("120_","").replace("135_","135 ")))
+                    if (version.rotationDegrees!=0) ReceiptTag(stringResource(R.string.version_receipt_rotation,version.rotationDegrees))
+                }
+            }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                Text(when_,style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant,
+                    modifier=Modifier.weight(1f))
+                TextButton(onClick=onApply) { Text(stringResource(R.string.editor_versions_apply)) }
             }
         }
     }
-    }
+    if (replacing) AlertDialog(onDismissRequest={replacing=false},
+        title={Text(stringResource(R.string.version_receipt_replace_title))},
+        text={Text(stringResource(R.string.version_receipt_replace_note,version.name))},
+        confirmButton={TextButton(onClick={replacing=false;onReplaceWithCurrent()}) {
+            Text(stringResource(R.string.version_receipt_replace_confirm))
+        }},
+        dismissButton={TextButton(onClick={replacing=false}){Text(stringResource(android.R.string.cancel))}})
     if (renaming) {
         NameDialog(
             title = stringResource(R.string.editor_versions_rename_title),
@@ -186,6 +267,14 @@ private fun VersionRow(
             onDismiss = { renaming = false },
             onConfirm = { name -> renaming = false; onRename(name) },
         )
+    }
+}
+
+@Composable
+private fun ReceiptTag(text: String) {
+    Surface(shape=RoundedCornerShape(6.dp),color=MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Text(text,Modifier.padding(horizontal=6.dp,vertical=3.dp),
+            style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -344,6 +344,7 @@ internal fun EditorPresetPanel(
             val versionsUi by versionsVm.uiState.collectAsStateWithLifecycle()
             VersionsSection(
                 ui = versionsUi,
+                expectedKey = recipeKey,
                 onSave = { name ->
                     runCatching { Presets.toJsonString(state) }
                         .onSuccess { versionsVm.save(name, it, rotation.degrees) }

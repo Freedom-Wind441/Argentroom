@@ -12,4 +12,6 @@
     <string name="camera_roll_search_title">寻找胶片</string>
     <string name="camera_roll_search_hint">胶片名、ISO、EI 或类型</string>
     <string name="camera_roll_search_note">仅检索本地胶片；点击结果才会更换胶片。</string>
+    <string name="camera_roll_search_empty">输入胶片名称或特征，即可快速找到胶片。</string>
+    <string name="camera_roll_search_loading">正在读取本地胶片目录…</string>
 </resources>

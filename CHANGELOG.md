@@ -4,6 +4,7 @@
 
 - Reusable camera output recipes and a truthful setting-only output receipt with real gate proportions.
 - Local film search in the camera; exact bounded skin pre/post-processing and safe idle-runtime retirement.
+- Read-only saved-version receipts and source-key safety; explicit replacement confirmation.
 - Lower large-folder aspect publication/layout work and indexed, preference-aware drag selection.
 - Stable-default/Beta-opt-in GitHub update discovery, ARM64 defaults and shared film metadata.
 - [Development notes / 中文说明](docs/releases/v1.4.7.md).

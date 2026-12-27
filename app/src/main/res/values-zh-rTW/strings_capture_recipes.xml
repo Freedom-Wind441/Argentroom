@@ -12,4 +12,6 @@
     <string name="camera_roll_search_title">尋找膠片</string>
     <string name="camera_roll_search_hint">膠片名稱、ISO、EI 或種類</string>
     <string name="camera_roll_search_note">僅搜尋本機膠片；點選結果才會更換膠片。</string>
+    <string name="camera_roll_search_empty">輸入膠片名稱或特徵，即可快速找到膠片。</string>
+    <string name="camera_roll_search_loading">正在讀取本機膠片目錄…</string>
 </resources>
