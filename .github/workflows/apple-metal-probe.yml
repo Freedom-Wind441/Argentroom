@@ -1,0 +1,55 @@
+# GPL-3.0-only; isolated mathematical research. No app build or publishing.
+name: Apple Metal FP32 math candidate
+on:
+  push:
+    branches: ['research/apple-metal-proof']
+    paths: ['.github/workflows/apple-metal-probe.yml','platform/apple/research/metal-chain/**']
+permissions:
+  contents: read
+jobs:
+  metal:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-metal-proof'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Real Apple compiler and host-side FP64 oracle
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uname -m; xcodebuild -version
+          cd platform/apple/research/metal-chain
+          mkdir -p evidence
+          CORE=../../../../engine/spektra-core/src/main/cpp
+          xcrun clang++ -std=c++17 -I"$CORE" -O2 -fno-fast-math -ffp-contract=off probe.cpp -o evidence/cpu-probe
+          ./evidence/cpu-probe | tee evidence/host-math.txt
+          xcrun -sdk macosx metal -c -fmetal-math-mode=safe -fmetal-math-fp32-functions=precise -ffp-contract=off Chain.metal -o evidence/Chain.air
+          xcrun -sdk macosx metallib evidence/Chain.air -o evidence/Chain.metallib
+          xcrun clang++ -x objective-c++ -std=c++17 -I"$CORE" -fobjc-arc -O2 -fno-fast-math -ffp-contract=off -mmacosx-version-min=15.0 -DAPPLE_PROBE probe.cpp -framework Foundation -framework Metal -o evidence/apple-probe
+          shasum -a 256 evidence/Chain.air evidence/Chain.metallib evidence/apple-probe | tee evidence/compiler-digests.txt
+          file evidence/Chain.air evidence/Chain.metallib evidence/apple-probe | tee evidence/compiler-formats.txt
+      - name: Execute Metal only if this Apple host exposes a device
+        run: |
+          set -euo pipefail
+          cd platform/apple/research/metal-chain
+          set +e
+          ./evidence/apple-probe > evidence/metal-runtime.txt 2>&1
+          code=$?
+          set -e
+          cat evidence/metal-runtime.txt
+          if [[ "$code" == 77 ]] && grep -q '^METAL_RUNTIME_UNAVAILABLE:' evidence/metal-runtime.txt; then
+            echo "COMPILED; NO GPU RUNTIME: this macOS host has no MTLDevice. No GPU parity claim." | tee evidence/outcome.txt
+            exit 0
+          fi
+          test "$code" = 0
+          ARGENTROOM_METAL_LIBRARY="$PWD/evidence/Chain.metallib" ./evidence/apple-probe | tee evidence/precompiled-runtime.txt
+          echo "Host Metal math parity passed on logged device; no iPhone/iPad hardware or full-engine claim." | tee evidence/outcome.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: apple-metal-math-${{ github.sha }}
+          path: platform/apple/research/metal-chain/evidence/
+          retention-days: 7
