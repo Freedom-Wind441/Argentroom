@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Real ARM64 CPU opt-in exact-row research. No signing, APK, or publication.
+name: Portable RAW row-colour native ARM64 proof
+on:
+  push:
+    branches: ['research/portable-raw-row-colour']
+    paths: ['.github/workflows/portable-raw-row-arm64.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/portable-raw-row-colour'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Pinned native host and licensed RAW specimens
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p evidence
+          uname -a | tee evidence/host.log
+          clang++ --version | tee -a evidence/host.log
+          cmake --version | tee -a evidence/host.log
+          python3 platform/apple/fetch-test-raw.py | tee evidence/fixtures.log
+      - name: Exact old and opt-in real native portable ARM64 builds
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          for route in late row; do
+            option=OFF
+            if test "$route" = row; then option=ON; fi
+            cmake -S platform/common -B "$RUNNER_TEMP/$route" -G Ninja \
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_BUILD_TYPE=Release -DAR_ENABLE_RAW=ON -DAR_BUILD_TESTS=ON \
+              -DAR_EXPERIMENT_RAW_ROW_COLOUR="$option" | tee "evidence/$route-configure.log"
+            cmake --build "$RUNNER_TEMP/$route" --parallel 4 --target \
+              ar_raw_exact_area_rows_test ar_raw_row_colour_float_parity ar_raw_area_render_parity \
+              | tee "evidence/$route-build.log"
+            file "$RUNNER_TEMP/$route/ar_raw_area_render_parity" | tee -a evidence/host.log
+          done
+          ctest --test-dir "$RUNNER_TEMP/row" --output-on-failure -R '^portable_raw_exact_area_rows$' \
+            | tee evidence/geometry.log
+      - name: Full decoded Float and actual rendered RGB byte identity
+        timeout-minutes: 16
+        run: |
+          set -euo pipefail
+          export SPK_NUM_THREADS=2 OMP_NUM_THREADS=2 LC_ALL=C
+          ROOT=platform/apple/ArgentroomTests/Fixtures
+          ASSETS=engine/spektra-core/src/main/assets/spektra
+          DATA="$RUNNER_TEMP/row-proof"
+          mkdir "$DATA"
+          sha256sum "$ROOT"/*.dng "$ROOT"/*.arw "$ROOT"/*.orf > evidence/original.sha256
+          run_float () {
+            local name=$1 w=$2 h=$3 wb=$4 half=$5 edge=$6 chroma=$7
+            local key="$name-$w-$h-$wb-$half-$edge-$chroma"
+            "$RUNNER_TEMP/late/ar_raw_row_colour_float_parity" old "$ROOT/$name" "$DATA/$key-off" "$w" "$h" "$wb" "$half" "$edge" "$chroma"
+            "$RUNNER_TEMP/row/ar_raw_row_colour_float_parity" new "$ROOT/$name" "$DATA/$key-on" "$w" "$h" "$wb" "$half" "$edge" "$chroma"
+            cmp "$DATA/$key-off" "$DATA/$key-on"
+            sha256sum "$DATA/$key-off" "$DATA/$key-on"
+            rm -- "$DATA/$key-off" "$DATA/$key-on"
+          }
+          {
+            run_float iphone_xs.dng 2000 1500 0 0 0 0
+            run_float sony_a7iii.arw 3001 1999 3 0 0 0
+            run_float iphone12pro.dng 866 1154 2 0 0 0
+            run_float om1ii.orf 2501 1875 4 0 0 0
+            run_float sony_a7iii.arw 503 337 1 1 1000 0
+            run_float iphone_xs.dng 503 337 3 1 1000 5
+            "$RUNNER_TEMP/row/ar_raw_row_colour_float_parity" identity "$ROOT/iphone_xs.dng" "$DATA/identity" 1 1 0 0 400 0
+            "$RUNNER_TEMP/row/ar_raw_row_colour_float_parity" invalid "$ROOT/iphone_xs.dng" "$DATA/invalid" 0 0 0 0 400 0
+            cmp "$DATA/identity" "$DATA/invalid"
+            "$RUNNER_TEMP/row/ar_raw_row_colour_float_parity" cancel "$ROOT/iphone_xs.dng" "$DATA/cancel" 503 337 0 0 0 0
+            test ! -e "$DATA/cancel"
+          } 2>&1 | tee evidence/float-parity.log
+          run_render () {
+            local name=$1 scenario=$2 cap=$3
+            local key="$name-$scenario-$cap"
+            "$RUNNER_TEMP/late/ar_raw_area_render_parity" "$ASSETS" "$ROOT/$name" "$DATA/$key-off" "$scenario" "$cap"
+            "$RUNNER_TEMP/row/ar_raw_area_render_parity" "$ASSETS" "$ROOT/$name" "$DATA/$key-on" "$scenario" "$cap"
+            cmp "$DATA/$key-off" "$DATA/$key-on"
+            sha256sum "$DATA/$key-off" "$DATA/$key-on"
+            rm -- "$DATA/$key-off" "$DATA/$key-on"
+          }
+          {
+            run_render iphone_xs.dng 2 3000000
+            run_render sony_a7iii.arw 0 6000000
+            run_render sony_a7iii.arw 1 500000
+            run_render iphone12pro.dng 2 1000000
+            run_render om1ii.orf 0 3000000
+          } 2>&1 | tee evidence/render-parity.log
+          sha256sum -c evidence/original.sha256 | tee evidence/original-verified.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: portable-raw-row-arm64-${{ github.sha }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
