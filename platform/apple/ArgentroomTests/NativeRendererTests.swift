@@ -47,7 +47,7 @@ extension NativeRendererTests {
         XCTAssertEqual(full.info.processed_bits,16)
         let developed=try await engine.renderRaw(full,recipe:recipe)
         XCTAssertLessThanOrEqual(developed.width*developed.height,3_000_000)
-        XCTAssertGreaterThan(developed.width,proxy.info.width)
+        XCTAssertGreaterThan(developed.width,reference.width)
         let saved=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".jpg")
         defer{try? FileManager.default.removeItem(at:saved)}
         try developed.jpeg().write(to:saved)
