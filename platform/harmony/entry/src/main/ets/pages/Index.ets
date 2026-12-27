@@ -379,7 +379,7 @@ struct Index {
         let bitmap:image.PixelMap|undefined=undefined;
         const variant=proofVariant(base,this.asProofStock(stock),this.currentFilm()?.group==='color_reversal');
         const route=variant.outputRoute??(stock.group==='color_reversal'?2:1);
-        const paper=route===1?(this.papers.find((p:Film)=>p.id===variant.paperID)?.name??'默认匹配相纸'):this.routeLabels[route-1].value;
+        const paper:string=route===1?(this.papers.find((p:Film)=>p.id===variant.paperID)?.name??'默认匹配相纸'):(route===2?'直接扫描':'数字中间片 · DI');
         try{
           const result=await service.contactRender(doc,input,variant,()=>this.contactValid(generation));
           if(!this.contactValid(generation)){return;}

@@ -2,13 +2,13 @@
 name: Native film output route OpenHarmony ARM64 HAP
 on:
   push:
-    branches: ['research/native-scan-routes']
+    branches: ['research/native-scan-routes', 'research/native-scan-oh-fix']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build-hap:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/native-scan-routes'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/research/native-scan-routes' || github.ref == 'refs/heads/research/native-scan-oh-fix')
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
