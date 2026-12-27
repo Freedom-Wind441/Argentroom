@@ -387,6 +387,9 @@ internal fun PreviewRegion(
                     peek = before,
                     forcePeek = peeking,
                     localHold = !ownHold,
+                    // One visible comparison state should mean one TalkBack
+                    // announcement, not identical parent and child nodes.
+                    announceImage = !ownHold && !peeking,
                     // Lightroom-style zoom: render the visible region at native resolution
                     // (renderKey = previewTick so an edit while zoomed re-renders the crop).
                     renderKey = renderKey,

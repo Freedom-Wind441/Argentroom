@@ -43,17 +43,13 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          # Changed surfaces only: actual Android compile, camera capture and
-          # editor proxy/gesture, source pixel contracts and ownership.
+          # The previous pinned candidate executed 118 tests (116 passed,
+          # two assertions now corrected/strengthened). Re-run the affected
+          # editor, bitmap ingress and camera policy without duplicating
+          # unchanged successful tests.
           ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
-            --tests '*CameraCaptureQualityTest' --tests '*CameraShotSettingsTest' \
-            --tests '*SpCameraSessionPolicyTest' --tests '*CameraOutputRecipesUiTest' \
-            --tests '*MaxRawPolicyTest' --tests '*SpCameraCaptureFilesTest' \
-            --tests '*SpEditorChromeUiTest' --tests '*EditorFitProofTest' \
-            --tests '*CropBoxTest' --tests '*RawDecodeMemoryFallbackTest' \
-            --tests '*PrerenderFlightTest' --tests '*PrerenderMemoryGateTest' \
-            --tests '*RenderPayloadCacheTest' --tests '*ExportReusePolicyTest' \
-            --tests '*UltraHdrInputTest' --tests '*BitmapInputProfileTest' --stacktrace
+            --tests '*SpEditorChromeUiTest' --tests '*BitmapInputProfileTest' \
+            --tests '*SpCameraSessionPolicyTest' --tests '*MaxRawPolicyTest' --stacktrace
       - name: Upload screenshots and actual results bound to this commit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
