@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: OpenHarmony 7 public API26 unsigned ARM64 HAP experiment
+on:
+  push:
+    branches: ['research/openharmony-public-hap']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-hap:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/openharmony-public-hap'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      OHOS_PUBLIC_WORK: ${{ runner.temp }}/oh7-public
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check source and host toolchain
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          df -h .
+          node --version
+          java --version
+          cmake --version
+          ninja --version
+      - name: Verify and install public SDK and pinned official npm tools
+        run: bash platform/harmony/prepare-public-api26.sh
+      - name: Real ArkTS and native ARM64 HAP build (no signing)
+        run: bash platform/harmony/build-public-hap.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: openharmony-public-hap-${{ github.sha }}
+          path: ${{ runner.temp }}/oh7-public/evidence/
+          retention-days: 7
+          if-no-files-found: warn
