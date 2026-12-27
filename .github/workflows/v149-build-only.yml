@@ -15,7 +15,7 @@ env:
   VERSION: v1.4.9
   VERSION_CODE: "48"
   PUBLISH: "false"
-  REVIEWED_TREE: 73b4c0d1d1a646a762f864e60ece3d6acd11004d
+  REVIEWED_TREE: 737ab76bb6b2865652bfd1a4a93ea6414c12d9b4
 jobs:
   build:
     if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/main'
@@ -49,6 +49,21 @@ jobs:
           test -s "docs/releases/$VERSION.md"
           grep -Eq '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*48[[:space:]]*$' app/build.gradle.kts
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Preflight required public LibRaw source and license companions
+        run: |
+          set -euo pipefail
+          mkdir -p stage
+          src="$RUNNER_TEMP/LibRaw-0.22.2.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --location --retry 3 \
+            https://www.libraw.org/data/LibRaw-0.22.2.tar.gz -o "$src"
+          echo "de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa  $src" | sha256sum -c -
+          tool=tools/compliance/libraw_bundle.py
+          prefix="stage/Argentroom-$VERSION"
+          python3 "$tool" audit-route --repo-root . --require-resolved
+          python3 "$tool" build --repo-root . --archive "$src" \
+            --output "$prefix-libraw-source-relink.zip" --sbom-output "$prefix-libraw.spdx.json"
+          python3 "$tool" verify --repo-root . --bundle "$prefix-libraw-source-relink.zip" --require-resolved
+          unzip -p "$prefix-libraw-source-relink.zip" sbom.spdx.json | cmp - "$prefix-libraw.spdx.json"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
@@ -65,7 +80,7 @@ jobs:
           grep -Fx 'distributionSha256Sum=9c0f7faeeb306cb14e4279a3e084ca6b596894089a0638e68a07c945a32c9e14' gradle/wrapper/gradle-wrapper.properties
           test ! -e keystore.properties
           ./gradlew -Pspk.abis=arm64-v8a -Pspk.updateChannel=github :app:assembleRelease :app:writeReleaseRuntimeClasspath --stacktrace
-          mkdir stage
+          mkdir -p stage
           cp app/build/outputs/apk/release/app-release-unsigned.apk stage/unsigned.apk
           bt="$ANDROID_HOME/build-tools/36.0.0"
           if "$bt/apksigner" verify stage/unsigned.apk >/dev/null 2>&1; then
@@ -81,20 +96,10 @@ jobs:
             --asset-dir engine/spektra-core/src/main/assets \
             --out "$RUNNER_TEMP/v149-packed-spectra-evidence.json"
           cat "$RUNNER_TEMP/v149-packed-spectra-evidence.json"
-      - name: Prepare required public source and license companions
+      - name: Prepare required app SPDX from the actual release runtime classpath
         run: |
           set -euo pipefail
-          src="$RUNNER_TEMP/LibRaw-0.22.2.tar.gz"
-          curl --proto '=https' --proto-redir '=https' --fail --location --retry 3 \
-            https://www.libraw.org/data/LibRaw-0.22.2.tar.gz -o "$src"
-          echo "de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa  $src" | sha256sum -c -
-          tool=tools/compliance/libraw_bundle.py
           prefix="stage/Argentroom-$VERSION"
-          python3 "$tool" audit-route --repo-root . --require-resolved
-          python3 "$tool" build --repo-root . --archive "$src" \
-            --output "$prefix-libraw-source-relink.zip" --sbom-output "$prefix-libraw.spdx.json"
-          python3 "$tool" verify --repo-root . --bundle "$prefix-libraw-source-relink.zip" --require-resolved
-          unzip -p "$prefix-libraw-source-relink.zip" sbom.spdx.json | cmp - "$prefix-libraw.spdx.json"
           python3 tools/release/app_spdx.py --repo-root . --version "$VERSION" --source-sha "$GITHUB_SHA" \
             --source-date-epoch "$(git show -s --format=%ct "$GITHUB_SHA")" \
             --libraw-spdx "$prefix-libraw.spdx.json" --runtime-report build/release-runtime-classpath.txt \
