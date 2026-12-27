@@ -4,11 +4,18 @@ import { image } from '@kit.ImageKit';
 import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/NativeStudio';
 import { filmCover } from '../model/FilmCovers';
 import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
+import { NativeCameraPage } from './NativeCameraPage';
 
 @Entry
 @Component
 struct Index {
   @State private ready: boolean = false;
+  @State private nativeCameraVisible:boolean=false;
+  @State private nativeCameraClosing:boolean=false;
+  @State private nativeCaptureNote:string='';
+  private nativeInterruptedWork:boolean=false;
+  private foreground:boolean=true;
+  private nativeReturnStatus:string='';
   @State private busy: boolean = false;
   @State private exporting: boolean = false;
   @State private exportCommitting: boolean = false;
@@ -126,7 +133,7 @@ struct Index {
       cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
       cropSizeX:this.cropSizeX,cropSizeY:this.cropSizeY };
   }
-  private async open(kind: number, savedID: string = ''): Promise<void> {
+  private async open(kind: number, savedID: string = '',nativeCapture?:Document): Promise<void> {
     if (!this.active || !this.ready || this.exporting || this.importing || !this.studio) { return; }
     const service = this.studio;
     const lifetime = this.lifecycle;
@@ -136,6 +143,7 @@ struct Index {
       if (kind === 0) { doc = await service.pickPhoto(); }
       else if (kind === 1) { doc = await service.pickFile(); }
       else if (kind === 2) { doc = await service.capture(); }
+      else if (kind === 4) { doc = nativeCapture; }
       else { doc = await service.openCaptured(savedID); }
       if (!doc) { return; }
       if (!this.active || lifetime !== this.lifecycle) { service.discard(doc); return; }
@@ -152,6 +160,7 @@ struct Index {
       if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
       service.discard(this.document);
       this.document = doc; this.pixels = undefined; this.showCaptures = false;
+      if(kind!==4){this.nativeCaptureNote='';}
       this.original = undefined; this.developed = undefined;this.histogram=undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.captureRecovered ? ' · 恢复后首次封存（旧拍摄未验证）' : (doc.retainedCapture ? ' · 已保全相机原片' : '')); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
@@ -456,6 +465,7 @@ struct Index {
           Text(this.status).fontSize(12).fontColor('#F4F0EA').layoutWeight(1).maxLines(3)
           if (this.busy && !this.exportCommitting) { Button('取消').fontSize(12).backgroundColor('#35302B').onClick(() => this.abort()); }
         }.width('100%')
+        if(this.nativeCaptureNote.length>0){Text(this.nativeCaptureNote).fontSize(11).fontColor(this.accent).maxLines(3);}
         if (this.sourceName.length > 0) { Text(this.sourceName).fontSize(11).fontColor('#BBB5AB').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }); }
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
         if (this.document?.portableNote) {
@@ -781,8 +791,38 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
     }.width('100%').height('100%').scrollBar(BarState.Auto).backgroundColor(this.card).borderRadius(23).enabled(!this.exporting)
   }
+  onPageHide():void{this.foreground=false;this.nativeCameraVisible=false;}
+  onPageShow():void{this.foreground=true;if(!this.nativeCameraVisible&&!this.nativeCameraClosing){this.resumeNativeReturn();}}
+  onBackPress():boolean{if(this.nativeCameraVisible){this.nativeCameraVisible=false;return true;}return false;}
+  private resumeNativeReturn():void{
+    if(!this.active||!this.foreground||this.nativeCameraVisible||this.nativeCameraClosing){return;}
+    if(this.nativeInterruptedWork){this.nativeInterruptedWork=false;this.schedule();}
+    else if(this.nativeReturnStatus.length>0){this.status=this.nativeReturnStatus;}
+    this.nativeReturnStatus='';
+  }
+  private beginNativeCamera():void{
+    if(this.ready&&!this.exporting&&!this.importing&&!this.nativeCameraVisible&&!this.nativeCameraClosing){
+      this.nativeInterruptedWork=this.busy;this.nativeReturnStatus=this.status;
+      this.abort();this.nativeCameraClosing=true;this.nativeCameraVisible=true;
+    }
+  }
+  private async keepNativeCapture(data:ArrayBuffer,name:string):Promise<Document>{
+    const service=this.studio;
+    if(!service){throw new Error('原片档案不可用');}
+    return service.retainNativeCapture(data,name);
+  }
   build() {
     Column({ space: 12 }) {
+      if(this.nativeCameraVisible){
+        NativeCameraPage({retain:(data:ArrayBuffer,name:string):Promise<Document>=>this.keepNativeCapture(data,name),
+          closed:():void=>{
+            if(this.active){this.nativeCameraClosing=false;this.resumeNativeReturn();}
+          },
+          exit:(doc:Document|undefined,note:string):void=>{
+            this.nativeCameraVisible=false;
+            if(this.active&&doc){this.nativeInterruptedWork=false;this.nativeReturnStatus='';this.nativeCaptureNote=note;this.status=note;this.open(4,'',doc);}
+          }})
+      }else{
       Row({ space: 9 }) {
         Text('Argentroom').fontSize(this.viewportWidth > 620 ? 24 : 19).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
         Blank()
@@ -790,8 +830,10 @@ struct Index {
           .enabled(this.ready && !this.exporting && !this.importing)
         Button('相册').fontSize(12).backgroundColor(this.card).onClick(() => this.open(0))
           .enabled(this.ready && !this.exporting && !this.importing)
-        Button('相机').fontSize(12).backgroundColor(this.card).onClick(() => this.open(2))
-          .enabled(this.ready && !this.exporting && !this.importing)
+        Button('相机').fontSize(12).backgroundColor(this.card)
+          .bindMenu([{value:'系统相机 · 默认',action:()=>this.open(2)},
+            {value:'原生相机 · 实验',action:()=>this.beginNativeCamera()}])
+          .enabled(this.ready && !this.exporting && !this.importing && !this.nativeCameraClosing)
       }.width('100%')
       if (this.viewportWidth > 760 && (this.viewportHeight > 440 || this.filmSearching)) {
         Row({ space: 12 }) {
@@ -825,6 +867,7 @@ struct Index {
       }.padding(7).backgroundColor(this.glass ? '#BC211F1C' : '#FF211F1C')
         .backgroundBlurStyle(this.glass ? BlurStyle.Thin : BlurStyle.NONE)
         .borderRadius(28).width('100%')
+      }
       }
     }.padding({ left: 12, right: 12, top: 10, bottom: 12 }).width('100%').height('100%')
       .bindSheet($$this.showStockInfo,this.StockNotes(),{height:SheetSize.LARGE,showClose:true,backgroundColor:this.card})

@@ -29,6 +29,10 @@ jobs:
           java --version
           cmake --version
           ninja --version
+      - name: Native camera policy and callback ownership (host boundary)
+        run: |
+          node --experimental-strip-types platform/harmony/host-native-capture-policy-check.mjs
+          node --experimental-strip-types platform/harmony/host-native-camera-lifecycle-check.mjs
       - name: Verify and install public SDK and pinned official npm tools
         run: bash platform/harmony/prepare-public-api26.sh
       - name: Real ArkTS and native ARM64 HAP build (no signing)

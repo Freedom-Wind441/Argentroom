@@ -83,3 +83,45 @@ header tests passed six licensed camera files, each with the real name,
 opaque URI and misleading .jpg name. Ordinary TIFF/unknown containers may
 need an explicit future identification route; they are never silently
 converted to a mislabeled RAW preview.
+
+### Opt-in native camera experiment (API 26)
+
+The camera menu offers the existing system CameraPicker and a separate
+native CameraKit viewfinder. The latter asks for camera permission only on
+explicit entry, enumerates built-in devices (not unopenable constituent
+IDs or remote cameras), and displays only available JPEG and DNG profile
+requests. A JPEG profile is the default where possible. Higher resolution
+is an explicit request for the largest bounded advertised profile. An
+unsupported stream combination fails visibly and never triggers a second
+exposure or invents pixels. A DNG request is not a promise of sensor RAW:
+the public `Photo.main` component supplies the producer's actual encoded
+bytes, which are sealed in the original vault before opening the darkroom.
+The system-only `Photo.raw` property is deliberately not used. File magic
+and actual LibRaw decoding decide the processing route; unexpected JPEG
+is identified as JPEG, and an unsupported TIFF/RAW container stays in the
+originals library even if developing fails.
+
+The native preview is the actual surface stream, not a mock image or a
+real-time spectral preview. The request profile and its dimensions are
+shown independently of what a capture returns. The preview stream uses
+only bounded SDR surface configurations, fits the real stream aspect to
+the viewport and adapts to provider-reported rotation. Camera resources
+are serialized through one session; duplicate or unsolicited callbacks
+are released; a verified acquired buffer is not released until durable
+retention completes. Back/background cancels an unreceived shutter while
+preserving bytes that were already acquired. A timed-out session does not
+accept a second shutter. No location metadata is added, no remote camera
+or network permission is requested. Digital post-crop, RAW maximum-mode
+hardware limits, lens selection and physical-camera behavior require
+actual device validation before being advertised as supported.
+
+Primary API references: [CameraManager](https://developer.huawei.com/consumer/en/doc/harmonyos-references/arkts-apis-camera-cameramanager/),
+[PhotoOutput](https://developer.huawei.com/consumer/en/doc/harmonyos-references/arkts-apis-camera-photooutput/),
+[rotation adaptation](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/camera-rotation-angle-adaptation/),
+[CameraFormat](https://developer.huawei.com/consumer/en/doc/harmonyos-references/arkts-apis-camera-e/)
+and the [OpenHarmony public interface declarations](https://github.com/openharmony/interface_sdk-js).
+The policy and the production controller run host tests with synthetic
+profiles and simulated CameraKit callbacks, ground-truth byte digests and
+actual state/lifecycle assertions. They are not a physical camera test.
+An unsigned public OpenHarmony API 26 HAP is not a signed HarmonyOS NEXT
+device package; actual Huawei hardware remains untested.

@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Opt-in real native viewfinder. System CameraPicker remains the regular path.
+import { abilityAccessCtrl, common } from '@kit.AbilityKit';
+import { display } from '@kit.ArkUI';
+import { NativeCamera, NativeLens, NativeConfiguration } from '../model/NativeCamera';
+import { Document } from '../model/NativeStudio';
+import { DNG_FORMAT, JPEG_FORMAT, SurfaceFit, fitSurface } from '../model/NativeCapturePolicy';
+class CameraSurface extends XComponentController {
+  created:(id:string)=>void=(_id:string):void=>{};
+  destroyed:(id:string)=>void=(_id:string):void=>{};
+  onSurfaceCreated(id:string):void{this.created(id);}
+  onSurfaceDestroyed(id:string):void{this.destroyed(id);}
+}
+@Component
+export struct NativeCameraPage {
+  retain:(data:ArrayBuffer,name:string)=>Promise<Document>=(_data:ArrayBuffer,_name:string):Promise<Document>=>
+    Promise.reject(new Error('相机原片档案不可用'));
+  exit:(doc:Document|undefined,note:string)=>void=(_doc:Document|undefined,_note:string):void=>{};
+  closed:()=>void=():void=>{};
+  @State private lenses:NativeLens[]=[];
+  @State private selected:number=0;
+  @State private full:boolean=false;
+  @State private format:number=JPEG_FORMAT;
+  @State private configuring:boolean=true;
+  @State private shooting:boolean=false;
+  @State private closing:boolean=false;
+  @State private configuration:NativeConfiguration|undefined=undefined;
+  @State private status:string='正在准备真实相机';
+  @State private fit:SurfaceFit={width:1,height:1};
+  @State private areaWidth:number=390;
+  @State private areaHeight:number=520;
+  private service?:NativeCamera;
+  private surface:CameraSurface=new CameraSurface();
+  private surfaceID:string='';
+  private alive:boolean=false;
+  private granted:boolean=false;
+  private started:boolean=false;
+  private generation:number=0;
+  private displayListener:(_id:number)=>void=(_id:number):void=>{this.updateRotation();};
+  private accent:string='#F3B96A';
+  aboutToAppear():void{
+    this.alive=true;
+    this.surface.created=(id:string):void=>{
+      if(!this.alive){return;}
+      this.surfaceID=id;
+      try{this.surface.setXComponentSurfaceRotation({lock:false});}catch(_e){}
+      this.maybeStart();
+    };
+    this.surface.destroyed=(id:string):void=>{
+      if(id!==this.surfaceID){return;}
+      this.surfaceID='';this.generation++;this.started=false;this.configuration=undefined;
+      this.service?.close(false);
+    };
+    try{display.on('change',this.displayListener);}catch(_e){}
+    this.askPermission();
+  }
+  aboutToDisappear():void{
+    this.alive=false;this.generation++;
+    this.surface.created=(_id:string):void=>{};this.surface.destroyed=(_id:string):void=>{};
+    try{display.off('change',this.displayListener);}catch(_e){}
+    this.finishBackgroundClose();
+  }
+  private async finishBackgroundClose():Promise<void>{
+    try{await this.service?.close(false);}finally{this.closed();}
+  }
+  private async askPermission():Promise<void>{
+    try{
+      const context=this.getUIContext().getHostContext() as common.UIAbilityContext;
+      // Prompt only after the explicit experimental native-camera entry.
+      const permission=await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context,['ohos.permission.CAMERA']);
+      if(!this.alive||this.closing){return;}
+      if(permission.authResults.length!==1||permission.authResults[0]!==0){
+        this.status='相机权限未授权 · 可返回继续使用系统相机';this.configuring=false;return;
+      }
+      this.granted=true;
+      this.service=new NativeCamera(context,this.retain);this.lenses=this.service.discover();
+      if(this.lenses.length===0){this.status='系统未公开可用的拍照/预览组合';this.configuring=false;return;}
+      this.format=this.lenses[0].hasJPEG?JPEG_FORMAT:DNG_FORMAT;this.maybeStart();
+    }catch(e){if(this.alive){this.status='相机初始化未完成：'+String(e);this.configuring=false;}}
+  }
+  private maybeStart():void{
+    if(!this.alive||this.closing||!this.granted||this.started||!this.surfaceID||!this.service||this.lenses.length===0){return;}
+    this.started=true;this.configure();
+  }
+  private async configure():Promise<void>{
+    const lens=this.lenses[this.selected],service=this.service;
+    if(!this.alive||!lens||!service||!this.surfaceID||this.closing||this.shooting){return;}
+    const generation=++this.generation;
+    this.configuring=true;this.configuration=undefined;this.status='正在绑定实际镜头和输出流';
+    try{
+      const c=await service.configure(lens,this.format,this.full,this.surfaceID);
+      if(!this.alive||generation!==this.generation||this.closing){return;}
+      this.configuration=c;this.updateFit();this.status='真实取景 · 无实时胶片渲染';
+    }catch(e){if(this.alive&&generation===this.generation&&!this.closing){
+      this.status=String(e)+'。请选择其他已列出的格式或返回系统相机。';
+    }}finally{if(this.alive&&generation===this.generation&&!this.closing){this.configuring=false;}}
+  }
+  private updateFit():void{
+    const c=this.configuration;
+    this.fit=fitSurface(this.areaWidth,this.areaHeight,c?.previewWidth??4,c?.previewHeight??3,c?.rotation??90);
+  }
+  private updateRotation():void{
+    if(!this.alive||this.closing||this.configuring||!this.configuration){return;}
+    const old=this.configuration;const rotation=this.service?.rotate();
+    if(rotation!==undefined&&rotation!==old.rotation){
+      this.configuration={width:old.width,height:old.height,format:old.format,previewWidth:old.previewWidth,
+        previewHeight:old.previewHeight,rotation:rotation};this.updateFit();
+    }
+  }
+  private async shutter():Promise<void>{
+    const service=this.service;
+    if(!this.alive||!service||!this.configuration||this.configuring||this.shooting||this.closing){return;}
+    const requested=this.format;
+    this.shooting=true;this.status='等待真实快门回调并封存原片';
+    try{
+      const doc=await service.capture();
+      if(!this.alive||this.closing){return;}
+      let note='已封存原片；正在进入光谱暗房';
+      if(requested===DNG_FORMAT){note=doc.raw?'已封存 RAW 候选容器；由实际 LibRaw 解码验证':
+        '设备实际返回 '+(doc.captureFormat??'非 RAW')+'，原片已保留；没有伪造 DNG';}
+      await this.leave(doc,note);
+    }catch(e){if(this.alive&&!this.closing){
+      this.status=String(e)+' 原片库中已收到的文件不会被自动清除。';
+      // A timed-out or failed session is never reused for another shutter.
+      this.configuration=undefined;await service.close();
+    }}finally{if(this.alive&&!this.closing){this.shooting=false;}}
+  }
+  private async leave(doc:Document|undefined=undefined,note:string=''):Promise<void>{
+    if(this.closing){return;}
+    this.closing=true;this.generation++;this.status='正在关闭原生相机会话';
+    await this.service?.close(doc!==undefined);
+    if(this.alive){this.exit(doc,note);}
+  }
+  @Builder private Controls(){
+    Column({space:10}){
+      Row({space:8}){
+        Select(this.lenses.map((lens:NativeLens):SelectOption=>({value:lens.label})))
+          .selected(this.selected).value(this.lenses[this.selected]?.label??'镜头')
+          .layoutWeight(1).height(48).fontColor('#F4F0EA').backgroundColor('#2F2924')
+          .enabled(this.lenses.length>0&&!this.closing&&!this.configuring&&!this.shooting)
+          .onSelect((index:number)=>{
+            if(index===this.selected){return;}
+            this.selected=index;const lens=this.lenses[index];
+            if(this.format===DNG_FORMAT&&!lens.hasDNG){this.format=JPEG_FORMAT;}
+            if(this.format===JPEG_FORMAT&&!lens.hasJPEG){this.format=DNG_FORMAT;}
+            this.configure();
+          })
+        Button('JPEG').height(48).fontColor(this.format===JPEG_FORMAT?'#211A13':'#F4F0EA')
+          .backgroundColor(this.format===JPEG_FORMAT?this.accent:'#2F2924')
+          .enabled((this.lenses[this.selected]?.hasJPEG??false)&&!this.closing&&!this.configuring&&!this.shooting)
+          .onClick(()=>{if(this.format!==JPEG_FORMAT){this.format=JPEG_FORMAT;this.configure();}})
+        Button('尝试 DNG').height(48).fontColor(this.format===DNG_FORMAT?'#211A13':'#F4F0EA')
+          .backgroundColor(this.format===DNG_FORMAT?this.accent:'#2F2924')
+          .enabled((this.lenses[this.selected]?.hasDNG??false)&&!this.closing&&!this.configuring&&!this.shooting)
+          .onClick(()=>{if(this.format!==DNG_FORMAT){this.format=DNG_FORMAT;this.configure();}})
+      }.width('100%')
+      Row({space:8}){
+        Button(this.full?'已选最高可用请求':'标准像素请求').fontSize(12).height(44)
+          .fontColor('#F4F0EA').backgroundColor('#2F2924')
+          .enabled(this.lenses.length>0&&!this.closing&&!this.configuring&&!this.shooting)
+          .onClick(()=>{this.full=!this.full;this.configure();})
+        Column({space:3}){
+          Text(this.configuration?('请求 '+this.configuration.width+'×'+this.configuration.height):'未确认输出流')
+            .fontSize(12).fontColor(this.accent)
+          Text('实际文件以回调和解码为准').fontSize(11).fontColor('#B6ACA0')
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      }.width('100%')
+      Row({space:8}){
+        Text(this.status).fontSize(12).fontColor('#E6DDD2').layoutWeight(1).maxLines(4)
+        if(this.configuring||this.shooting||this.closing){LoadingProgress().width(24).height(24).color(this.accent);}
+        Button('●').width(64).height(64).borderRadius(32).border({width:3,color:'#EEE7DE'})
+          .backgroundColor('#FFF9EF').fontColor('#241C15').fontSize(30)
+          .accessibilityText('拍摄并保留本次原片')
+          .enabled(this.configuration!==undefined&&!this.closing&&!this.configuring&&!this.shooting)
+          .onClick(()=>this.shutter())
+      }.width('100%')
+    }.width('100%').padding(12).backgroundColor('#24201C').borderRadius(22)
+  }
+  build(){
+    Column({space:10}){
+      Row({space:8}){
+        Column({space:3}){
+          Text('CAMERA / LAB').fontSize(11).fontColor(this.accent).letterSpacing(3)
+          Text('原生相机 · 实验').fontSize(20).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button('返回').height(44).backgroundColor('#2F2924').fontColor('#F4F0EA')
+          .enabled(!this.closing).onClick(()=>this.leave())
+      }.width('100%')
+      Stack(){
+        XComponent({id:'argent-native-camera-surface',type:XComponentType.SURFACE,controller:this.surface})
+          .width(this.fit.width).height(this.fit.height)
+          .onAreaChange((_old:Area,next:Area)=>{
+            try{this.surface.setXComponentSurfaceRect({surfaceWidth:Math.max(1,Math.round(this.getUIContext().vp2px(Number(next.width)))),
+              surfaceHeight:Math.max(1,Math.round(this.getUIContext().vp2px(Number(next.height))))});}catch(_e){}
+          })
+        if(!this.configuration){
+          Text(this.configuring?'连接系统相机…':'未连接相机').fontSize(14).fontColor('#C9BCAF')
+            .padding(10).backgroundColor('#C0211F1C').borderRadius(10)
+        }
+      }.width('100%').layoutWeight(1).backgroundColor('#080807').borderRadius(16).clip(true)
+        .onAreaChange((_old:Area,next:Area)=>{
+          this.areaWidth=Number(next.width);this.areaHeight=Number(next.height);this.updateRotation();this.updateFit();
+        })
+      this.Controls()
+      Text('仅本地处理 · 不增加数字像素 · 不支持的格式不会自动拍第二张 · 原片单独保全')
+        .fontSize(11).fontColor('#AFA497').maxLines(2).width('100%')
+    }.width('100%').height('100%').padding(12).backgroundColor('#141210')
+  }
+}
