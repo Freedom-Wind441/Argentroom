@@ -17,6 +17,7 @@ import android.content.Context
 import android.net.Uri
 import com.argentroom.engine.LinearImage
 import com.argentroom.libraw.RawDecodeException
+import com.argentroom.libraw.RawPrecisionDescriptor
 import com.argentroom.libraw.DecodeStatus
 import com.argentroom.libraw.WhiteBalance
 import kotlinx.coroutines.CancellationException
@@ -55,6 +56,8 @@ internal data class SourceDecodeRequest(
     val cameraJpegSquare: Boolean = false,
     val cameraJpegGateRatio: Double? = null,
     val rawAreaPreview: Boolean = false,
+    /** Optional camera receipt evidence; never a decode or cache identity. */
+    val onRawPrecision:((RawPrecisionDescriptor)->Unit)?=null,
 )
 
 internal data class SourceDecodeResult(
@@ -218,6 +221,7 @@ internal suspend fun decodeSourceRequest(
                         allowReducedFallback = !export,
                         preferFullResolutionPreview = !export && maxEdge > MAX_EDGE_PX,
                         areaPreview = rawAreaPreviewAllowed(request.kind,request.rawAreaPreview,request.rawChromaNoise,maxEdge),
+                        onPrecision=request.onRawPrecision,
                     )
                 }
             if (!export) {

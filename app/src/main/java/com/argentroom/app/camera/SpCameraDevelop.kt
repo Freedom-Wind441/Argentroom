@@ -164,6 +164,7 @@ internal data class SpCameraShot(
     val dedicatedRawOnly: Boolean = false,
     /** Actual decoded scene-linear RAW proof, not the vendor JPEG. */
     val captureProofIsRaw: Boolean = false,
+    val captureReport:CameraCaptureReport?=null,
 )
 
 /** One immutable choice of stock, paper and defaults for both the print and its sidecar.
@@ -217,6 +218,7 @@ internal object SpCameraDevelop {
         var preserveBackupDng: Boolean = false,
         var recipeOriginal: Uri? = null,
         var printIntent: CameraPrintLedger.Pending? = null,
+        var captureReport:CameraCaptureReport?=null,
         val dedicatedRawOnly: Boolean = false,
     )
 
@@ -485,7 +487,7 @@ internal object SpCameraDevelop {
                     withContext(ProcessDispatchers.io) { decodeThumb(p.app, it) }
                 }
                 val proof = intent?.let { CameraPrintIdentity(it.printBytes, it.printDigest) }
-                setShot(p.id) { it.published(published, thumb, p.recipeOriginal).copy(printIdentity = proof) }
+                setShot(p.id) { it.published(published,thumb,p.recipeOriginal).copy(printIdentity=proof,captureReport=p.captureReport) }
                 Diag.i("camera develop done in ${outcome.totalMs} ms")
             }
             is ExportTerminalOutcome.Failure -> {
@@ -646,7 +648,7 @@ internal object SpCameraDevelop {
         val plan = CameraDevelopPlan(cameraEdit(app, p.recipe.copy(shotSettings = shotSettings), profiles, settings, aspect), p.recipe.square)
         val developJob = currentCoroutineContext()[kotlinx.coroutines.Job]
         val ledger = CameraPrintLedger(app)
-        fun prepared(length: Long, sha: String) {
+        fun prepared(facts:CameraAttemptFacts,length:Long,sha:String) {
             // The real encoder/EXIF pass is complete, so no later stage needs
             // the staging source. Retain it BEFORE a public row is reserved.
             // The running journal remains until terminal cleanup: a killed
@@ -656,10 +658,12 @@ internal object SpCameraDevelop {
             val json = plan.recipeJson()
             check(saveInitialCameraRecipe(app, original, json)) { "camera initial recipe could not be saved" }
             p.recipeOriginal = original
-            p.printIntent = checkNotNull(ledger.prepare(original, json, length, sha,
-                cameraCapture = true, isCurrent = { developJob?.isActive != false })) {
+            val report=facts.report(shotSettings,file)
+            p.printIntent = checkNotNull(ledger.prepare(original,json,length,sha,
+                cameraCapture=true,captureReport=report,isCurrent={developJob?.isActive!=false})) {
                 "camera print receipt could not be prepared"
             }
+            p.captureReport=report
         }
         fun reserved(row: Uri) {
             // A failing reservation must stop before the pending row receives
@@ -673,15 +677,24 @@ internal object SpCameraDevelop {
             ledger.seal(record, record.original)
             if (row != null) ledger.notePublication(record, row)
         }
+        var fallback=if(!p.useDng&&shotSettings.shutterEvidence?.plan?.raw==true)
+            CaptureFallback.RAW_PAIR_UNAVAILABLE else CaptureFallback.NONE
         suspend fun develop(source: BatchExportSource, onDecodeFailure: ((Throwable) -> Unit)? = null): ExportTerminalOutcome {
+            // A late callback from a failed RAW attempt holds only its own
+            // observation. The JPEG fallback gets a fresh independent record.
+            val facts=CameraAttemptFacts(if(source.kind==SourceKind.RAW)CaptureActualInput.DNG else CaptureActualInput.JPEG,fallback)
             // JPEG already contains the camera's zoom crop; applying it a second time
             // on fallback would select a different photograph.
             plan.selectSource(if (source.kind == SourceKind.RAW) shotSettings.rawFraming else CameraRawFraming(), aspect,
                 jpegBaseOnly = source.kind == SourceKind.PHOTO && shotSettings.outputPreset?.reconstructJpegHdr != true)
             return runBatchExport(
-                app, engine, listOf(source.copy(onPrepared = ::prepared,
-                    onReserved = ::reserved, onPublished = ::published,
-                    cameraPixelLimit = shotSettings.pixelLimit.pixels)), plan.source, options, keepGps, started,
+                app, engine, listOf(source.copy(onPrepared={length,sha->prepared(facts,length,sha)},
+                    onReserved=::reserved,onPublished=::published,
+                    cameraPixelLimit=shotSettings.pixelLimit.pixels,
+                    onRawPrecision={facts.precision=CaptureRawPrecision.from(it)},
+                    onDecodedGeometry={facts.decoded=it},
+                    onRenderGeometry={facts.rendered=it},
+                    onEncodedGeometry={facts.encoded=it})), plan.source, options, keepGps, started,
                 progress = progress, onDecodeFailure = onDecodeFailure, onImageDecoded = plan::decoded,
                 fastNoiseOverride = shotSettings.fastNoise,
             )
@@ -758,6 +771,13 @@ internal object SpCameraDevelop {
                 // rather than file corruption. Keep the DNG privately as a backup while
                 // binding this developed print's original/recipe/ledger to the JPEG.
                 Diag.w("camera RAW decode failed (${decodeFailure.javaClass.simpleName}); developing JPEG and retaining DNG backup")
+                fallback=when(val failed=decodeFailure){
+                    is CameraRawFramingMismatch->CaptureFallback.RAW_GEOMETRY
+                    is OutOfMemoryError->CaptureFallback.RAW_MEMORY
+                    is com.argentroom.libraw.RawDecodeException->if(failed.status==com.argentroom.libraw.DecodeStatus.NO_MEMORY)
+                        CaptureFallback.RAW_MEMORY else CaptureFallback.RAW_DECODE
+                    else->CaptureFallback.RAW_DECODE
+                }
                 p.useDng = false
                 p.preserveBackupDng = true
                 setShot(p.id) { it.copy(

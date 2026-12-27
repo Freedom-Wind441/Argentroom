@@ -23,7 +23,9 @@ import org.json.JSONObject
 internal data class CameraPrintVersion(
     val printBytes: Long, val printDigest: String, val binding: String,
 )
-internal data class CameraPrintMatch(val original: Uri?, val version: CameraPrintVersion? = null)
+internal data class CameraPrintMatch(
+    val original:Uri?,val version:CameraPrintVersion?=null,val captureReport:CameraCaptureReport?=null,
+)
 internal data class CameraSavedPrint(val row: Uri, val original: Uri?, val name: String)
 
 /**
@@ -64,7 +66,8 @@ internal class CameraPrintLedger(context: Context) {
     fun prepare(
         original: Uri, recipeJson: String, printBytes: Long, printDigest: String,
         cameraCapture: Boolean = false, manualRotationDeg: Int = 0,
-        expectedOriginal: Pair<String,Long>? = null, isCurrent: () -> Boolean = { true },
+        expectedOriginal: Pair<String,Long>? = null, captureReport:CameraCaptureReport?=null,
+        isCurrent: () -> Boolean = { true },
     ): Pending? = runCatching {
         require(isCurrent() && SpCameraStorage.isRetainedOriginal(app, original))
         require(printBytes > 0 && SHA.matches(printDigest) && manualRotationDeg in listOf(0, 90, 180, 270))
@@ -87,11 +90,15 @@ internal class CameraPrintLedger(context: Context) {
             check(entry.isDirectory || entry.mkdirs() || entry.isDirectory)
             // An identical rerender may reuse a receipt, but cannot silently
             // replace a negative whose bytes have changed at the same path.
+            // Preserve any prior genuine capture observation on identical
+            // re-publication; an ordinary editor export must not overwrite it.
+            var previousReport:CameraCaptureReport?=null
             for (prior in listOf(File(entry, SEAL), ready)) {
                 if (prior.isFile) {
                     val old = readReceipt(prior, entry, printBytes, printDigest)
                     check(old.original == original && old.negativeBytes == bytes &&
                         old.negativeDigest == sha && old.recipeDigest == recipe && old.manualRotationDeg == manualRotationDeg)
+                    if(previousReport==null)previousReport=reportFor(old)
                 }
             }
             val versionFile = File(entry, VERSION_RECIPE)
@@ -101,11 +108,21 @@ internal class CameraPrintLedger(context: Context) {
                 AtomicJsonStore.writeUtf8(versionFile, recipeJson, AtomicJsonStore.MAX_RECIPE_BYTES)
             }
             check(isCurrent())
-            AtomicJsonStore.writeUtf8(ready, JSONObject()
+            val payload=JSONObject()
                 .put("version", 2).put("negative", name).put("sourceKey", source)
                 .put("recipeDigest", recipe).put("manualRotationDeg", manualRotationDeg)
                 .put("negativeBytes", bytes).put("negativeDigest", sha)
-                .put("printDigest", printDigest).put("printBytes", printBytes).toString(), MAX_BYTES)
+                .put("printDigest", printDigest).put("printBytes", printBytes)
+            val observation=previousReport?:captureReport?.takeIf{
+                cameraCapture&&(it.input==CaptureActualInput.DNG)==SpCameraStorage.isDng(app,original)
+            }
+            // Keep the optional observation subordinate to the existing
+            // receipt limit. Absence must not prevent a real photograph.
+            if(observation!=null)runCatching{
+                payload.put("captureReport",observation.json())
+                if(payload.toString().toByteArray(Charsets.UTF_8).size>MAX_BYTES)payload.remove("captureReport")
+            }.onFailure{payload.remove("captureReport")}
+            AtomicJsonStore.writeUtf8(ready,payload.toString(),MAX_BYTES)
         }
         Pending(entry, original, recipe, printBytes, printDigest, cameraCapture)
     }.onFailure { Diag.w("camera receipt preparation unavailable: ${it.javaClass.simpleName}") }.getOrNull()
@@ -173,6 +190,14 @@ internal class CameraPrintLedger(context: Context) {
             negative.length() == negativeBytes)
         return Receipt(data, version, uri, key, negativeBytes, negativeDigest, recipe, manualRotation)
     }
+
+    /** Optional observational data cannot grant association/recovery.
+     * Only interpret it after validating the enclosing receipt and actual
+     * source/print hashes; malformed/unknown reports leave the original usable. */
+    private fun reportFor(record:Receipt):CameraCaptureReport?=
+        CameraCaptureReport.read(record.json.optJSONObject("captureReport"))?.takeIf{
+            (it.input==CaptureActualInput.DNG)==SpCameraStorage.isDng(app,record.original)
+        }
 
     private fun originalStillMatches(record: Receipt, isCurrent: () -> Boolean): Boolean {
         if (!isCurrent()) return false
@@ -278,7 +303,7 @@ internal class CameraPrintLedger(context: Context) {
             val record = validatedReceipt(entry, length, hash, isCurrent) ?: return@runCatching null
             if (hint?.binding == null && matches.listFiles()?.filter(File::isDirectory)?.singleOrNull() != entry)
                 return@runCatching null
-            CameraPrintMatch(record.original, if (record.version == 2) CameraPrintVersion(length, hash, entry.name) else null)
+            CameraPrintMatch(record.original,if(record.version==2)CameraPrintVersion(length,hash,entry.name)else null,reportFor(record))
         }.getOrNull()
         return if (isCurrent()) result ?: CameraPrintMatch(null) else null
     }
@@ -376,6 +401,33 @@ internal class CameraPrintLedger(context: Context) {
             val size = item.getLong("printBytes")
             val hash = item.getString("printDigest")
             if (size > 0 && SHA.matches(hash) && isActualPrint(row, size, hash, isCurrent)) return@runCatching row
+        }
+        null
+    }.getOrNull()
+
+    /** Read only for the current original's explicit info action. Do not
+     * hash another image, scan the gallery, or treat the index as proof. A
+     * row must be public AND its receipt hashes must genuinely match. */
+    fun latestCaptureReportForOriginal(original:Uri,isCurrent:()->Boolean={true}):CameraCaptureReport?=runCatching{
+        if(!isCurrent()||!SpCameraStorage.isRetainedOriginal(app,original))return@runCatching null
+        val rows=AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(sourceIndex(original),MAX_BYTES)).getJSONArray("rows")
+        for(i in 0 until minOf(rows.length(),4)){
+            if(!isCurrent())return@runCatching null
+            val indexed=rows.getJSONObject(i)
+            val row=Uri.parse(indexed.getString("row"))
+            if(!rowIsPublished(row))continue
+            // Cheap non-authoritative absence check: historical receipts
+            // lacking this extension do not need big image hashes just to
+            // establish that no report exists. Never trust this as proof.
+            val hint=hintFile(row)?.takeIf(File::isFile)?.let{runCatching{readHint(it)}.getOrNull()}?:continue
+            val length=hint.printBytes?:continue
+            val binding=hint.binding?:continue
+            if(length!=indexed.optLong("printBytes")||hint.printDigest!=indexed.optString("printDigest"))continue
+            val candidate=entry(length,hint.printDigest,binding)
+            val file=File(candidate,SEAL).takeIf(File::isFile)?:File(candidate,READY)
+            if(runCatching{readReceipt(file,candidate,length,hint.printDigest)}.getOrNull()?.let(::reportFor)==null)continue
+            val match=lookup(row,isCurrent)?:continue
+            if(match.original==original&&match.captureReport!=null&&isCurrent())return@runCatching match.captureReport
         }
         null
     }.getOrNull()

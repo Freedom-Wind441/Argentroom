@@ -90,6 +90,18 @@ class CameraShotSettingsTest {
         assertNull(CameraShotSettings.decode(JSONObject(shot.encode()).apply { remove("rawSizes") }.toString()))
     }
 
+    @Test fun optionalShutterObservationDoesNotChangeLegacyCaptureSettings(){
+        val choice=CameraShutterEvidence(CapturePlanRoute.CROP,true,false,3.4f,3.4f,
+            23,23,6.4f,CaptureExtent(8192,6144))
+        val changed=frozen.copy(shutterEvidence=choice)
+        assertEquals(changed,CameraShotSettings.decode(changed.encode()))
+        val invalid=JSONObject(changed.encode()).apply{
+            getJSONObject("shutterEvidence").put("plan","unknown_future")
+        }
+        assertEquals(frozen,CameraShotSettings.decode(invalid.toString()))
+        assertEquals(frozen,CameraShotSettings.decode(JSONObject(changed.encode()).apply{remove("shutterEvidence")}.toString()))
+    }
+
     @Test fun newDefaultIsVelvia100DirectPositiveButExplicitPortraIsPreserved() {
         val available = listOf(NEW_PHOTO_DEFAULT_FILM, "kodak_portra_400", "kodak_2383")
         assertEquals("fujifilm_velvia_100", freshFilmId("", available))

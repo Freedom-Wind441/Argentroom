@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app.camera
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.argentroom.app.R
+import com.argentroom.app.library.PhotoInfoFormat
+import com.argentroom.app.silverphase.SpDesign
+import com.argentroom.app.silverphase.SpStyle
+import com.argentroom.app.silverphase.spPressable
+import java.util.Locale
+
+private fun CaptureExtent.text()=PhotoInfoFormat.dimensions(width,height)
+private fun Float.decimal()=String.format(Locale.ROOT,"%.2f",this).trimEnd('0').trimEnd('.')
+
+internal fun CapturePlanRoute.label():Int=when(this){
+    CapturePlanRoute.FRONT->R.string.capture_evidence_front
+    CapturePlanRoute.UNSUPPORTED->R.string.capture_evidence_no_raw
+    CapturePlanRoute.JPEG->R.string.capture_evidence_selected_jpeg
+    CapturePlanRoute.BIND_REFUSED->R.string.capture_evidence_bind
+    CapturePlanRoute.BOUND_JPEG->R.string.capture_evidence_bind
+    CapturePlanRoute.UNCONFIRMED->R.string.capture_evidence_unconfirmed
+    CapturePlanRoute.NO_LENS_RAW->R.string.capture_evidence_lens_no_raw
+    CapturePlanRoute.CROP->R.string.capture_evidence_linear_crop
+    CapturePlanRoute.OPTICAL->R.string.capture_evidence_optical
+    CapturePlanRoute.ZOOM_JPEG->R.string.capture_evidence_zoom_jpeg
+    CapturePlanRoute.UNITY->R.string.capture_evidence_unity
+    CapturePlanRoute.MAX_NATIVE->R.string.capture_evidence_max_route
+}
+internal fun CaptureFallback.label():Int?=when(this){
+    CaptureFallback.NONE->null
+    CaptureFallback.RAW_PAIR_UNAVAILABLE->R.string.capture_evidence_pair
+    CaptureFallback.RAW_GEOMETRY->R.string.capture_evidence_geometry
+    CaptureFallback.RAW_MEMORY->R.string.capture_evidence_memory
+    CaptureFallback.RAW_DECODE->R.string.capture_evidence_decoder
+}
+
+@Composable
+internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface:Boolean=false){
+    val primary=if(cameraSurface)SpStyle.primary else MaterialTheme.colorScheme.onSurface
+    val secondary=if(cameraSurface)SpStyle.secondaryText else MaterialTheme.colorScheme.onSurfaceVariant
+    val accent=if(cameraSurface)SpStyle.accent else MaterialTheme.colorScheme.primary
+    val well=if(cameraSurface)SpStyle.well else MaterialTheme.colorScheme.surfaceContainerHigh
+    val input=if(report.input==CaptureActualInput.DNG)"DNG" else "JPEG"
+    val choice=report.choice
+    val rows=mutableListOf<Pair<String,String>>()
+    fun add(label:String,value:String?){if(!value.isNullOrBlank())rows+=label to value}
+    add(stringResource(R.string.capture_evidence_actual_input),input)
+    choice?.let{
+        add(stringResource(R.string.capture_evidence_shutter_mode),when{
+            it.quickJpeg->stringResource(R.string.capture_evidence_quick)
+            it.requestedRaw->"RAW"
+            else->"JPEG"
+        })
+        add(stringResource(R.string.capture_evidence_planned_route),stringResource(it.plan.label()))
+        add(stringResource(R.string.capture_evidence_selected_lens),
+            it.selectedEquivalentMm?.let{mm->stringResource(R.string.capture_evidence_mm_eq,mm)}?:stringResource(R.string.capture_evidence_auto))
+        add(stringResource(R.string.capture_evidence_preview_lens),it.previewEquivalentMm?.let{mm->
+            stringResource(R.string.capture_evidence_mm_eq,mm)
+        }?:it.previewFocalMm?.let{mm->"${mm.decimal()} mm"})
+        add(stringResource(R.string.capture_evidence_requested_zoom),it.requestedZoom?.let{zoom->"${zoom.decimal()}×"})
+        add(stringResource(R.string.capture_evidence_confirmed_zoom),it.confirmedZoom?.let{zoom->"${zoom.decimal()}×"})
+        add(stringResource(R.string.capture_evidence_requested_max),it.requestedMaximum?.text())
+    }
+    report.fallback.label()?.let{
+        add(stringResource(R.string.capture_evidence_fallback),stringResource(it))
+    }
+    report.sourceHeader.focalMm?.let{
+        add(stringResource(R.string.capture_evidence_exif_focal),"${it.decimal()} mm")
+    }
+    add(stringResource(R.string.capture_evidence_exif_equivalent),report.sourceHeader.equivalentMm?.let{
+        stringResource(R.string.capture_evidence_mm_eq,it)
+    })
+    if(report.input==CaptureActualInput.DNG) add(stringResource(R.string.capture_evidence_raw_factor),"${report.rawCropRatio.decimal()}×")
+    report.rawPrecision?.let{p->
+        add(stringResource(R.string.capture_evidence_precision),"${p.route.name} · ${p.layout.name} · ${p.packing.name}")
+        val unknown=stringResource(R.string.capture_evidence_unknown)
+        val declared=p.declaredBits?.toString()?:unknown
+        val effective=p.effectiveBits?.toString()?:unknown
+        val processed=p.processedBits?.toString()?:unknown
+        add(stringResource(R.string.capture_evidence_bits),"$declared / $effective / $processed")
+        add(stringResource(R.string.capture_evidence_sampling),stringResource(R.string.capture_evidence_grid,p.nativeGridStep,
+            if(p.halfSize)stringResource(R.string.capture_evidence_half)else stringResource(R.string.capture_evidence_full_requested)))
+    }
+    val sizes=listOfNotNull(
+        report.sourceHeader.jpegFile?.let{stringResource(R.string.capture_evidence_jpeg_file) to it.text()},
+        stringResource(R.string.capture_evidence_decoded) to report.decode.decoded.text(),
+        stringResource(R.string.capture_evidence_crop) to report.decode.linearCrop.text(),
+        stringResource(R.string.capture_evidence_rendered) to report.render.rendered.text(),
+        stringResource(R.string.capture_evidence_cap) to (report.pixelLimit.pixels?.let{"≤ ${it/1_000_000} MP"}?:stringResource(R.string.capture_evidence_no_cap)),
+        stringResource(R.string.capture_evidence_photo) to report.render.photo.text(),
+        stringResource(R.string.capture_evidence_canvas) to report.render.canvas.text(),
+        stringResource(R.string.capture_evidence_encoded) to (report.encoded?.text()?:stringResource(R.string.capture_evidence_unknown)),
+    )
+    @Composable fun group(title:String,items:List<Pair<String,String>>){
+        Text(title,color=accent,style=MaterialTheme.typography.labelLarge,
+            modifier=Modifier.padding(top=10.dp,bottom=4.dp).semantics{heading()})
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(well).padding(horizontal=12.dp,vertical=4.dp)){
+            items.forEach{(label,value)->
+                Column(Modifier.fillMaxWidth().padding(vertical=7.dp).semantics(mergeDescendants=true){}){
+                    Text(label,color=secondary,style=MaterialTheme.typography.labelMedium)
+                    Text(value,color=primary,style=MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)){
+        Text(stringResource(R.string.capture_evidence_title),color=primary,style=MaterialTheme.typography.titleMedium,
+            modifier=Modifier.semantics{heading()})
+        group(stringResource(R.string.capture_evidence_route_group),rows)
+        group(stringResource(R.string.capture_evidence_geometry_group),sizes)
+        Text(stringResource(R.string.capture_evidence_disclosure),color=secondary,style=MaterialTheme.typography.bodySmall,
+            modifier=Modifier.padding(vertical=8.dp))
+    }
+}
+
+@Composable
+internal fun CameraCaptureReportDialog(report:CameraCaptureReport,onClose:()->Unit)=
+    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false)){
+        Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(16.dp).widthIn(max=500.dp)
+            .fillMaxWidth().heightIn(max=650.dp).clip(RoundedCornerShape(24.dp)).background(SpStyle.canvas)
+            .padding(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+            Column(Modifier.weight(1f,fill=false).fillMaxWidth().verticalScroll(rememberScrollState())){
+                CameraCaptureReportContent(report,cameraSurface=true)
+            }
+            Box(Modifier.fillMaxWidth().heightIn(min=SpDesign.hitSize).clip(RoundedCornerShape(14.dp))
+                .background(SpStyle.well).spPressable(onClick=onClose),contentAlignment=Alignment.Center){
+                Text(stringResource(R.string.spcam_back),color=SpStyle.primary,style=SpDesign.label)
+            }
+        }
+    }

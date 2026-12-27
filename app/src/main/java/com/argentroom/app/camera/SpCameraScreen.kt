@@ -815,17 +815,35 @@ private fun SpCameraContent(
     fun take(destination: CameraSaveChoice) {
         val capture = imageCapture ?: return
         if (MaxRawRuntime.busy.value || inspecting || !canShoot || lens == null || lens.adjusting || destination == CameraSaveChoice.REVIEW) return
-        val geometry = fixedRawGeometry
+        // A confirmed zoom callback can arrive before the next Compose frame.
+        // Recompute optical evidence and the crop from the same shutter-time
+        // confirmed control value. Never re-use the displayed session plan's
+        // previous digital factor.
         val confirmed = lens.confirmedRatio()
+        val observed = opticalState
+        val shotOptics=resolveActiveCameraOptics(lensChoices,observed)?.takeIf{
+            opticsMatchesConfirmedZoom(observed?.zoomRatio,confirmed)
+        }
+        val shotObservedRatio=if(boundRawGeometry==null&&shotOptics?.actualFocalMm!=null)
+            opticalDigitalCropRatio(confirmed,mainHardware?.equivalentMm,shotOptics.equivalentMm)else null
+        val geometry=boundRawGeometry?:shotOptics?.takeIf{shotObservedRatio!=null}?.rawGeometry()
         val shotPlan = planCameraSession(
             useFront, rawSupported, prefersRaw && !quick,
             rawBindRefused || capture.outputFormat != ImageCapture.OUTPUT_FORMAT_RAW_JPEG,
             lens.desiredZoom, confirmed, confirmed != null, lens.adjusting, geometry != null,
-            observedRawCropRatio = observedRatio,
-            opticalRawSupport = currentOptics?.let { it.rawSizes.isNotEmpty() },
+            observedRawCropRatio = shotObservedRatio,
+            opticalRawSupport = shotOptics?.let { it.rawSizes.isNotEmpty() },
         )
+        val shutterEvidence=runCatching{
+            CameraShutterEvidence(requireNotNull(CapturePlanRoute.read(shotPlan.reason)),prefersRaw,quick,
+                lens.desiredZoom.takeIf{it.isFinite()&&it in .01f..1000f},confirmed?.takeIf{it.isFinite()&&it in .01f..1000f},
+                selectedHardware?.equivalentMm,shotOptics?.equivalentMm,observed?.focalMm?.takeIf{
+                    shotOptics!=null&&it.isFinite()&&it in .01f..10000f
+                },selectedMaxRaw?.let{CaptureExtent.of(it.width,it.height)})
+        }.getOrNull()
         val recipe = cameraSelection(filmId, metering, exposureEv, square, preset = filmicLc).copy(
             shotSettings = AppSettings.from(app).cameraShotSettings().withOutputPreset(outputPreset).copy(
+                shutterEvidence=shutterEvidence,
                 pixelLimit = outputPixels,
                 rawFraming = geometry?.takeIf { shotPlan.usesRawDevelop && shotPlan.rawCropRatio != null }?.let {
                     CameraRawFraming(requireNotNull(shotPlan.rawCropRatio), it.first, it.second,
@@ -848,7 +866,7 @@ private fun SpCameraContent(
             val orientation = if (main != null && manager != null)
                 maximumRawExifOrientation(manager, main.logicalId, deviceRotation) else null
             val ratio = confirmed?.takeIf { it.isFinite() && it in 1f..100f }
-            val sameMain = main != null && currentOptics?.id == main.id
+            val sameMain = main != null && shotOptics?.id == main.id
             val eligible = main != null && focal != null && orientation != null && session != null &&
                 sameMain && ratio != null && !useFront && prefersRaw && !quick &&
                 requested in maxCatalog?.choices.orEmpty() &&
@@ -856,9 +874,11 @@ private fun SpCameraContent(
                 flashMode == ImageCapture.FLASH_MODE_OFF && (lens.exposure?.index ?: 0) == 0
             if (eligible && main != null && focal != null && ratio != null && orientation != null && session != null) {
                 val frozen = recipe.copy(
-                    shotSettings = recipe.shotSettings?.copy(rawFraming = CameraRawFraming(
-                        ratio, listOf(requested.width to requested.height), focal, strictFocalMatch = true,
-                    )),
+                    shotSettings = recipe.shotSettings?.copy(
+                        rawFraming = CameraRawFraming(ratio,listOf(requested.width to requested.height),focal,strictFocalMatch=true),
+                        shutterEvidence=runCatching{shutterEvidence?.copy(plan=CapturePlanRoute.MAX_NATIVE,
+                            requestedMaximum=CaptureExtent.of(requested.width,requested.height))}.getOrNull(),
+                    ),
                     checkRawMeter = false,
                 )
                 if (MaxRawRuntime.start(app, session, main.logicalId, main.physicalId,

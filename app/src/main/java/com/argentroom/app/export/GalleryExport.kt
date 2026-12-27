@@ -254,6 +254,7 @@ internal suspend fun savePreparedToGallery(
     onStaged: (File, Long, String) -> Unit = { _, _, _ -> },
     onPrepared: ((Long, String) -> Unit)? = null,
     onReserved: (Uri) -> Unit = {},
+    onEncodedGeometry:((com.argentroom.app.camera.CaptureExtent)->Unit)?=null,
 ): Uri {
     descriptor.requireExportable(Build.VERSION.SDK_INT)
     require(descriptor.encoder == OutputEncoder.ANDROID_BITMAP_PNG ||
@@ -353,6 +354,10 @@ internal suspend fun savePreparedToGallery(
         } else {
             EncodedArtifact.fromHashedStage(stage, writtenBytes, ExportCache.hex(writeDigest.digest()))
         }
+        if(onEncodedGeometry!=null)runCatching{
+            com.argentroom.app.camera.encodedImageExtent(artifact.file)?.let(onEncodedGeometry)
+        }
+        ensureExportActive()
         onPrepared?.invoke(artifact.length, artifact.sha256)
         val published = publishStagedToGallery(
             ctx,

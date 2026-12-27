@@ -743,7 +743,7 @@ internal fun EditorScreen(
         scope.launch {
             val info = withContext(dispatchers.io) {
                 if (!current()) null
-                else runCatching { readPhotoInfo(ctx, uri, name, null, null) }.getOrNull()
+                else runCatching { readPhotoInfo(ctx,uri,name,null,null,::current) }.getOrNull()
             }
             if (info != null && current()) photoInfo = info
         }

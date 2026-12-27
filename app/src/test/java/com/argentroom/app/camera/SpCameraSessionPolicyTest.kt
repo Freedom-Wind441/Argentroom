@@ -187,4 +187,26 @@ class SpCameraSessionPolicyTest {
         assertNull(opticalDigitalCropRatio(.6f,23,23))
     }
 
+    @Test fun quickZoomAtShutterCannotUseAnOlderOpticalObservation(){
+        assertTrue(opticsMatchesConfirmedZoom(2f,2f))
+        assertFalse(opticsMatchesConfirmedZoom(1f,3.4f))
+        assertFalse(opticsMatchesConfirmedZoom(3.4f,2f))
+        assertFalse(opticsMatchesConfirmedZoom(Float.NaN,2f))
+        assertFalse(opticsMatchesConfirmedZoom(null,null))
+        assertTrue(opticsMatchesConfirmedZoom(null,3.4f)) // old camera API; DNG validation remains
+        val newRatio=opticalDigitalCropRatio(3.4f,23,23)
+        assertEquals(3.4f,newRatio!!,.0001f)
+        val staleObservation=planCameraSession(false,true,true,false,3.4f,3.4f,true,false,
+            fixedRawFieldOfView=false,observedRawCropRatio=null)
+        assertFalse(staleObservation.usesRawDevelop)
+        assertEquals("non_unity_zoom_jpeg",staleObservation.reason)
+        val confirmed=planCameraSession(false,true,true,false,3.4f,3.4f,true,false,
+            fixedRawFieldOfView=true,observedRawCropRatio=newRatio,opticalRawSupport=true)
+        assertTrue(confirmed.usesRawDevelop);assertEquals(3.4f,confirmed.rawCropRatio!!,.0001f)
+        val switching=planCameraSession(false,true,true,false,2f,3.4f,true,true,
+            fixedRawFieldOfView=true,observedRawCropRatio=newRatio,opticalRawSupport=true)
+        assertFalse(switching.usesRawDevelop);assertEquals("zoom_unconfirmed",switching.reason)
+        assertFalse(planCameraSession(false,true,true,false,.6f,.6f,true,false,
+            fixedRawFieldOfView=false,observedRawCropRatio=null,opticalRawSupport=false).usesRawDevelop)
+    }
 }

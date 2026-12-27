@@ -69,6 +69,11 @@ internal data class BatchExportSource(
     val onRawDecoded: ((ParamsState, LinearImage) -> Unit)? = null,
     /** A camera print-only pixel ceiling. The retained original and editor are uncapped. */
     val cameraPixelLimit: Long? = null,
+    /** Camera-only passive observations, never passed a writable pixel buffer. */
+    val onRawPrecision:((com.argentroom.libraw.RawPrecisionDescriptor)->Unit)?=null,
+    val onDecodedGeometry:((com.argentroom.app.camera.CaptureDecodedGeometry)->Unit)?=null,
+    val onRenderGeometry:((com.argentroom.app.camera.CaptureRenderGeometry)->Unit)?=null,
+    val onEncodedGeometry:((com.argentroom.app.camera.CaptureExtent)->Unit)?=null,
 )
 
 /**
@@ -422,6 +427,7 @@ private suspend fun exportBatchPhoto(
         cameraJpegSquare = source.cameraPixelLimit != null && state.crop,
         cameraJpegGateRatio = if (state.filmEdge.active && !state.filmEdge.preserveComposition)
             com.argentroom.app.camera.cameraFilmGateRatio(state.filmEdge.format) else null,
+        onRawPrecision=source.onRawPrecision,
     )
     ExportWorkRuntime.reportStage(ExportStage.EXIF)
     val (srcExif, frameNumber) = withContext(io) {
@@ -454,6 +460,12 @@ private suspend fun exportBatchPhoto(
         val renderParams = state.toParams().forAppExport(fastNoise, fastRender)
         val params = if (descriptor.engineColorSpace == null) renderParams
             else descriptor.applyTo(renderParams)
+        source.onDecodedGeometry?.let{observe->runCatching{
+            val box=beforeFrameBox(image,params)
+            observe(com.argentroom.app.camera.CaptureDecodedGeometry(
+                com.argentroom.app.camera.CaptureExtent(image.width,image.height),
+                com.argentroom.app.camera.CaptureExtent(box.width,box.height)))
+        }}
         ExportWorkRuntime.reportStage(ExportStage.SIMULATE)
         runCancellableNative(
             onLateResult = { late ->
@@ -528,6 +540,12 @@ private suspend fun exportBatchPhoto(
                         "camera print dimensions rendered=${renderedWidth}x${renderedHeight} " +
                             "photo=${photoWidth}x${photoHeight} canvas=${framed.width}x${framed.height} cap=${source.cameraPixelLimit}",
                     )
+                    source.onRenderGeometry?.let{observe->runCatching{
+                        observe(com.argentroom.app.camera.CaptureRenderGeometry(
+                            com.argentroom.app.camera.CaptureExtent(renderedWidth,renderedHeight),
+                            com.argentroom.app.camera.CaptureExtent(photoWidth,photoHeight),
+                            com.argentroom.app.camera.CaptureExtent(framed.width,framed.height)))
+                    }}
                     if (gainSource != null) {
                         requireGainmapAttachment {
                             attachRenderedGainmap(gainSource, framed, descriptor, layout, sceneTap)
@@ -540,7 +558,7 @@ private suspend fun exportBatchPhoto(
                     savePreparedToGallery(
                         app, prepared, descriptor, options.jpegQuality, srcExif,
                         displayName = baseName, onCommitted = onCommitted, onPrepared = source.onPrepared,
-                        onReserved = source.onReserved,
+                        onReserved = source.onReserved,onEncodedGeometry=source.onEncodedGeometry,
                     )
                 }
             }

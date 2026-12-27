@@ -127,5 +127,9 @@ internal fun PhotoInfoContent(info: PhotoInfo) {
                 }
             }
         }
+        info.captureReport?.let{
+            androidx.compose.foundation.layout.Spacer(Modifier.padding(top=20.dp))
+            com.argentroom.app.camera.CameraCaptureReportContent(it)
+        }
     }
 }

@@ -25,6 +25,7 @@ internal data class CameraShotSettings(
     val outputPreset: CameraOutputPreset? = null,
     val pixelLimit: CameraPixelLimit = CameraPixelLimit.MAX,
     val rawFraming: CameraRawFraming = CameraRawFraming(),
+    val shutterEvidence:CameraShutterEvidence?=null,
 ) {
     fun applyDefaults(state: ParamsState, availableProfiles: List<String>) {
         colourIntent.applyTo(state)
@@ -65,6 +66,7 @@ internal data class CameraShotSettings(
         })
         put("rawFocalMm", rawFraming.expectedFocalMm?.toDouble() ?: JSONObject.NULL)
         if (rawFraming.strictFocalMatch) put("rawStrictFocal", true)
+        shutterEvidence?.let{put("shutterEvidence",it.json())}
     }.toString()
 
     companion object {
@@ -100,6 +102,7 @@ internal data class CameraShotSettings(
                     if (json.isNull("rawFocalMm")) null else json.getDouble("rawFocalMm").toFloat(),
                     json.optBoolean("rawStrictFocal", false),
                 ) else CameraRawFraming(),
+                json.optJSONObject("shutterEvidence")?.let(CameraShutterEvidence::read),
             ).also { require(outputPreset == null || outputPreset.outputFrame() == it.frame) }
         }.getOrNull()
     }

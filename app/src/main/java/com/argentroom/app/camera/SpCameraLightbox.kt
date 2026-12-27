@@ -98,6 +98,7 @@ internal fun CameraLightbox(
     val original = shot.captureProof ?: shot.latent
     val print = shot.developed
     var originalSelected by remember(shot.id) { mutableStateOf(false) }
+    var reportOpen by remember(shot.id){mutableStateOf(false)}
     val usingOriginal = print == null || (originalSelected && original != null)
     val current = (if (usingOriginal) original else print) ?: return
     // Keep the mount stable if a differently cropped developed DNG
@@ -206,6 +207,12 @@ internal fun CameraLightbox(
                 color = if (shot.failed || shot.phase == SpShotPhase.FAILED) SpStyle.accent else SpStyle.primary.copy(.82f),
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
+            if(shot.captureReport!=null){
+                Box(Modifier.fillMaxWidth().heightIn(min=SpDesign.hitSize).clip(RoundedCornerShape(12.dp))
+                    .spClickable{reportOpen=true},contentAlignment=Alignment.Center){
+                    Text(stringResource(R.string.capture_evidence_title),color=SpStyle.accent,style=SpDesign.label)
+                }
+            }
             // Slide one continuous selection surface under the stationary
             // labels. The indicator lives in draw, never in the image layout.
             val slide by animateFloatAsState(
@@ -251,4 +258,5 @@ internal fun CameraLightbox(
             }
         }
     }
+    if(reportOpen)shot.captureReport?.let{CameraCaptureReportDialog(it){reportOpen=false}}
 }

@@ -94,3 +94,11 @@ internal fun opticalDigitalCropRatio(global: Float?, mainEquivalent: Int?, activ
     if (factor < 1f || factor > 100f) return null
     return factor
 }
+
+/** Match an observation against the *live confirmed control ratio*, not a
+ * previous composition. Older devices may omit CONTROL_ZOOM_RATIO; their
+ * actual DNG focal/frame validation still applies. */
+internal fun opticsMatchesConfirmedZoom(metadataZoom:Float?,confirmed:Float?):Boolean =
+    confirmed!=null&&confirmed.isFinite()&&confirmed>0f&&
+        (metadataZoom==null||(metadataZoom.isFinite()&&metadataZoom>0f&&
+            kotlin.math.abs(metadataZoom-confirmed)<=maxOf(.025f,confirmed*.025f)))

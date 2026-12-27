@@ -279,6 +279,61 @@ class CameraPrintLedgerTest {
         assertArrayEquals(a.readBytes(), File(SpCameraStorage.directory(app), a.name).readBytes())
     }
 
+    @Test fun captureReportRequiresTheSameActualPublicPrintAndNegativeWithoutChangingLegacyRecovery(){
+        val file=original();val negative=SpCameraStorage.uriFor(app,file)
+        val row=Uri.parse("content://media/external/images/media/1001")
+        val media=TestPrintRows().apply{
+            attachInfo(app,android.content.pm.ProviderInfo().also{
+                it.authority="media";it.name=javaClass.name;it.packageName=app.packageName;it.exported=true
+            })
+        }
+        ShadowContentResolver.registerProviderInternal("media",media)
+        media.rows[row]=TestPrintRows.Row(print,pending=true)
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(row){print.inputStream()}
+        val report=CameraCaptureReport(
+            CameraShutterEvidence(CapturePlanRoute.CROP,true,false,3.4f,3.4f,23,23,6.4f,CaptureExtent(8192,6144)),
+            CaptureActualInput.JPEG,CaptureFallback.RAW_GEOMETRY,CameraPixelLimit.MP12,1f,
+            CaptureSourceHeader(CaptureExtent(4080,3060),6.4f,23),null,
+            CaptureDecodedGeometry(CaptureExtent(3060,4080),CaptureExtent(3060,4080)),
+            CaptureRenderGeometry(CaptureExtent(3060,4080),CaptureExtent(3000,4000),CaptureExtent(3300,4300)),
+            CaptureExtent(3300,4300))
+        val hash=ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes()))
+        val ledger=CameraPrintLedger(app)
+        val record=checkNotNull(ledger.prepare(negative,recipe,print.length(),hash,cameraCapture=true,captureReport=report))
+        ledger.reserve(record,row)
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        media.rows.getValue(row).pending=false
+        // Crash before the seal; recover report only with actual public bytes.
+        val recovered=CameraPrintLedger(app).lookupSelection(positive,row){true}
+        assertEquals(report,recovered?.captureReport)
+        assertEquals(negative,recovered?.original)
+        assertEquals(report,CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(negative){false})
+        val old=original(1725123456810)
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(SpCameraStorage.uriFor(app,old)))
+        // Ordinary same-result editor export does not erase the observation.
+        val again=checkNotNull(ledger.prepare(negative,recipe,print.length(),hash))
+        assertTrue(ledger.seal(again,negative))
+        assertEquals(report,CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        val receipt=File(record.directory,"receipt.json")
+        val originalText=receipt.readText()
+        val malformed=org.json.JSONObject(originalText).apply{getJSONObject("captureReport").put("decoded",org.json.JSONArray().put(-1).put(1))}
+        receipt.writeText(malformed.toString())
+        val still=checkNotNull(CameraPrintLedger(app).lookupSelection(positive,row){true})
+        assertEquals(negative,still.original)
+        assertNull(still.captureReport)
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        receipt.writeText(originalText)
+        val pristine=file.readBytes()
+        file.writeBytes(pristine.copyOf().also{it[200]=(it[200].toInt() xor 7).toByte()})
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        file.writeBytes(pristine)
+        assertEquals(report,CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        print.writeBytes(print.readBytes().also{it[200]=(it[200].toInt() xor 1).toByte()})
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
+        assertArrayEquals(pristine,file.readBytes())
+    }
+
     private class TestPrintRows : ContentProvider() {
         data class Row(val file: File, var pending: Boolean)
         val rows = mutableMapOf<Uri, Row>()

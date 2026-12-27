@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app.camera
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
+import com.argentroom.app.editor.SourceRotation
+import com.argentroom.app.look.ColourIntent
+import com.argentroom.app.look.FrameSpec
+import com.argentroom.app.render.engineCropBox
+import com.argentroom.app.source.SourceDecodeRequest
+import com.argentroom.app.source.SourceKind
+import com.argentroom.app.source.decodeSourceRequest
+import com.argentroom.engine.ColorSpace
+import com.argentroom.libraw.RawDecoderRoute
+import com.argentroom.libraw.RawPacking
+import com.argentroom.libraw.RawPixelLayout
+import com.argentroom.libraw.WhiteBalance
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35],manifest=Config.NONE)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CameraCaptureEvidenceTest {
+    private val ctx get()=RuntimeEnvironment.getApplication()
+    private val settings=CameraShotSettings("fujifilm_velvia_100","kodak_2383",ColourIntent.BALANCED,
+        ColorSpace.SRGB,95,FrameSpec.NONE,false,true,true,pixelLimit=CameraPixelLimit.MP12)
+    private fun actualJpeg(file:File,w:Int,h:Int){
+        val bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
+        try{
+            bitmap.eraseColor(android.graphics.Color.rgb(119,145,194))
+            file.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,95,it))}
+        }finally{bitmap.recycle()}
+    }
+    @Test fun realJpegEncodedBoundsAndOrientationAreDistinctFromActualDecodedGeometry():Unit=runBlocking{
+        val original=File(ctx.cacheDir,"capture-facts.jpg");val print=File(ctx.cacheDir,"capture-print.jpg")
+        actualJpeg(original,1200,900)
+        ExifInterface(original).apply{
+            setAttribute(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_ROTATE_90.toString())
+            setAttribute(ExifInterface.TAG_FOCAL_LENGTH,"27/4")
+            setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,"24")
+            saveAttributes()
+        }
+        val originalHash=MessageDigest.getInstance("SHA-256").digest(original.readBytes())
+        val request=SourceDecodeRequest(ctx,Uri.fromFile(original),SourceKind.PHOTO,false,
+            WhiteBalance.AS_SHOT,6504f,1f,SourceRotation.NONE,0f,0f,false,"fujifilm_velvia_100",jpegBaseOnly=true)
+        val fact=CameraAttemptFacts(CaptureActualInput.JPEG,CaptureFallback.RAW_GEOMETRY)
+        decodeSourceRequest(request,640,Dispatchers.Default).image.use{image->
+            assertEquals(CaptureExtent(480,640),CaptureExtent(image.width,image.height))
+            val crop=engineCropBox(image.width,image.height,.5f to .5f,.7f to .7f)
+            fact.decoded=CaptureDecodedGeometry(CaptureExtent(image.width,image.height),CaptureExtent(crop.width,crop.height))
+            // Independent actual staged JPEG header, with an outer border.
+            fact.rendered=CaptureRenderGeometry(CaptureExtent(crop.width,crop.height),CaptureExtent(400,400),CaptureExtent(432,448))
+            actualJpeg(print,432,448)
+            fact.encoded=encodedImageExtent(print)
+        }
+        val report=checkNotNull(fact.report(settings,original))
+        assertEquals(CaptureExtent(1200,900),report.sourceHeader.jpegFile)
+        assertEquals(6.75f,report.sourceHeader.focalMm!!,.001f)
+        assertEquals(24,report.sourceHeader.equivalentMm)
+        assertEquals(CaptureExtent(480,640),report.decode.decoded)
+        assertEquals(CaptureExtent(448,448),report.decode.linearCrop)
+        assertEquals(CaptureExtent(432,448),report.encoded)
+        assertEquals(report,CameraCaptureReport.read(report.json()))
+        assertArrayEquals(originalHash,MessageDigest.getInstance("SHA-256").digest(original.readBytes()))
+        original.delete();print.delete()
+    }
+
+    @Test fun noLateNativeRawFactCanPolluteSubsequentJpegAndNoUnknownPrecisionIsInvented(){
+        val raw=CameraAttemptFacts(CaptureActualInput.DNG,CaptureFallback.NONE)
+        val jpeg=CameraAttemptFacts(CaptureActualInput.JPEG,CaptureFallback.RAW_MEMORY)
+        raw.precision=CaptureRawPrecision(RawDecoderRoute.LIBRAW_NATIVE,RawPixelLayout.LINEAR,RawPacking.LOSSY_COMPRESSED,
+            16,8,16,false,1)
+        val geom=CaptureDecodedGeometry(CaptureExtent(640,480),CaptureExtent(640,480))
+        val renders=CaptureRenderGeometry(CaptureExtent(640,480),CaptureExtent(640,480),CaptureExtent(650,500))
+        jpeg.decoded=geom;jpeg.rendered=renders;jpeg.encoded=CaptureExtent(650,500)
+        val file=File(ctx.cacheDir,"fallback-evidence.jpg");actualJpeg(file,640,480)
+        val fallback=checkNotNull(jpeg.report(settings,file))
+        assertEquals(CaptureActualInput.JPEG,fallback.input)
+        assertEquals(CaptureFallback.RAW_MEMORY,fallback.fallback)
+        assertNull(fallback.rawPrecision)
+        assertNull(raw.decoded);assertNull(raw.report(settings,file))
+        assertNull(CameraCaptureReport.read(JSONObject(fallback.json().toString()).put("version",99)))
+        assertNull(CameraCaptureReport.read(JSONObject(fallback.json().toString()).put("decoded",org.json.JSONArray().put(0).put(100))))
+        file.delete()
+    }
+
+    @Test fun nativeMaximumRequestAndActualDecodedSizeRemainSeparate(){
+        val choice=CameraShutterEvidence(CapturePlanRoute.MAX_NATIVE,true,false,3.4f,3.4f,23,23,6.4f,CaptureExtent(8192,6144))
+        val fact=CameraAttemptFacts(CaptureActualInput.DNG,CaptureFallback.NONE)
+        val actual=CaptureExtent(6144,8192)
+        val extent=CameraRawFraming(3.4f,listOf(8192 to 6144),6.4f,true).extent(actual.width.toFloat()/actual.height,false)
+        val crop=engineCropBox(actual.width,actual.height,.5f to .5f,extent)
+        val effective=CaptureExtent(crop.width,crop.height)
+        fact.decoded=CaptureDecodedGeometry(actual,effective)
+        fact.rendered=CaptureRenderGeometry(effective,effective,CaptureExtent(effective.width+100,effective.height+100))
+        fact.encoded=fact.rendered!!.canvas
+        val s=settings.copy(shutterEvidence=choice,rawFraming=CameraRawFraming(3.4f,listOf(8192 to 6144),6.4f,true))
+        // Fixture is a genuine JPEG; a DNG observation never reads its
+        // primary/thumbnail dimensions as sensor information.
+        val mockHeader=File(ctx.cacheDir,"metadata-only.jpg");actualJpeg(mockHeader,32,24)
+        val report=checkNotNull(fact.report(s,mockHeader))
+        assertEquals(CaptureExtent(8192,6144),report.choice!!.requestedMaximum)
+        assertEquals(CaptureExtent(6144,8192),report.decode.decoded)
+        assertTrue(effective.pixels<5_000_000);assertTrue(effective.pixels>4_000_000)
+        assertNull(report.sourceHeader.jpegFile)
+        assertNull(report.rawPrecision)
+        assertEquals(report,CameraCaptureReport.read(report.json()))
+        mockHeader.delete()
+    }
+}

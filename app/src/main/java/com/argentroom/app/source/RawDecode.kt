@@ -18,6 +18,7 @@ import com.argentroom.libraw.RawDecodeCancellation
 import com.argentroom.libraw.RawDecodeException
 import com.argentroom.libraw.RawDecoder
 import com.argentroom.libraw.RawInputLimits
+import com.argentroom.libraw.RawPrecisionDescriptor
 import com.argentroom.libraw.WhiteBalance
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -55,11 +56,12 @@ fun decodeRawToLinear(
     allowReducedFallback: Boolean = true,
     preferFullResolutionPreview: Boolean = false,
     areaPreview: Boolean = false,
+    onPrecision:((RawPrecisionDescriptor)->Unit)?=null,
 ): LinearImage {
     return decodeRawWithMemoryFallback(maxEdge, memoryDegraded, allowReducedFallback, preferFullResolutionPreview) { edge, halfSize ->
         decodeRawAtEdge(
             ctx, uri, wb, temperatureK, tint, edge, halfSize, cancellation,
-            hotPixels, chromaNoise, admittedBytes, areaPreview,
+            hotPixels, chromaNoise, admittedBytes, areaPreview, onPrecision,
         )
     }
 }
@@ -181,6 +183,7 @@ private fun decodeRawAtEdge(
     chromaNoise: Float,
     admittedBytes: Long,
     areaPreview: Boolean,
+    onPrecision:((RawPrecisionDescriptor)->Unit)?,
 ): LinearImage {
     val settings = RawDecoder.Settings(
         whiteBalance = wb, temperatureK = temperatureK, tint = tint, halfSize = halfSize,
@@ -229,7 +232,13 @@ private fun decodeRawAtEdge(
             "gridStep=${p.outputSubsampleStep} compandedDistinct=${p.linearizationDistinctValues ?: "n/a"} " +
             "linearWhite=${p.linearizedMaximum ?: "n/a"}")
     }
-    return rawResultToLinearImage(result, maxEdge)
+    val precision=result.precisionDescriptor
+    return rawResultToLinearImage(result,maxEdge).also{
+        // Observational only: the successful native decode descriptor does
+        // not change the render/ownership contract. No fallback can be
+        // promoted to this route by inspecting metadata.
+        if(onPrecision!=null)runCatching{onPrecision(precision)}
+    }
 
     // The result is now backed by a NATIVE, off-heap buffer (malloc +
     // NewDirectByteBuffer; see

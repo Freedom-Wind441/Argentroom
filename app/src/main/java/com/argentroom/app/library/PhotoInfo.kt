@@ -53,6 +53,7 @@ internal data class PhotoInfo(
     val values: Map<PhotoInfoField, String>,
     val sizeBytes: Long?,
     val hasLocation: Boolean,
+    val captureReport:com.argentroom.app.camera.CameraCaptureReport?=null,
 )
 
 internal object PhotoInfoFormat {
@@ -174,6 +175,7 @@ internal fun readPhotoInfo(
     fallbackName: String?,
     decodedWidth: Int?,
     decodedHeight: Int?,
+    isCurrent:()->Boolean={true},
 ): PhotoInfo {
     val resolver = context.contentResolver
     var name: String? = fallbackName
@@ -200,5 +202,9 @@ internal fun readPhotoInfo(
         width = decodedWidth ?: exifWidth,
         height = decodedHeight ?: exifHeight,
         hasLocation = exif?.latLong != null,
-    )
+    ).let{info->
+        val report=if(isCurrent()&&com.argentroom.app.camera.SpCameraStorage.isRetainedOriginal(context,uri))
+            com.argentroom.app.camera.CameraPrintLedger(context).latestCaptureReportForOriginal(uri,isCurrent)else null
+        info.copy(captureReport=report)
+    }
 }

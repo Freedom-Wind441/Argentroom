@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app.camera
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.Density
+import com.argentroom.app.ComposeHostActivityRule
+import com.argentroom.app.R
+import com.argentroom.app.silverphase.LocalSpReduceMotion
+import com.argentroom.app.ui.SpektraTheme
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk=[35],qualifiers="zh-rCN-w320dp-h600dp-port-mdpi")
+class CameraCaptureReportUiTest {
+    @get:Rule(order=0)val activity=ComposeHostActivityRule()
+    @get:Rule(order=1)val compose=createComposeRule()
+    private val res get()=RuntimeEnvironment.getApplication().resources
+    private fun text(id:Int)=compose.onNodeWithText(res.getString(id))
+    private fun report()=CameraCaptureReport(
+        CameraShutterEvidence(CapturePlanRoute.CROP,true,false,3.4f,3.4f,23,23,6.4f,CaptureExtent(8192,6144)),
+        CaptureActualInput.JPEG,CaptureFallback.RAW_GEOMETRY,CameraPixelLimit.MP12,1f,
+        CaptureSourceHeader(CaptureExtent(4080,3060),6.75f,24),null,
+        CaptureDecodedGeometry(CaptureExtent(3060,4080),CaptureExtent(3060,4080)),
+        CaptureRenderGeometry(CaptureExtent(3060,4080),CaptureExtent(3000,4000),CaptureExtent(3300,4300)),
+        CaptureExtent(3300,4300))
+    @Test fun longPressReviewDetailsShowActualJpegAndRequestedMaximumAtLargeTextThenClose(){
+        RuntimeEnvironment.setFontScale(2f)
+        val sample=Bitmap.createBitmap(122,164,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.DKGRAY)}
+        val shot=SpCameraShot(1,Uri.parse("content://capture/source.jpg"),"source.jpg","Velvia 100",
+            SpShotPhase.DONE,sample.asImageBitmap(),sample.asImageBitmap(),null,captureReport=report())
+        compose.setContent{
+            SpektraTheme(dark=true,dynamicColor=false){
+                CompositionLocalProvider(LocalSpReduceMotion provides true,LocalDensity provides Density(1f,2f)){
+                    Box(Modifier.fillMaxSize()){CameraLightbox(shot,true,onClose={})}
+                }
+            }
+        }
+        text(R.string.capture_evidence_title).assertHasClickAction().performClick()
+        text(R.string.capture_evidence_actual_input).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("JPEG",substring=false).assertExists()
+        text(R.string.capture_evidence_fallback).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(res.getString(R.string.capture_evidence_geometry)).assertExists()
+        text(R.string.capture_evidence_requested_max).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("8192 × 6144 (50.3 MP)").assertExists()
+        text(R.string.capture_evidence_encoded).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("3300 × 4300 (14.2 MP)").assertCountEquals(2)
+        // The equally sized canvas and the actually encoded image are
+        // intentionally different factual rows, each independently accessible.
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_encoded)) and
+            hasText("3300 × 4300 (14.2 MP)")).assertIsDisplayed()
+        if(System.getenv("ARGENTROOM_CAPTURE_EVIDENCE_PROOFS")=="1"){
+            val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+            File("build/reports/capture-evidence").also{it.mkdirs()}.resolve("large-text-details.png").outputStream().use{
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+        }
+        text(R.string.spcam_back).assertHasClickAction().performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        text(R.string.capture_evidence_title).assertHasClickAction()
+    }
+}
