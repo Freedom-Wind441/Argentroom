@@ -21,7 +21,6 @@ import com.argentroom.app.update.*
 import android.annotation.SuppressLint
 import android.app.Application
 import android.content.Context
-import android.content.ComponentCallbacks2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -209,24 +208,12 @@ class SpektraApplication : Application() {
         // Start the settings read now, in the background, so it has usually finished by the
         // time the activity asks (MAD audit fix 4). Building the store does not block.
         container.settings
+        // On upgrade, remove only the verified old app-owned model copy,
+        // off the main thread. Nothing else in private storage is touched.
+        container.processScope.launch(ProcessDispatchers.io) { RetiredSkinCache.clear(noBackupFilesDir) }
     }
 
-    /** Native model allocations are disposable. Never block an active export or Android's main
-     * callback; preserve the current semantic field and the verified offline model file. */
-    @Suppress("DEPRECATION")
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
-            container.processScope.launch { SkinFields.releaseIdleRuntime() }
-        }
-    }
 
-    @Suppress("DEPRECATION")
-    override fun onLowMemory() {
-        super.onLowMemory()
-        container.processScope.launch { SkinFields.releaseIdleRuntime() }
-    }
 }
 
 private val fallbackContainerLock = Any()

@@ -41,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
@@ -51,6 +52,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -83,6 +85,7 @@
 #include "runtime/params.h"
 #include "runtime/print_digest.h"
 #include "runtime/fast_print_lut.h"
+#include "runtime/memory_budget.h"
 #include "runtime/stage_timer.h"
 #include "runtime/tc_lut_cache.h"
 #include "runtime/stages/autoexposure.h"
@@ -260,10 +263,20 @@ struct spk_engine {
     // (stochastic) and debug-tap renders always bypass. Two slots — the print
     // route and the scan route fold different inputs (bw exposure correction) and
     // route A/B-ing must not thrash a shared slot. Guarded by film_cache_mutex.
+    // Published densities are immutable. A render retains a lease while reading;
+    // even an evicted entry stays charged against Cache until its last reader.
+    struct DensityPayload {
+        spk::memory::MemoryReservation charge;
+        spk::FloatBuffer data;  // storage is destroyed before the charge
+        mutable std::once_flag digest_once;
+        mutable uint64_t digest = 0;
+        uint64_t content_digest() const;
+    };
+    using DensityLease = std::shared_ptr<const DensityPayload>;
     struct FilmCacheEntry {
         int width = 0;
         int height = 0;
-        std::vector<float> film_density_cmy;
+        DensityLease payload;
     };
     struct FilmMemoSlot {
         uint64_t key = 0;      // 0 == empty slot (no valid entry yet)
@@ -704,6 +717,52 @@ static inline uint64_t fnv1a64(uint64_t h, const void* data, size_t n) {
     return h;
 }
 
+uint64_t spk_engine::DensityPayload::content_digest() const {
+    // No hash until a print-density key actually needs it (e.g. not Fast or
+    // direct scan). Only immutable payload bytes are ever memoized.
+    std::call_once(digest_once, [this] {
+        digest = fnv1a64(0xcbf29ce484222325ULL, data.data(),
+                         data.size() * sizeof(float));
+    });
+    return digest;
+}
+
+// Move the computed allocation into an immutable cache lease. Failure to admit
+// cache storage cannot make rendering fail: the local buffer remains untouched.
+static spk_engine::DensityLease publish_density(
+        spk_engine* eng, spk_engine::FilmMemoSlot& slot,
+        uint64_t key, int width, int height, spk::FloatBuffer& data,
+        spk::memory::MemoryStage stage) {
+    spk_engine::DensityLease lease;
+    auto charge = spk::memory::process_memory_budget().try_reserve(
+        uint64_t(data.capacity()) * sizeof(float),
+        spk::memory::MemoryDomain::Cache, stage);
+    if (charge) {
+        try {
+            auto owner = std::make_shared<spk_engine::DensityPayload>();
+            owner->charge = std::move(charge);
+            owner->data.swap(data);
+            lease = std::move(owner);
+        } catch (const std::bad_alloc&) {
+            // Essential render data has not moved if owner allocation fails.
+        }
+    }
+    spk_engine::DensityLease retired;
+    {
+        std::lock_guard<std::mutex> g(eng->film_cache_mutex);
+        if (lease) {
+            retired = std::exchange(slot.entry.payload, lease);
+            slot.entry.width = width;
+            slot.entry.height = height;
+            slot.key = key;
+            slot.valid = true;
+        }
+        ++slot.misses;
+    }
+    // Release the replaced buffer and its charge *outside* the cache mutex.
+    return lease;
+}
+
 // Compute the film_density_cmy memo key (shared by BOTH routes). The key is a
 // 64-bit FNV-1a hash folding EVERY input that the filming step (expose +
 // develop, grain-OFF) consumes, so two calls collide IFF their film_density_cmy
@@ -911,14 +970,11 @@ static uint64_t compute_film_cache_key(const std::vector<double>& rgb, int width
 // morph set, the preflash trio, the enlarger LUT settings, the enlarger
 // diffusion filter (+ the µm->px scale), and the print-route b/w correction
 // inputs (they set pparams.bw_exposure_correction inside print_expose).
-template <typename Buffer>
-static uint64_t compute_print_density_key(const Buffer& film_density_cmy,
+static uint64_t compute_print_density_key(uint64_t content_digest,
                                           int width, int height,
                                           const spk_params* p,
                                           double resize_pixel_size_um) {
-    uint64_t h = 0xcbf29ce484222325ULL;  // FNV offset basis
-    h = fnv1a64(h, film_density_cmy.data(),
-                film_density_cmy.size() * sizeof(float));
+    uint64_t h = content_digest;  // exact FNV state after the whole density buffer
     h = fnv1a64(h, &width, sizeof(width));
     h = fnv1a64(h, &height, sizeof(height));
     if (p->film_profile) h = fnv1a64(h, p->film_profile, std::strlen(p->film_profile));
@@ -1013,6 +1069,62 @@ static uint64_t compute_print_density_key(const Buffer& film_density_cmy,
 }
 
 namespace {
+
+// Final RGB is the only float plane that crosses the public C ABI. Give it
+// malloc/free ownership from allocation onward, so the existing spk_image
+// contract can take that allocation directly. Do not change internal vector
+// allocators or the band frame's separate, already-adopted allocation.
+class FrameOutput final {
+public:
+    FrameOutput() = default;
+    ~FrameOutput() { std::free(data_); }
+    FrameOutput(const FrameOutput&) = delete;
+    FrameOutput& operator=(const FrameOutput&) = delete;
+    FrameOutput(FrameOutput&& other) noexcept
+        : data_(std::exchange(other.data_, nullptr)),
+          size_(std::exchange(other.size_, 0)),
+          capacity_(std::exchange(other.capacity_, 0)) {}
+    FrameOutput& operator=(FrameOutput&& other) noexcept {
+        if (this != &other) {
+            std::free(data_);
+            data_ = std::exchange(other.data_, nullptr);
+            size_ = std::exchange(other.size_, 0);
+            capacity_ = std::exchange(other.capacity_, 0);
+        }
+        return *this;
+    }
+    void resize(size_t count) {
+        if (count > std::numeric_limits<size_t>::max() / sizeof(float))
+            throw std::bad_alloc();
+        if (count > capacity_) {
+            // realloc failure retains the original allocation. No pointer
+            // escapes until complete output has passed the normal checks.
+            auto* next = static_cast<float*>(std::realloc(data_, count * sizeof(float)));
+            if (!next) throw std::bad_alloc();
+            data_ = next;
+            capacity_ = count;
+        }
+#if defined(SPK_POISON_UNINIT)
+        if (count > size_)
+            std::fill(data_ + size_, data_ + count, std::numeric_limits<float>::quiet_NaN());
+#endif
+        size_ = count;
+    }
+    void clear() noexcept { std::free(data_); data_ = nullptr; size_ = capacity_ = 0; }
+    float* data() noexcept { return data_; }
+    const float* data() const noexcept { return data_; }
+    size_t size() const noexcept { return size_; }
+    float& operator[](size_t i) noexcept { return data_[i]; }
+    const float& operator[](size_t i) const noexcept { return data_[i]; }
+    float* release() noexcept {
+        size_ = capacity_ = 0;
+        return std::exchange(data_, nullptr);
+    }
+private:
+    float* data_ = nullptr;
+    size_t size_ = 0;
+    size_t capacity_ = 0;
+};
 
 // Apply the user-controllable DIR-coupler params from spk_params onto the
 // digested struct. The per-channel gamma matrices stay film-specific (baked by
@@ -1994,7 +2106,7 @@ const char* pointwise_route_ineligibility(
     const spk::Profile& paper, const spk::NdArray& tc_lut,
     const spk::FilmingParams& fparams,
     const spk::PrintingParams& pparams,
-    const spk::ScanningParams& sparams, spk::FloatBuffer* final_rgb,
+    const spk::ScanningParams& sparams, FrameOutput* final_rgb,
     std::vector<float>* tap_log_raw,
     std::vector<float>* tap_film_density_cmy,
     std::vector<float>* tap_print_density_cmy, int npix) noexcept {
@@ -2308,7 +2420,7 @@ void note_pointwise_self_test(
 spk_status render_digital_intermediate(spk_engine* eng, const spk_params* p,
                                        const spk::Profile& film, const spk::NdArray& tc_lut,
                                        const float* density_cmy, int npix,
-                                       spk::FloatBuffer* final_rgb) {
+                                       FrameOutput* final_rgb) {
     // RFC-028: printing density is the film's own paper's; a film that names
     // none falls back to the session's paper (Silverphase params.cpp di_paper).
     const std::string paper_id = !film.target_print.empty()
@@ -2452,7 +2564,7 @@ spk_status setup_film_edge(const spk_params* p, const spk::Profile& film,
 // Run the scan_film pipeline, producing display RGB plus the intermediate taps.
 // `tap_*` pointers, when non-null, receive the corresponding intermediate.
 spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params* p,
-                         spk::FloatBuffer* final_rgb,
+                         FrameOutput* final_rgb,
                          std::vector<float>* tap_log_raw,
                          std::vector<float>* tap_density_cmy,
                          int* out_w = nullptr, int* out_h = nullptr,
@@ -2724,10 +2836,11 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
     // bw_exposure_correction (applied to raw inside expose), so spatial-ON
     // renders memoize and a downstream-only edit (scanner/output/tone-curve)
     // skips filming entirely. Taps + grain bypass.
-    // Allocated when a path needs it (memo hit copy-assigns; the miss path
+    // Allocated when a path needs it (memo hit leases existing storage; the miss path
     // resizes right before develop, AFTER expose's transients are gone —
     // EXPORT_FASTPATH item 4 keeps it out of the filming peak).
     spk::FloatBuffer density_cmy;
+    spk_engine::DensityLease density_lease;
     const size_t out_elems = static_cast<size_t>(npix) * 3;
     const bool scan_tap_bypass =
         (tap_log_raw != nullptr) || (tap_density_cmy != nullptr);
@@ -2751,9 +2864,9 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
         auto& slot = eng->film_memo[spk_engine::kMemoScan];
         if (slot.valid && slot.key == scan_film_key &&
             slot.entry.width == width && slot.entry.height == height &&
-            slot.entry.film_density_cmy.size() == out_elems) {
-            // HIT: copy the cached buffer out BY VALUE while holding the lock.
-            density_cmy.assign(slot.entry.film_density_cmy.begin(), slot.entry.film_density_cmy.end());
+            slot.entry.payload && slot.entry.payload->data.size() == out_elems) {
+            // HIT: take a shared immutable lease; no pixel copy under this lock.
+            density_lease = slot.entry.payload;
             ++slot.hits;
             scan_film_cache_hit = true;
         }
@@ -2791,19 +2904,14 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
         spk::apply_overscan_negative(film_edge, density_cmy.data(), band ? band->y0 : 0, height);
         if (cancellation_requested(cancel, cancel_user_data)) return SPK_ERR_CANCELLED;
         if (use_scan_film_cache) {
-            std::lock_guard<std::mutex> g(eng->film_cache_mutex);
-            auto& slot = eng->film_memo[spk_engine::kMemoScan];
-            slot.entry.width = width;
-            slot.entry.height = height;
-            slot.entry.film_density_cmy.assign(density_cmy.begin(), density_cmy.end());
-            slot.key = scan_film_key;
-            slot.valid = true;
-            ++slot.misses;
+            density_lease = publish_density(eng, eng->film_memo[spk_engine::kMemoScan],
+                scan_film_key, width, height, density_cmy, spk::memory::MemoryStage::Filming);
         }
     } else {
         { std::vector<double>().swap(pin.rgb); }
     }
-    if (tap_density_cmy) tap_density_cmy->assign(density_cmy.begin(), density_cmy.end());
+    const auto& density_view = density_lease ? density_lease->data : density_cmy;
+    if (tap_density_cmy) tap_density_cmy->assign(density_view.begin(), density_view.end());
 
     if (!final_rgb) return SPK_OK;  // caller only wanted an earlier tap
     if (cancellation_requested(cancel, cancel_user_data)) return SPK_ERR_CANCELLED;
@@ -2815,7 +2923,7 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
     //     route reach it (negative film, scan_film off by the caller).
     if (p->digital_intermediate_route != 0) {
         const spk_status st = render_digital_intermediate(
-            eng, p, film, tc_lut, density_cmy.data(), npix, final_rgb);
+            eng, p, film, tc_lut, density_view.data(), npix, final_rgb);
         if (st != SPK_OK) final_rgb->clear();
         return st;
     }
@@ -2871,7 +2979,7 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
 
     final_rgb->resize(static_cast<size_t>(npix) * 3);
     if (film_edge.layout.valid) sparams.output_cctf_encoding = false;
-    spk::scan(film, sparams, density_cmy.data(), width, height, final_rgb->data());
+    spk::scan(film, sparams, density_view.data(), width, height, final_rgb->data());
     if (film_edge.layout.valid)
         spk::apply_overscan_scan_light(film_edge, final_rgb->data(), p->output_cctf_encoding != 0,
                                        band ? band->y0 : 0, height);
@@ -2898,7 +3006,7 @@ bool band_window_enabled();  // r5 band window switch, defined with the band pla
 // intermediate taps. `tap_*` pointers, when non-null, receive the corresponding
 // intermediate. Mirrors pipeline._pipeline_print under the print_portra toggles.
 spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
-                     spk::FloatBuffer* final_rgb,
+                     FrameOutput* final_rgb,
                      std::vector<float>* tap_log_raw,
                      std::vector<float>* tap_film_density_cmy,
                      std::vector<float>* tap_print_density_cmy,
@@ -3524,7 +3632,7 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
             // Full-frame conversion/scratch are deferred until the tiny keyed
             // capability verdict passes. Cached device failures therefore do
             // not allocate or touch live image planes.
-            spk::FloatBuffer scratch;
+            FrameOutput scratch;
             bool capability_passed = false;
             if (!pointwise_failed) {
                 const double source_gain = pin.direct ? pin.gain : 1.0;
@@ -3731,10 +3839,11 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     //   (c) the caller opted out for a one-shot render (disable_buffer_memos,
     //       EXPORT_FASTPATH item 2): no key hash, no lookup, no store — and the
     //       warm slot stays intact.
-    // Allocated when a path needs it (memo hit copy-assigns; the miss path
+    // Allocated when a path needs it (memo hit leases existing storage; the miss path
     // resizes right before develop, AFTER expose's transients are gone —
     // EXPORT_FASTPATH item 4 keeps it out of the filming peak).
     spk::FloatBuffer film_density_cmy;
+    spk_engine::DensityLease film_density_lease;
     const size_t out_elems = static_cast<size_t>(npix) * 3;
     const bool tap_bypass = (tap_log_raw != nullptr) || (tap_film_density_cmy != nullptr);
     const bool use_film_cache =
@@ -3756,10 +3865,8 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
         auto& slot = eng->film_memo[spk_engine::kMemoPrint];
         if (slot.valid && slot.key == film_key &&
             slot.entry.width == width && slot.entry.height == height &&
-            slot.entry.film_density_cmy.size() == out_elems) {
-            // HIT: copy the cached buffer out BY VALUE while holding the lock.
-            film_density_cmy.assign(slot.entry.film_density_cmy.begin(),
-                                    slot.entry.film_density_cmy.end());
+            slot.entry.payload && slot.entry.payload->data.size() == out_elems) {
+            film_density_lease = slot.entry.payload;
             ++slot.hits;
             film_cache_hit = true;
         }
@@ -3849,21 +3956,15 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
             if (band->film_only && !band->print_raw_store) return SPK_OK;
         }
         if (use_film_cache) {
-            // Store {width, height, film_density_cmy} + key under the lock, count miss.
-            std::lock_guard<std::mutex> g(eng->film_cache_mutex);
-            auto& slot = eng->film_memo[spk_engine::kMemoPrint];
-            slot.entry.width = width;
-            slot.entry.height = height;
-            slot.entry.film_density_cmy.assign(film_density_cmy.begin(), film_density_cmy.end());
-            slot.key = film_key;
-            slot.valid = true;
-            ++slot.misses;
+            film_density_lease = publish_density(eng, eng->film_memo[spk_engine::kMemoPrint],
+                film_key, width, height, film_density_cmy, spk::memory::MemoryStage::Filming);
         }
     } else {
         { std::vector<double>().swap(pin.rgb); }
     }
+    const auto& film_view = film_density_lease ? film_density_lease->data : film_density_cmy;
     if (tap_film_density_cmy) {
-        tap_film_density_cmy->assign(film_density_cmy.begin(), film_density_cmy.end());
+        tap_film_density_cmy->assign(film_view.begin(), film_view.end());
     }
 
     // 4) Printing stage (film density -> enlarger expose -> print develop),
@@ -3872,6 +3973,7 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     //    tone curve/glare) therefore reruns scan() alone. Debug-tap renders
     //    bypass, keeping the tap path byte-identical to a plain recompute.
     spk::FloatBuffer print_density_cmy;  // allocated by the path that fills it
+    spk_engine::DensityLease print_density_lease;
     // R6 FAST ROUTE: film density -> scan XYZ through the fused LUT
     // (runtime/fast_print_lut.h) instead of print_expose + print_develop + the scan
     // integral. Only where the enlarger side is purely per pixel; anything else
@@ -3900,9 +4002,9 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
         { spk::ScopedStage _t(spk::STG_PRINT_EXPOSE);
           spk::edge_work().print += frows;
           spk::fast::apply_print_scan_lut(
-              *lut, film_density_cmy.data() + static_cast<size_t>(fr0) * width * 3,
+              *lut, film_view.data() + static_cast<size_t>(fr0) * width * 3,
               width * frows, fast_xyz.data()); }
-        { spk::FloatBuffer().swap(film_density_cmy); }
+        { film_density_lease.reset(); spk::FloatBuffer().swap(film_density_cmy); }
         if (cancellation_requested(cancel, cancel_user_data)) return SPK_ERR_CANCELLED;
     }
     // Bypassed for tap renders AND for one-shot renders (disable_buffer_memos,
@@ -3914,15 +4016,15 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     // every miss, hashing the full film_density_cmy buffer twice.
     uint64_t pd_key = 0;
     if (!pd_bypass) {
-        pd_key = compute_print_density_key(
-            film_density_cmy, width, height, p, resize_pixel_size_um);
+        const uint64_t digest = film_density_lease ? film_density_lease->content_digest() :
+            fnv1a64(0xcbf29ce484222325ULL, film_view.data(), film_view.size() * sizeof(float));
+        pd_key = compute_print_density_key(digest, width, height, p, resize_pixel_size_um);
         std::lock_guard<std::mutex> g(eng->film_cache_mutex);
         auto& slot = eng->print_density_memo;
         if (slot.valid && slot.key == pd_key &&
             slot.entry.width == width && slot.entry.height == height &&
-            slot.entry.film_density_cmy.size() == out_elems) {
-            print_density_cmy.assign(slot.entry.film_density_cmy.begin(),
-                                     slot.entry.film_density_cmy.end());  // holds print density
+            slot.entry.payload && slot.entry.payload->data.size() == out_elems) {
+            print_density_lease = slot.entry.payload;
             ++slot.hits;
             pd_hit = true;
         }
@@ -3956,7 +4058,7 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
             pparams.diffusion_filter.band_core_end = prows;
         }
         const size_t pr_off = static_cast<size_t>(pr0) * width * 3;
-        if (band && band->print_raw_in) pparams.gpu_raw_in = film_density_cmy.data() + pr_off;
+        if (band && band->print_raw_in) pparams.gpu_raw_in = film_view.data() + pr_off;
         if (band && band->print_raw_store) {
             if (!core_only) return SPK_ERR_INTERNAL;
             pparams.gpu_raw_out =
@@ -3965,7 +4067,7 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
             pparams.raw_only = band->film_only;
         }
         spk::edge_work().print += prows;
-        spk::print_expose(film, prnt, pparams, film_density_cmy.data() + pr_off, width, prows,
+        spk::print_expose(film, prnt, pparams, film_view.data() + pr_off, width, prows,
                           print_log_raw.data());
         if (band && band->print_raw_failed &&
             g_print_raw_fault_band.load(std::memory_order_relaxed) == band->index + 1) {
@@ -3978,28 +4080,22 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
         // above; the memo store below uses pd_key only) — at 12 MP this
         // releases ~144 MB before print_develop/scan run (EXPORT_FASTPATH
         // item 4).
-        { spk::FloatBuffer().swap(film_density_cmy); }
+        { film_density_lease.reset(); spk::FloatBuffer().swap(film_density_cmy); }
         const int print_npix = width * prows;  // == npix unless band_window
         print_density_cmy.resize(static_cast<size_t>(print_npix) * 3);
         spk::print_develop(prnt, pparams, print_log_raw.data(), print_npix,
                            print_density_cmy.data());
         if (cancellation_requested(cancel, cancel_user_data)) return SPK_ERR_CANCELLED;
         if (!pd_bypass) {
-            std::lock_guard<std::mutex> g(eng->film_cache_mutex);
-            auto& slot = eng->print_density_memo;
-            slot.entry.width = width;
-            slot.entry.height = height;
-            slot.entry.film_density_cmy.assign(print_density_cmy.begin(),
-                                               print_density_cmy.end());  // holds print density
-            slot.key = pd_key;
-            slot.valid = true;
-            ++slot.misses;
+            print_density_lease = publish_density(eng, eng->print_density_memo,
+                pd_key, width, height, print_density_cmy, spk::memory::MemoryStage::Printing);
         }
     } else {
-        { spk::FloatBuffer().swap(film_density_cmy); }
+        { film_density_lease.reset(); spk::FloatBuffer().swap(film_density_cmy); }
     }
+    const auto& print_view = print_density_lease ? print_density_lease->data : print_density_cmy;
     if (tap_print_density_cmy) {
-        tap_print_density_cmy->assign(print_density_cmy.begin(), print_density_cmy.end());
+        tap_print_density_cmy->assign(print_view.begin(), print_view.end());
     }
 
     if (!final_rgb) return SPK_OK;  // caller only wanted an earlier tap
@@ -4046,16 +4142,16 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
         sparams.deferred_edge_cctf = sparams.fast_spatial && sparams.output_cctf_encoding;
         sparams.output_cctf_encoding = false;
     }
-    if (band_window && print_density_cmy.size() == static_cast<size_t>(width) * (win1 - win0) * 3) {
+    if (band_window && print_view.size() == static_cast<size_t>(width) * (win1 - win0) * 3) {
         // The glare field is drawn for the whole band and read through the window.
         sparams.glare_frame_rows = height;
         sparams.glare_row0 = win0;
         // Only the core is copied out by run_banded. Leave the unused
         // FloatBuffer margins untouched instead of faulting in every page.
-        spk::scan(prnt, sparams, print_density_cmy.data(), width, win1 - win0,
+        spk::scan(prnt, sparams, print_view.data(), width, win1 - win0,
                   final_rgb->data() + static_cast<size_t>(win0) * width * 3);
     } else {
-    spk::scan(prnt, sparams, print_density_cmy.data(), width, height,
+    spk::scan(prnt, sparams, print_view.data(), width, height,
               final_rgb->data());
     }
     if (film_edge.layout.valid) {
@@ -4084,7 +4180,23 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     return SPK_ERR_CANCELLED;
 }
 
-// Allocate an spk_image and copy `data` into it.
+// Transfer an already-complete final RGB allocation into the unchanged C ABI.
+// Earlier debug taps still use the generic copy below, since they are vectors.
+spk_status fill_out_image(spk_image* out, FrameOutput& data,
+                          int width, int height, int color_space) noexcept {
+    if (width <= 0 || height <= 0 ||
+        static_cast<size_t>(width) > std::numeric_limits<size_t>::max() / 3 /
+                                         static_cast<size_t>(height) ||
+        data.size() != static_cast<size_t>(width) * height * 3 || !data.data())
+        return SPK_ERR_INTERNAL;
+    out->data = data.release();
+    out->width = width;
+    out->height = height;
+    out->color_space = color_space;
+    return SPK_OK;
+}
+
+// Allocate an spk_image and copy a requested intermediate debug tap into it.
 template <typename Buffer>
 spk_status fill_out_image(spk_image* out, const Buffer& data,
                           int width, int height, int color_space) {
@@ -4569,7 +4681,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
     const double full_band_rows =
         std::max(1, std::min(plan.height, plan.core_rows + 2 * plan.margin_rows));
     double unit_fraction = 1.0;
-    auto render_rows = [&](int y0, int y1, spk::FloatBuffer* rgb, int* ow, int* oh) {
+    auto render_rows = [&](int y0, int y1, FrameOutput* rgb, int* ow, int* oh) {
         band.edge = {};
         int sx = plan.col0, sy = plan.row0, sw = plan.input_width;
         int source_y0 = y0, source_y1 = y1;
@@ -4606,7 +4718,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
                    : run_print(eng, &sub, &bp, rgb, nullptr, nullptr, nullptr, ow, oh,
                                cancel, cancel_user_data, &band);
     };
-    auto render = [&](int y0, int y1, spk::FloatBuffer* rgb, int* ow, int* oh) {
+    auto render = [&](int y0, int y1, FrameOutput* rgb, int* ow, int* oh) {
         const double scale = static_cast<double>(y1 - y0) / full_band_rows;
         spk::progress_begin_unit(unit_fraction * scale, scale);
         const spk_status st = render_rows(y0, y1, rgb, ow, oh);
@@ -4768,7 +4880,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
         // refusal, no row has escaped: retry with the original narrow passes.
         unit_fraction = kExposureShare;
         band.shared_log_out = frame.get();
-        spk::FloatBuffer unused;
+        FrameOutput unused;
         int ow = 0, oh = 0;
         const auto st = render(0, h, &unused, &ow, &oh);
         band.shared_log_out = nullptr;
@@ -4790,7 +4902,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             double band_max = 0.0;
             band.index = i;
             band.boost_max_out = &band_max;
-            spk::FloatBuffer unused;
+            FrameOutput unused;
             int ow = 0, oh = 0;
             const spk_status st = render(core0, core1, &unused, &ow, &oh);
             band.boost_max_out = nullptr;
@@ -4835,7 +4947,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
                 const int core0 = i * plan.core_rows;
                 const int core1 = std::min(h, core0 + plan.core_rows);
                 band.index = i;
-                spk::FloatBuffer unused;
+                FrameOutput unused;
                 int ow = 0, oh = 0;
                 const spk_status st = render(core0, core1, &unused, &ow, &oh);
                 if (st != SPK_OK) return st;
@@ -4909,7 +5021,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             band.index = i;
             band.core_begin = core0 - y0;
             band.core_end = core1 - y0;
-            spk::FloatBuffer unused;
+            FrameOutput unused;
             int ow = 0, oh = 0;
             const spk_status st = render(y0, y1, &unused, &ow, &oh);
             if (st != SPK_OK) return st;
@@ -5007,7 +5119,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
                 band.core_begin = core0 - y0;
                 band.core_end = core1 - y0;
                 if (reuse_film) read_stored_film(y0);
-                spk::FloatBuffer unused;
+                FrameOutput unused;
                 int ow = 0, oh = 0;
                 const spk_status st = render(y0, y1, &unused, &ow, &oh);
                 if (st != SPK_OK) return st;
@@ -5051,7 +5163,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             band.film_in_top_rows = top;
             band.film_in_rest = frame.get() + static_cast<size_t>(core0) * row_floats;
         }
-        spk::FloatBuffer rgb;
+        FrameOutput rgb;
         int ow = w, oh = y1 - y0;
         const spk_status st = render(y0, y1, &rgb, &ow, &oh);
         if (st != SPK_OK || ow != w || oh != y1 - y0 ||
@@ -5648,7 +5760,7 @@ spk_status spk_simulate_cancellable(spk_engine* eng, const spk_image* in,
             "frame-wide effects (engine rescale)");
         return timing.finish(SPK_ERR_OOM);
     }
-    spk::FloatBuffer rgb;
+    FrameOutput rgb;
     spk_status st;
     int ow = in->width, oh = in->height;
     if (p->scan_film) {
@@ -5719,6 +5831,16 @@ spk_status spk_simulate_preview_cancellable(spk_engine* eng, const spk_image* in
     p = &pp;
     int max_size = p->preview_max_size > 0 ? p->preview_max_size : 640;
     int longest = in->width > in->height ? in->width : in->height;
+    if (p->crop != 0 && std::isfinite(p->crop_size[0]) && std::isfinite(p->crop_size[1])) {
+        const double extent = std::max(
+            std::min(double(p->crop_size[0]), double(in->width) / longest),
+            std::min(double(p->crop_size[1]), double(in->height) / longest));
+        if (extent > 0.0 && extent < 1.0 && max_size <= 4096) {
+            // Resize the complete metering frame only enough to retain the
+            // requested real crop samples; the simulation crops exactly once.
+            max_size = int(std::min(4096.0, std::ceil(double(max_size) / extent)));
+        }
+    }
     if (longest <= max_size) {
         // Already small enough: run the full simulate on the original.
         return timing.finish(spk_simulate_cancellable(
@@ -5767,7 +5889,7 @@ spk_status spk_simulate_tap(spk_engine* eng, const spk_image* in,
 
     std::string tap = tap_name;
     std::vector<float> log_raw, film_density_cmy, print_density_cmy;
-    spk::FloatBuffer final_rgb;
+    FrameOutput final_rgb;
     spk_status st;
     // Output geometry after the crop/resize preprocess (== input geometry under
     // default params); written by the run_* functions.
@@ -6002,7 +6124,7 @@ spk_status spk_bake_cube_lut_cancellable(
                      static_cast<int32_t>(SPK_CS_PROPHOTO)};
 
     // --- Run the pipeline (same route spk_simulate would take) ---------------
-    spk::FloatBuffer rgb;
+    FrameOutput rgb;
     spk_status st;
     // The Digital Intermediate is pointwise, so it bakes like any route.
     {

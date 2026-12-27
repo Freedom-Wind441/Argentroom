@@ -158,14 +158,14 @@ class MasksRoundTripTest {
     }
 
     @Test
-    fun boundSemantic_serializesItsIntentOnly() {
-        val field = SemanticField(1, 1, mapOf(SemanticClass.FACE_SKIN to floatArrayOf(1f)))
-        val bound = listOf(skinAdjustment).bindSemantic(field, FrameMap.IDENTITY)
-        assertTrue(bound[0].mask.components[0].shape is BoundSemantic)
-        assertEquals(
-            MaskJson.toJson(listOf(skinAdjustment)).toString(),
-            MaskJson.toJson(bound).toString(),
-        )
+    fun retiredSemantic_preservesExactAdjustmentJsonWithoutRuntimeBinding() {
+        val doc=MaskJson.toJson(listOf(skinAdjustment))
+        val old=doc.getJSONArray("adjustments").getJSONObject(0)
+        old.put("historicOpaqueMetadata","keep")
+        val restored=MaskJson.fromJson(doc)
+        assertEquals(old.toString(),restored.single().legacyOriginalJson)
+        assertEquals(0f,restored.single().mask.alphaAt(.5f,.5f),0f)
+        assertEquals(doc.toString(),MaskJson.toJson(restored).toString())
     }
 
     @Test

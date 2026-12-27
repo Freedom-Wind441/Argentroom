@@ -37,10 +37,13 @@ object MaskJson {
             require(adj.mask.components.size <= MAX_COMPONENTS_PER_MASK) {
                 "mask component count exceeds $MAX_COMPONENTS_PER_MASK"
             }
-            arr.put(JSONObject().apply {
-                put("delta", deltaToJson(adj.delta))
-                put("mask", maskToJson(adj.mask))
-            })
+            // Do not normalize or strip an old AI adjustment, even when it is
+            // mixed with geometric masks. Preserve its original object on save.
+            arr.put(if (adj.mask.hasSemantic && adj.legacyOriginalJson != null)
+                JSONObject(adj.legacyOriginalJson!!) else JSONObject().apply {
+                    put("delta", deltaToJson(adj.delta))
+                    put("mask", maskToJson(adj.mask))
+                })
         }
         val semantic = adjustments.any { it.mask.hasSemantic }
         return JSONObject().apply {
@@ -76,7 +79,9 @@ object MaskJson {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i)
                 ?: throw IllegalArgumentException("mask adjustment $i is not an object")
-            out.add(LocalAdjustment(maskFromJson(o.optJSONObject("mask")), deltaFromJson(o.optJSONObject("delta"))))
+            val mask = maskFromJson(o.optJSONObject("mask"))
+            val delta = deltaFromJson(o.optJSONObject("delta"))
+            out.add(if (mask.hasSemantic) LocalAdjustment(mask, delta, o.toString()) else LocalAdjustment(mask, delta))
         }
         require(version >= SCHEMA_VERSION_SEMANTIC || out.none { it.mask.hasSemantic }) {
             "semantic mask shapes need mask schema version $SCHEMA_VERSION_SEMANTIC"
@@ -186,8 +191,6 @@ object MaskJson {
             put("feather", s.feather.toDouble()); put("angleDeg", s.angleDeg.toDouble())
         }
         is MaskComponent.Semantic -> semanticToJson(s)
-        // Runtime-only binding: persist the intent, never the per-photo field.
-        is BoundSemantic -> semanticToJson(s.intent)
     }
 
     private fun semanticToJson(s: MaskComponent.Semantic) = JSONObject().apply {

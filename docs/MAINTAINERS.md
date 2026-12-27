@@ -194,9 +194,10 @@ selects the [GitHub release manifest](../app/src/githubRelease/AndroidManifest.x
 The official channel supports manual checks, optional background checks and verified downloads.
 Installation still requires Android confirmation. See the [update notes](releases/v1.3.10.md).
 
-Skin masking uses the bundled model covered by [NOTICE.md](../NOTICE.md). The app verifies the
-local copy rather than downloading it. Diagnostic reports remain local unless the user shares
-them. Do not assume reports are anonymous. Review the content before publishing a reproducer.
+The 1.4.7 build no longer includes an AI skin model or inference runtime.
+Legacy semantic mask JSON is kept read-only and its adjustment is disabled before any inversion;
+geometric masks and film colour remain unchanged. Diagnostic reports remain local unless the user
+shares them. Do not assume reports are anonymous. Review the content before publishing a reproducer.
 
 ## Release and attribution
 

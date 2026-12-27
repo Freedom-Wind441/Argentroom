@@ -76,7 +76,7 @@ internal fun CameraContactPicture(
         }
         if (isActive && decoded != null) sharpPreview = decoded
     }
-    val displayPhoto = sharpPreview ?: photo
+    val displayPhoto = if (originalSelected) shot.captureProof ?: photo else sharpPreview ?: photo
     val haptics = rememberSpHaptics()
     val detail = stringResource(R.string.camera_proof_pixel)
     val exit = stringResource(R.string.camera_proof_whole)

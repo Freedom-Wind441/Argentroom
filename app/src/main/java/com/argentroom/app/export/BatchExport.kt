@@ -91,7 +91,7 @@ internal inline fun batchFrameNumber(
 internal class BatchPhotoEdit(
     val state: ParamsState,
     val rotation: SourceRotation,
-    /** Shape and skin masks; skin masks are bound to skin found on the photo at render time. */
+    /** Geometric masks plus inactive legacy semantic records. */
     val adjustments: List<LocalAdjustment>,
 )
 
@@ -109,11 +109,11 @@ internal sealed interface BatchEditSource {
     class OwnEdits(val editFor: suspend (BatchExportSource) -> BatchPhotoEdit) : BatchEditSource
 }
 
-/** [look] as the photo's settings: no crop, no turn, only the look's skin masks (intent). */
+/** [look] as the photo's settings: no crop, no turn, only the look's legacy semantic records (inactive). */
 internal fun sharedLookEdit(look: JSONObject): BatchPhotoEdit {
     val state = ParamsState()
     Presets.decodeLook(look, state)
-    return BatchPhotoEdit(state, SourceRotation.NONE, Presets.decodeSkinMasks(look))
+    return BatchPhotoEdit(state, SourceRotation.NONE, Presets.decodeLegacySemanticMasks(look))
 }
 
 /**
@@ -411,6 +411,11 @@ private suspend fun exportBatchPhoto(
         rawHotPixels = state.rawHotPixels,
         rawChromaNoise = state.rawChromaNoise,
         straightenDegrees = state.straightenDegrees,
+        jpegBaseOnly = state.cameraJpegBaseOnly,
+        cameraJpegPixelLimit = source.cameraPixelLimit.takeIf { source.kind == SourceKind.PHOTO },
+        cameraJpegSquare = source.cameraPixelLimit != null && state.crop,
+        cameraJpegGateRatio = if (state.filmEdge.active && !state.filmEdge.preserveComposition)
+            com.argentroom.app.camera.cameraFilmGateRatio(state.filmEdge.format) else null,
     )
     ExportWorkRuntime.reportStage(ExportStage.EXIF)
     val (srcExif, frameNumber) = withContext(io) {
@@ -430,10 +435,8 @@ private suspend fun exportBatchPhoto(
         throw failure
     }
     var sceneTap: SceneLuma? = null
-    // Skin masks are bound to skin found on this photo, before the render, while the decode
-    // is still open. A shared look carries only those (intent, unlike shape masks); an own
-    // edit carries its shape masks too, which are already this photo's.
-    var adjustments: List<LocalAdjustment> = emptyList()
+    // All active geometric adjustments remain; retired semantic records are inert.
+    val adjustments = edit.adjustments
     val res = try {
         onImageDecoded?.invoke(state, image.width.toFloat() / image.height)
         if (source.kind == SourceKind.RAW) try {
@@ -445,7 +448,6 @@ private suspend fun exportBatchPhoto(
         val renderParams = state.toParams().forAppExport(fastNoise, fastRender)
         val params = if (descriptor.engineColorSpace == null) renderParams
             else descriptor.applyTo(renderParams)
-        adjustments = edit.adjustments.withSkinFoundOn(app, image, params.io)
         ExportWorkRuntime.reportStage(ExportStage.SIMULATE)
         runCancellableNative(
             onLateResult = { late ->

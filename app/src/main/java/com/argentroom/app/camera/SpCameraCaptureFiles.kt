@@ -27,6 +27,7 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
         val filmicLc: Boolean = false,
         val checkRawMeter: Boolean = false,
         val shotSettings: CameraShotSettings? = null,
+        val dedicatedRawOnly: Boolean = false,
     )
 
     private val staging = File(directory, STAGING)
@@ -58,7 +59,9 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
             setProperty("film", request.film)
             setProperty("metering", request.metering)
             setProperty("exposureEv", request.exposureEv.toString())
+            require(!request.dedicatedRawOnly || (request.useDng && request.shotSettings != null))
             setProperty("useDng", request.useDng.toString())
+            if (request.dedicatedRawOnly) setProperty("dedicatedRawOnly", "true")
             setProperty("appOnly", request.appOnly.toString())
             if (request.square) setProperty("square", "true")
             if (request.checkRawMeter) setProperty("checkRawMeter", "true")
@@ -95,6 +98,10 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
             (version != 2 && properties.getProperty("appOnly")?.toBooleanStrictOrNull() == null) ||
             (properties.containsKey("appOnly") && properties.getProperty("appOnly").toBooleanStrictOrNull() == null)
         ) return null
+        val dedicated = properties.getProperty("dedicatedRawOnly")?.let {
+            it.toBooleanStrictOrNull() ?: return null
+        } ?: false
+        if (dedicated && (properties.getProperty("useDng") != "true" || version != JOURNAL_VERSION)) return null
         val snapshot = if (version == JOURNAL_VERSION) {
             val encoded = properties.getProperty("shotSettings") ?: return null
             CameraShotSettings.decode(encoded) ?: return null
@@ -109,6 +116,7 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
             checkRawMeter = properties.getProperty("checkRawMeter") == "true",
             filmicLc = properties.getProperty("displayLook") == com.argentroom.app.look.FilmicLcStandard.ID,
             shotSettings = snapshot,
+            dedicatedRawOnly = dedicated,
         )
     }.getOrNull()
 

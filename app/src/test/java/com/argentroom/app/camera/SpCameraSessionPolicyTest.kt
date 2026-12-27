@@ -4,6 +4,7 @@ package com.argentroom.app.camera
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SpCameraSessionPolicyTest {
@@ -169,4 +170,21 @@ class SpCameraSessionPolicyTest {
         assertFalse(tracker.atUnity(1f))
         assertFalse(tracker.complete(req, 2f, ok = true))
     }
+
+    @Test fun observedLogicalOpticsAllowRealDigitalRawButNotAnUnsupportedWideLens() {
+        for (z in listOf(1f,2f,3.4f)) {
+            val crop = opticalDigitalCropRatio(z,23,23)
+            assertEquals(z,crop ?: -1f,0f)
+            val main = planCameraSession(false,true,true,false,z,z,true,false,true,crop,true)
+            assertTrue(main.usesRawDevelop)
+            assertEquals(z,main.rawCropRatio ?: -1f,0f)
+        }
+        val wide = opticalDigitalCropRatio(.6f,23,15)
+        assertEquals(1f,wide ?: -1f,0f)
+        assertFalse(planCameraSession(false,true,true,false,.6f,.6f,true,false,true,wide,false).usesRawDevelop)
+        assertTrue(planCameraSession(false,true,true,false,.6f,.6f,true,false,true,wide,true).usesRawDevelop)
+        assertFalse(planCameraSession(false,true,true,false,2f,2f,true,false,false,null,null).usesRawDevelop)
+        assertNull(opticalDigitalCropRatio(.6f,23,23))
+    }
+
 }

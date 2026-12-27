@@ -29,7 +29,6 @@ import android.os.SystemClock
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.compose.material3.SnackbarHostState
 import androidx.core.content.ContextCompat
-import com.argentroom.app.masks.hasSemantic
 import com.argentroom.engine.AppRenderOutcome
 import com.argentroom.engine.RenderKind
 import com.argentroom.engine.SimResult
@@ -204,11 +203,9 @@ internal fun startEditorExport(
         val exportVibrance = state.vibrance
         val exportFilmicLc = state.filmicLc
         val exportGamutCompress = state.gamutCompress
-        // Skin masks are bound here, once, to the field found for this photo; the cache key below
-        // names that field so an export with skin found never reuses one rendered without it.
-        val exportSkin = SkinFields.current()
+        // Legacy semantic adjustments remain in the saved recipe but never
+        // acquire coverage. Physical film and geometric masks are unchanged.
         val exportAdjustments = state.localAdjustments.toList()
-            .withSkinField(exportParams.io, entry = exportSkin)
         val exportJpegQuality = exportOptions.jpegQuality
         val exportSourceUri = sourceUri
         val exportDecodeRequest = currentSourceDecodeRequest()
@@ -219,7 +216,6 @@ internal fun startEditorExport(
         val exportGradeKey = ExportCacheKey.Grade(
             exportCctf, exportSaturation, exportVibrance,
             exportGamutCompress, state.localAdjustments.toList(),
-            skinField = if (state.localAdjustments.any { it.mask.hasSemantic }) exportSkin?.fingerprint ?: "none" else null,
             filmicLc = exportFilmicLc,
         )
         val launched = ExportWorkRuntime.launch(
@@ -255,6 +251,9 @@ internal fun startEditorExport(
                 }
             }
             var previewCandidate: Bitmap? = null
+            val delivery = PrerenderFlight.Delivery(
+                outputDescriptor.engineColorSpace, { RenderPayloads.handoffBudget(exportContext) },
+            )
             try {
                 val bitmap =
                 withContext(dispatchers.default) {
@@ -334,7 +333,13 @@ internal fun startEditorExport(
                     }
                     exportJob.ensureActive()
                     trace.enter(Step.FLIGHT)
-                    trace.joined = RenderPayloads.flight.settle(exportPrerenderKey, encodedHit = cached != null)
+                    try {
+                        trace.joined = RenderPayloads.flight.settle(
+                            exportPrerenderKey, encodedHit = cached != null, receiver = delivery,
+                        )
+                    } finally {
+                        renderId = delivery.renderId
+                    }
                     if (trace.joined) Diag.i("export joined the in-flight pre-render")
                     if (cached != null) {
                         withContext(dispatchers.io) { recheckSource() }
@@ -365,7 +370,13 @@ internal fun startEditorExport(
                     prepareRender()
                     exportJob.ensureActive()
                     trace.enter(Step.PAYLOAD_READ)
-                    val restored = exportPrerenderKey?.let {
+                    // Only onCommitted suppresses a redundant idle pass for this key.
+                    if (delivery.renderId != 0L) skippedPayloadKey = exportPrerenderKey
+                    val delivered = delivery.take()
+                    if (delivered != null) {
+                        trace.freshHandoffBytes = delivered.width.toLong() * delivered.height * 12
+                    }
+                    val restored = delivered ?: exportPrerenderKey?.let {
                         RenderPayloads.of(exportContext).get(it, isCancelled)
                     }
                     trace.route = when {
@@ -508,9 +519,10 @@ internal fun startEditorExport(
                             trace.renderHeight = res.height
                             if (restored != null && outputDescriptor.metadata.hdrGainMap != null) {
                                 trace.enter(Step.HDR_TAP)
-                                sceneTap = restoredSceneTap(
+                                sceneTap = delivery.scene ?: restoredSceneTap(
                                     dispatchers,
-                                    exportContext, ctx, exportPrerenderKey, exportDecodeRequest,
+                                    exportContext, ctx, exportPrerenderKey.takeIf { delivery.renderId == 0L },
+                                    exportDecodeRequest,
                                     exportParams, res, outputDescriptor,
                                 )
                                 // A missing stored scene tap may reopen the provider.
@@ -810,6 +822,8 @@ internal fun startEditorExport(
                         )
                     }
                  }
+            } finally {
+                delivery.close()
             }
         }
         if (launched == null) {

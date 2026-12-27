@@ -24,10 +24,28 @@ with zipfile.ZipFile(args.apk) as z:
     info = z.getinfo("assets/" + packed_relative)
     assert info.compress_type == zipfile.ZIP_DEFLATED, "packer did not deflate transformed bytes"
     compact = z.read(info.filename)
-    assert len(compact) == len(raw) + 8 and compact[:8] == b"SPKD1\0\0\0"
     vals = array.array("H")
-    vals.frombytes(compact[136:])
-    if sys.byteorder != "little": vals.byteswap()
+    if compact[:8] == b"SPKD1\0\0\0":
+        assert len(compact) == len(raw) + 8
+        vals.frombytes(compact[136:])
+        if sys.byteorder != "little": vals.byteswap()
+    else:
+        assert compact[:8] == b"SPKD3\0\0\0"
+        count = 192 * 192 * 81
+        start = 136 + count // 2
+        assert len(compact) >= start and (len(compact) - start) % 2 == 0
+        escapes = (len(compact) - start) // 2
+        e = 0
+        for i in range(count):
+            code = (compact[136 + i//2] >> (4 * (i&1))) & 15
+            if code == 15:
+                assert e < escapes
+                code += compact[start + e] + (compact[start + escapes + e] << 8)
+                assert code <= 65535
+                e += 1
+            vals.append(((code >> 1) ^ -(code & 1)) & 0xffff)
+        assert e == escapes
+        # vals are already native-endian integers, unlike the legacy raw bytes.
     for stride in (1, 81, 192 * 81):
         dim = 81 if stride == 1 else 192
         for i in range(len(vals)):

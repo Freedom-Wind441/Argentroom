@@ -1,0 +1,14 @@
+<resources>
+    <string name="camera_max_raw_title">传感器 RAW 读取（实验）</string>
+    <string name="camera_max_raw_normal">常规相机读取</string>
+    <string name="camera_max_raw_note">仅列出兼容后置相机真实公开的原生像素档位。最大读取需已确认主摄、关闭闪光灯、传感器 EV 归零、没有并行显影；同一主摄的数字变焦从完整线性 RAW 裁切。条件不足时使用常规相机；失败不会自动重拍，支持情况因设备而异。</string>
+    <string name="camera_max_raw_busy">最大 RAW 拍摄中</string>
+    <string name="camera_max_raw_saved">最大 RAW 已保存，正在从原片显影</string>
+    <string name="camera_max_raw_retained">最大 RAW 原片已保存在应用内</string>
+    <string name="camera_max_raw_waiting">等待相机安全关闭</string>
+    <string name="camera_max_raw_failed">最大 RAW 不可用或已中断，安全关闭后恢复常规拍摄</string>
+    <string name="camera_max_raw_fallback">最大 RAW 条件不足，使用常规相机拍摄</string>
+    <string name="camera_max_raw_thumb">RAW 原片预览</string>
+    <string name="camera_max_raw_grouped">该最高模式采用分组感光或重马赛克，不会冒充已支持的 Bayer RAW。</string>
+    <string name="camera_max_raw_unavailable">设备声明的这一输出尚不能经当前已核对的 RAW 捕获路径使用，保留普通拍摄。</string>
+</resources>

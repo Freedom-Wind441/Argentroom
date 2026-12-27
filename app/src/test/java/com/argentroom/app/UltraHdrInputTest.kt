@@ -137,4 +137,10 @@ class UltraHdrInputTest {
         assertFalse(params(ratioMin = floatArrayOf(0f, 1f, 1f)).isUsable())
         assertFalse(params(ratioMax = floatArrayOf(Float.POSITIVE_INFINITY, 1f, 1f)).isUsable())
     }
+
+    @org.junit.Test fun rgbGainCodesIgnoreBitmapProfileAndRowPadding() {
+        val packed = byteArrayOf(12,35,67,-1,89,101,-56,-1, 0,0,0,0)
+        val pixels = com.argentroom.app.render.unpackRgbGain(packed,2,1,12)
+        org.junit.Assert.assertArrayEquals(intArrayOf(0xFF0C2343.toInt(),0xFF5965C8.toInt()),pixels)
+    }
 }

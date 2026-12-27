@@ -23,6 +23,9 @@ internal class EditorExportTrace(
     var route = Route.PENDING
     var joined = false
     var payloadStored = false
+    // True memory handoff is not a disk cache hit; keep the legacy route enum
+    // while exposing the exact no-copy payload byte count in diagnostics.
+    var freshHandoffBytes = 0L
     var skippedLargeFastStore = false
     // Display-only dimensions observed on this path. Reserved for the in-memory readout.
     var inputWidth = 0
@@ -95,6 +98,7 @@ internal class EditorExportTrace(
             append(" success=").append(success).append(" route=").append(route)
             append(" render=").append(renderWidth).append('x').append(renderHeight)
             append(" joined=").append(joined).append(" stored=").append(payloadStored)
+            if (freshHandoffBytes > 0) append(" freshHandoffBytes=").append(freshHandoffBytes)
             if (skippedLargeFastStore) append(" storeSkip=largeFast")
             for (step in Step.entries) append(' ').append(step.label).append('=').append(times[step.ordinal])
             append(" toGallery=").append(publishedMs).append(" total=").append(last)

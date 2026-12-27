@@ -10,13 +10,10 @@ import com.argentroom.app.editor.EditorSession
 import com.argentroom.app.editor.SourceRotation
 import com.argentroom.app.editor.commitFraming
 import com.argentroom.app.masks.BlendMode
-import com.argentroom.app.masks.BoundSemantic
 import com.argentroom.app.masks.LocalAdjustment
 import com.argentroom.app.masks.Mask
 import com.argentroom.app.masks.MaskComponent
-import com.argentroom.app.masks.FrameMap
 import com.argentroom.app.masks.SemanticClass
-import com.argentroom.app.masks.SemanticField
 import com.argentroom.app.masks.TierADelta
 import com.argentroom.app.render.GradeCache
 import com.argentroom.libraw.WhiteBalance
@@ -107,20 +104,21 @@ class FramingTurnTest {
         }
     }
 
-    @Test fun fourQuickTurnsCloseAndSemanticClassesStayBoundToPixelsNotShapes() {
+    @Test fun fourQuickTurnsPreserveReadOnlyLegacySemanticRecord() {
         val s = session()
         val skin = MaskComponent.Semantic(setOf(SemanticClass.FACE_SKIN, SemanticClass.BODY_SKIN))
         val smart = painted.copy(mask = Mask(listOf(Mask.Component(BlendMode.ADD, skin))))
-        val oldFrame = SemanticField(2, 2, mapOf(SemanticClass.FACE_SKIN to floatArrayOf(1f, 0f, 0f, 0f)))
-        val oldBinding = BoundSemantic(skin, oldFrame, FrameMap.IDENTITY)
-        val bound = painted.copy(mask = Mask(listOf(Mask.Component(BlendMode.ADD, oldBinding))))
-        s.params.localAdjustments = listOf(painted, smart, bound)
+        val legacy = com.argentroom.app.masks.MaskJson.fromJson(
+            com.argentroom.app.masks.MaskJson.toJson(listOf(smart))).single()
+        val originalJson = legacy.legacyOriginalJson
+        s.params.localAdjustments = listOf(painted, legacy)
         val center = s.params.cropCenter
         val size = s.params.cropSize
         repeat(4) {
             s.commitFraming(null, turnClockwise = true)
-            assertSame(skin, s.params.localAdjustments.last().mask.components.single().shape)
-            assertEquals(listOf(smart, smart), s.params.localAdjustments.drop(1))
+            assertSame(legacy, s.params.localAdjustments.last())
+            assertEquals(originalJson,s.params.localAdjustments.last().legacyOriginalJson)
+            assertEquals(0f,s.params.localAdjustments.last().mask.alphaAt(.3f,.5f),0f)
             assertFalse(s.params.crop)
             assertEquals(center, s.params.cropCenter)
             assertEquals(size, s.params.cropSize)

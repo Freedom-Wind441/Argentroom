@@ -181,6 +181,20 @@ internal fun convertSdrBandWithGainMap(
     }
 }
 
+/** Gain-map RGB samples are data, not display colors. The platform spec
+ * ignores the gainmap bitmap's color space; preserve the raw RGBA8 codes. */
+internal fun unpackRgbGain(bytes: ByteArray, width: Int, height: Int, stride: Int): IntArray {
+    require(width > 0 && height > 0 && stride.toLong() >= width.toLong() * 4 &&
+        stride.toLong() * height <= bytes.size)
+    val out = IntArray(Math.multiplyExact(width, height))
+    for (y in 0 until height) for (x in 0 until width) {
+        val i = y * stride + x * 4
+        out[y * width + x] = (0xff shl 24) or ((bytes[i].toInt() and 255) shl 16) or
+            ((bytes[i+1].toInt() and 255) shl 8) or (bytes[i+2].toInt() and 255)
+    }
+    return out
+}
+
 internal fun unpackAlphaGain(bytes: ByteArray, width: Int, height: Int, stride: Int): IntArray {
     require(width > 0 && height > 0 && stride >= width && height <= bytes.size / stride)
     val pixels = IntArray(width * height)
@@ -195,6 +209,15 @@ internal fun unpackAlphaGain(bytes: ByteArray, width: Int, height: Int, stride: 
 internal fun tryExtractGainMap(src: Bitmap): ExtractedGainMap? = runCatching {
     if (src.isRecycled || !src.hasGainmap()) return null
     val gm = src.gainmap ?: return null
+    if (android.os.Build.VERSION.SDK_INT >= 36) {
+        if (gm.gainmapDirection != android.graphics.Gainmap.GAINMAP_DIRECTION_SDR_TO_HDR) return null
+        val other = gm.alternativeImagePrimaries
+        val base = src.colorSpace
+        if (other != null && (other !is android.graphics.ColorSpace.Rgb ||
+            base !is android.graphics.ColorSpace.Rgb ||
+            !other.primaries.contentEquals(base.primaries) ||
+            !other.whitePoint.contentEquals(base.whitePoint))) return null
+    }
     val params = GainMapParams(
         ratioMin = gm.ratioMin,
         ratioMax = gm.ratioMax,
@@ -225,8 +248,10 @@ internal fun tryExtractGainMap(src: Bitmap): ExtractedGainMap? = runCatching {
             contents
         }
         try {
-            val pixels = IntArray(pixelCount)
-            soft.getPixels(pixels, 0, gw, 0, 0, gw, gh)
+            if (soft.config != Bitmap.Config.ARGB_8888) return null
+            val raw = ByteBuffer.allocate(soft.byteCount)
+            soft.copyPixelsToBuffer(raw)
+            val pixels = unpackRgbGain(raw.array(), gw, gh, soft.rowBytes)
             ExtractedGainMap(pixels, gw, gh, singleChannel = false, params = params)
         } finally {
             if (soft !== contents) soft.recycle()

@@ -15,6 +15,7 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -110,6 +111,38 @@ class LibraryStudioUiTest {
         val fab = compose.onNodeWithContentDescription(app.getString(R.string.library_sources_add))
         assertFalse("Picker action is covered by the add menu", bounds.overlaps(fab.fetchSemanticsNode().touchBoundsInRoot))
         button.performClick()
+    }
+
+    @Test fun largeGridSwitchesSourcesWithoutKeepingOldInteractiveRows() {
+        fun listing(prefix:String) = List(3000) { index ->
+            LibraryEntry("content://test/$prefix/$index", "$prefix-$index.jpg", "image/jpeg", 1000L, 1L)
+        }
+        val first = listing("first")
+        val next = listing("next")
+        val entries=mutableStateOf(first)
+        val query=mutableStateOf(LibraryQuery(sort=LibrarySort.NAME, view=LibraryView.SQUARE))
+        val opened=mutableListOf<String>()
+        compose.setContent {
+            SpektraTheme(dark=true,dynamicColor=false,studioStyle=StudioStyle.MATERIAL) {
+                CompositionLocalProvider(LocalSpReduceMotion provides true) {
+                    LibraryGrid(entries.value, query.value, emptyMap(), null, emptySet(),
+                        onOpen={ opened += it.toString() }, onToggleSelected={})
+                }
+            }
+        }
+        fun waitFor(name:String) = compose.waitUntil(10_000) {
+            compose.onAllNodesWithContentDescription(name).fetchSemanticsNodes().isNotEmpty()
+        }
+        waitFor("first-0.jpg")
+        compose.onNodeWithContentDescription("first-0.jpg").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            entries.value=next
+            query.value=query.value.copy(sort=LibrarySort.DATE, view=LibraryView.JUSTIFIED)
+        }
+        waitFor("next-0.jpg")
+        compose.onNodeWithContentDescription("first-0.jpg").assertDoesNotExist()
+        compose.onNodeWithContentDescription("next-0.jpg").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listOf(first.first().documentUri, next.first().documentUri), opened) }
     }
 
     @Test fun openOneOrRawWithoutRequestingTheLibrary() {

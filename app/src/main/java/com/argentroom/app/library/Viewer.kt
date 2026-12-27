@@ -296,6 +296,9 @@ fun ZoomableImage(
     // Told when the view leaves fit (true) or comes back to it (false): a sideways swipe to
     // the next photo only applies at fit, where one finger has nothing to pan.
     onZoomedChange: ((Boolean) -> Unit)? = null,
+    // The containing editor already announces its stable comparison canvas.
+    // Standalone viewers retain their own image announcement.
+    announceImage: Boolean = true,
 ) {
     var scale by remember { mutableFloatStateOf(initialScale) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -482,7 +485,7 @@ fun ZoomableImage(
     ) {
         Image(
             bitmap = if (peekShown && peekImage != null) peekImage else image,
-            contentDescription = if (peekShown && peekImage != null) {
+            contentDescription = if (!announceImage) null else if (peekShown && peekImage != null) {
                 stringResource(R.string.tool_viewer_original_desc)
             } else if (peekImage != null) {
                 stringResource(R.string.tool_viewer_preview_desc_hold)

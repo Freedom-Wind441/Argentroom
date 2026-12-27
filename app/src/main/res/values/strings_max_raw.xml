@@ -1,0 +1,14 @@
+<resources>
+    <string name="camera_max_raw_title">Sensor RAW readout (experimental)</string>
+    <string name="camera_max_raw_normal">Ordinary camera session</string>
+    <string name="camera_max_raw_note">Only real native sizes exposed by a compatible back camera are listed. Maximum capture uses the confirmed main lens, flash off, zero sensor EV and no concurrent develop. Digital zoom on that lens is cropped from the full linear RAW. If unavailable, ordinary capture is used; failed shots are not repeated automatically. Hardware support varies.</string>
+    <string name="camera_max_raw_busy">Maximum RAW capture</string>
+    <string name="camera_max_raw_saved">Maximum RAW saved; developing from the original</string>
+    <string name="camera_max_raw_retained">Original maximum RAW retained privately</string>
+    <string name="camera_max_raw_waiting">Waiting for the camera to close safely</string>
+    <string name="camera_max_raw_failed">Maximum RAW unavailable or interrupted; ordinary capture restored when safe</string>
+    <string name="camera_max_raw_fallback">Maximum RAW requirements not met; using ordinary camera session</string>
+    <string name="camera_max_raw_thumb">RAW original preview</string>
+    <string name="camera_max_raw_grouped">This maximum mode uses grouped sensor sampling or remosaic. It is not exposed as a verified Bayer RAW option.</string>
+    <string name="camera_max_raw_unavailable">The advertised stream is not available to this verified RAW capture path. Ordinary capture remains available.</string>
+</resources>

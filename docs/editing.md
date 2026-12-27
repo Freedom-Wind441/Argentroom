@@ -136,9 +136,10 @@ list opens at your current step, not at the most recent one.
 ## Local adjustments and reuse
 
 Masks let you adjust selected parts of an image. Gradient and radial masks work well for broad
-lighting changes; colour and tone limits can refine the selection. A skin mask runs locally
-with the bundled segmentation model. Inspect the mask edge and use moderate opacity around hair
-and fine detail.
+lighting changes; colour and tone limits can refine the selection. As of 1.4.7 the
+optional AI skin mask has been retired. Older recipes keep their original semantic mask records,
+but those adjustments are inactive; the editor warns when one is present. Geometric masks and
+the physical film's colour response are unchanged.
 
 **Try a pool of light.** Add a radial mask and adjust its exposure slightly.
 Choose **Position on photo** and pull an edge handle to make it elliptical.

@@ -86,13 +86,6 @@
    "kind": "native"
   },
   {
-   "name": "MediaPipe Selfie Multiclass 256x256 (float32 v1)",
-   "version": "1",
-   "license": "Apache-2.0",
-   "url": "https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter",
-   "kind": "model"
-  },
-  {
    "name": "Material Symbols",
    "version": "",
    "license": "Apache-2.0",
@@ -1129,20 +1122,6 @@
    "kind": "library"
   },
   {
-   "name": "com.google.ai.edge.litert:litert",
-   "version": "2.3.0",
-   "license": "Apache-2.0",
-   "url": "https://github.com/google-ai-edge/LiteRT",
-   "kind": "library"
-  },
-  {
-   "name": "com.google.ai.edge.litert:litert-api",
-   "version": "2.3.0",
-   "license": "Apache-2.0",
-   "url": "https://github.com/google-ai-edge/LiteRT",
-   "kind": "library"
-  },
-  {
    "name": "com.google.auto.value:auto-value-annotations",
    "version": "1.6.3",
    "license": "Apache-2.0",
@@ -1270,13 +1249,6 @@
   },
   {
    "name": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm",
-   "version": "1.9.0",
-   "license": "Apache-2.0",
-   "url": "https://github.com/Kotlin/kotlinx.",
-   "kind": "library"
-  },
-  {
-   "name": "org.jetbrains.kotlinx:kotlinx-coroutines-guava",
    "version": "1.9.0",
    "license": "Apache-2.0",
    "url": "https://github.com/Kotlin/kotlinx.",

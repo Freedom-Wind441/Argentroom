@@ -4,7 +4,7 @@ name: v1.4.7 focused studio evidence
 on:
   push:
     branches: ['product/studio-lean-1.4.7']
-    paths: ['.github/workflows/v147-studio-evidence.yml']
+    paths: ['.github/workflows/v147-studio-evidence.yml', 'app/gradle.lockfile', 'app/src/test/java/com/argentroom/app/masks/MaskSemanticTest.kt']
   workflow_dispatch:
 permissions:
   contents: read
@@ -43,11 +43,13 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          # Round 4 confirmed all three real clipped controls now fit; only
-          # modal camera search did not become idle. Verify the inline drawer.
+          # The previous pinned candidate executed 118 tests (116 passed,
+          # two assertions now corrected/strengthened). Re-run the affected
+          # editor, bitmap ingress and camera policy without duplicating
+          # unchanged successful tests.
           ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
-            --tests '*CameraRollSearchUiTest' --tests '*SpCameraBenchUiTest' \
-            --tests '*SpMaterialBrowserUiTest' --stacktrace
+            --tests '*SpEditorChromeUiTest' --tests '*BitmapInputProfileTest' \
+            --tests '*SpCameraSessionPolicyTest' --tests '*MaxRawPolicyTest' --stacktrace
       - name: Upload screenshots and actual results bound to this commit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

@@ -55,9 +55,37 @@ abstract class PreparePackedSpectraAssets : DefaultTask() {
                 words.put(i, (words.get(i).toInt() - words.get(i-stride).toInt()).toShort())
             }
         }
+        // SPKD3: the same modular 3D residual, then ZigZag and two 4-bit
+        // symbols per byte. Larger residuals use symbol 15 and two planar
+        // extension bytes. Planar high bytes Deflate far better than interleaved
+        // 16-bit escapes, without dropping any source bit.
+        fun zigzag(i: Int): Int {
+            val signed = words.get(i).toInt()
+            return (signed shl 1) xor (signed shr 31)
+        }
+        val escapeCount = (0 until count).count { zigzag(it) >= 15 }
+        val nibbleBytes = count / 2
+        val compact = ByteArray(8 + 128 + nibbleBytes + 2 * escapeCount)
+        byteArrayOf(83, 80, 75, 68, 51, 0, 0, 0).copyInto(compact)
+        raw.copyInto(compact, 8, 0, 128)
+        val escapeStart = 8 + 128 + nibbleBytes
+        var escape = 0
+        for (i in 0 until count) {
+            val z = zigzag(i)
+            val symbol = minOf(z, 15)
+            val pos = 8 + 128 + i / 2
+            compact[pos] = (compact[pos].toInt() or (symbol shl ((i and 1) * 4))).toByte()
+            if (z >= 15) {
+                val value = z - 15
+                compact[escapeStart + escape] = value.toByte()
+                compact[escapeStart + escapeCount + escape] = (value ushr 8).toByte()
+                escape++
+            }
+        }
+        check(escape == escapeCount)
         val target = output.resolve(path.removeSuffix(".npy") + ".spkdelta")
-        target.writeBytes(packed)
-        logger.lifecycle("Packed canonical spectra asset (original SHA-256 $sha); ZIP compression remains the APK packager's job")
+        target.writeBytes(compact)
+        logger.lifecycle("Packed SPKD3 spectra (original SHA-256 $sha); ${compact.size} bytes before APK Deflate")
     }
 }
 

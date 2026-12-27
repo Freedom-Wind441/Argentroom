@@ -519,6 +519,12 @@ internal fun EditorScreen(
     val snackbarHost = screen.snackbarHost
     val recipeRepo = remember(ctx) { ctx.appContainer.recipes }
     val recipeKey = remember(sourceUri) { Recipes.keyFor(sourceUri) }
+    val containsRetiredMasks = state.localAdjustments.any { it.mask.hasSemantic }
+    LaunchedEffect(recipeKey, recipeReady, containsRetiredMasks) {
+        if (recipeReady && containsRetiredMasks) {
+            snackbarHost.showSnackbar(ctx.getString(R.string.legacy_person_mask_inactive))
+        }
+    }
     // Review 1.4.6 #2: the frame a camera negative carried when this photo was opened, so
     // "restore this photo's paper" has a real target. Never the app-wide default.
     var cameraFrameBaseline by remember(recipeKey) { mutableStateOf<FrameSpec?>(null) }
@@ -1045,7 +1051,7 @@ internal fun EditorScreen(
     }
     fun clearRoi() = zoom.clearRoi()
 
-    // Every preview render effect: draft, skin, settle, GPU feed, the render trigger and the
+    // Every preview render effect: draft, settle, GPU feed, the render trigger and the
     // idle full-resolution pre-render (EditorPreviewEffects.kt). Same order as before.
     val snapshot = remember(state) { derivedStateOf { state.toParams() } }
     EditorPreviewEffects(
@@ -1337,12 +1343,11 @@ internal fun EditorScreen(
     // ============================ LAYOUT ============================
     // Overlay predicates, shared with the overlay branches below the chrome.
     val cropBmp = preview
-    val maskGeometryShown = toolUi.maskGeometryOpen && cropBmp != null &&
-        toolUi.maskIndex in state.localAdjustments.indices
     val sampleMask = state.localAdjustments.getOrNull(toolUi.maskIndex)?.mask
+    val maskGeometryShown = toolUi.maskGeometryOpen && cropBmp != null && sampleMask?.hasSemantic == false
     val sampleReady = sourceRenderAllowed && toolUi.sampleOpen && cropBmp != null && (
         toolUi.sampleWb ||
-            (sampleMask != null &&
+            (sampleMask != null && !sampleMask.hasSemantic &&
                 (if (toolUi.sampleLuminance) sampleMask.luminanceRange != null else sampleMask.colorRange != null))
         )
     // #181: a full-screen tool overlay is modal. Compose overlays share the window, so the
@@ -1439,7 +1444,8 @@ internal fun EditorScreen(
                 val started = System.nanoTime()
                 val result = try {
                     Result.success(withContext(dispatchers.default) {
-                        loadSourceCachedForPreview(session.params.previewMaxSize.coerceAtLeast(256)).use { lease ->
+                        loadSourceCachedForPreview(cropAwarePreviewSourceEdge(session.params.previewMaxSize.coerceAtLeast(256),
+                            session.params.crop, session.params.cropSize)).use { lease ->
                             com.argentroom.app.silverphase.SpLatitudeMeter.measure(e, lease.image, p)
                         }
                     })
@@ -1755,7 +1761,11 @@ internal fun EditorScreen(
                     key(detailsUri, detailsOwner) {
                         com.argentroom.app.silverphase.SpExportStatus(
                             fileName = sourceName,
-                            pixelSize = dimensions,
+                            pixelSize = if (dimensions != null && state.crop && preview != null) {
+                                val shown = preview
+                                if (shown != null) ctx.getString(R.string.sp_crop_source_preview,
+                                    dimensions, shown.width, shown.height) else dimensions
+                            } else dimensions,
                             idleText = spStatusText,
                             exporting = exportInFlight,
                             fractions = ExportWorkRuntime.progress,

@@ -95,6 +95,21 @@ fun centredCropBox(w: Int, h: Int, nx: Float, ny: Float, cropW: Int, cropH: Int)
 data class CropBox(val x0: Int, val y0: Int, val width: Int, val height: Int)
 
 /**
+ * A preview edge describes the *visible photograph*, not the whole negative.
+ * Retain enough actual pre-crop samples for that edge, without unbounded RAW
+ * proxy allocations during a deep crop. Buckets avoid re-decoding for tiny
+ * slider movements. No-crop keeps exactly its previous decode/cache policy.
+ */
+internal fun cropAwarePreviewSourceEdge(edge: Int, crop: Boolean, size: Pair<Float, Float>): Int {
+    val target = edge.coerceIn(1, 4096)
+    if (!crop || !size.first.isFinite() || !size.second.isFinite()) return target
+    val extent = maxOf(size.first, size.second).coerceIn(1f / 4096f, 1f)
+    val needed = kotlin.math.ceil(target.toDouble() / extent).toInt().coerceAtMost(4096)
+    if (needed <= target) return target
+    return ((needed + 255) / 256 * 256).coerceAtMost(4096)
+}
+
+/**
  * The pixel box the engine's crop stage cuts out of a [w]×[h] input for `io.crop`
  * (runtime/stages/crop_resize.cpp::crop_image, a transcription of upstream
  * utils/crop_resize.py). Reproduced here so the compare viewer's and the press-and-hold peek's

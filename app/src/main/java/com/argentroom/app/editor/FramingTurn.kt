@@ -3,9 +3,9 @@ package com.argentroom.app.editor
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.snapshots.Snapshot
-import com.argentroom.app.masks.BoundSemantic
 import com.argentroom.app.masks.LocalAdjustment
 import com.argentroom.app.masks.MaskComponent
+import com.argentroom.app.masks.hasSemantic
 import com.argentroom.app.render.GradeCache
 
 /**
@@ -41,6 +41,7 @@ internal fun EditorSession.commitFraming(draft: CropCommit?, turnClockwise: Bool
 }
 
 private fun LocalAdjustment.clockwise(): LocalAdjustment {
+    if (mask.hasSemantic) return this // Retired legacy record is read-only.
     val moved = mask.components.map { part ->
         val next = when (val s = part.shape) {
             is MaskComponent.Linear -> s.copy(x0 = 1f - s.y0, y0 = s.x0, x1 = 1f - s.y1, y1 = s.x1)
@@ -51,7 +52,6 @@ private fun LocalAdjustment.clockwise(): LocalAdjustment {
             // Recomputed for the newly oriented decode; there are no
             // stored vertices. Colour/luminance gates are also invariant.
             is MaskComponent.Semantic -> s
-            is BoundSemantic -> s.intent
         }
         if (next === part.shape) part else part.copy(shape = next)
     }

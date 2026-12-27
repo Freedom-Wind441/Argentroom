@@ -296,6 +296,33 @@ int main(int argc, char** argv) {
                 std::memcpy(pay + i*2u, &v, 2u);
             }
         }
+        // Real canonical asset through SPKD3's nibble and planar escape format.
+        std::vector<char> nibble3(packed.begin(), packed.begin() + 136u);
+        nibble3[4] = '3';
+        nibble3.resize(136u + n / 2u);
+        std::vector<char> low, high;
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t bits;
+            std::memcpy(&bits, pay + i*2u, 2u);
+            const uint16_t zig = static_cast<uint16_t>((static_cast<uint32_t>(bits) << 1u) ^
+                (0u - (static_cast<uint32_t>(bits) >> 15u)));
+            const uint8_t symbol = static_cast<uint8_t>(std::min<uint16_t>(zig, 15u));
+            nibble3[136u + i/2u] = static_cast<char>(
+                static_cast<uint8_t>(nibble3[136u + i/2u]) | (symbol << ((i & 1u) * 4u)));
+            if (zig >= 15u) {
+                const uint16_t ext = zig - 15u;
+                low.push_back(static_cast<char>(ext & 255u));
+                high.push_back(static_cast<char>(ext >> 8u));
+            }
+        }
+        nibble3.insert(nibble3.end(), low.begin(), low.end());
+        nibble3.insert(nibble3.end(), high.begin(), high.end());
+        const size_t off3 = spk::restore_delta_spectra(nibble3, "canonical nibble fixture");
+        const bool same_npy3 = off3 == 8u && nibble3.size() == bytes.size()+off3 &&
+            std::memcmp(nibble3.data()+off3, bytes.data(), bytes.size()) == 0;
+        ok &= same_npy3;
+        if (same_npy3) std::puts("NIBBLE_SPECTRA_RESTORED: identical NPY bytes");
+
         auto rejected_delta = [&](std::vector<char> corrupt) {
             try { (void)spk::restore_delta_spectra(corrupt, "corrupt"); return false; }
             catch (const std::runtime_error&) { return true; }

@@ -26,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.argentroom.app.R
 import com.argentroom.app.masks.LocalAdjustment
+import com.argentroom.app.masks.hasSemantic
 import com.argentroom.app.masks.MaskComponent.Radial
 import com.argentroom.app.silverphase.LocalSpReduceMotion
 import com.argentroom.app.silverphase.rememberSpHaptics
@@ -37,6 +38,7 @@ internal typealias RadialEdit = (Radial) -> Radial
 internal fun List<LocalAdjustment>.editRadial(index: Int, transform: RadialEdit): List<LocalAdjustment> {
     val adjustment = getOrNull(index) ?: return this
     val mask = adjustment.mask
+    if (mask.hasSemantic) return this
     val old = mask.components.firstOrNull()?.shape as? Radial ?: return this
     val next = mask.withPrimaryShape(transform(old))
     if (next === mask) return this

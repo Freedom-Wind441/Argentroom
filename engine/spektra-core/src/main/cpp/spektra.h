@@ -528,8 +528,11 @@ typedef struct {
      * Each piece falls back to the exact code when an option it does not model is on.
      * The app sets it unless Settings > "Exact export" is on. */
     int32_t fast_render;
-    /* Explicit tail pad (see reserved_tail_pad0). Always 0; never read. */
-    int32_t reserved_tail_pad2;
+    /* Consumes the former explicit zero tail pad, preserving the ABI size
+     * and all field offsets. Legacy callers set zero and retain fixed gate crop.
+     * Nonzero fits an upright single exposure into the selected film's gate
+     * dimensions without trimming the source composition. */
+    int32_t overscan_preserve_composition;
 } spk_params;
 
 /* Initialise `p` to the physical defaults that mirror a default-constructed

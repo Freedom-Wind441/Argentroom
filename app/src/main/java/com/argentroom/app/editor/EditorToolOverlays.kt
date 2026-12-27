@@ -4,6 +4,8 @@
  */
 package com.argentroom.app.editor
 
+import com.argentroom.app.masks.hasSemantic
+
 import com.argentroom.app.R
 import com.argentroom.app.*
 import com.argentroom.app.diagnostics.*
@@ -56,8 +58,10 @@ internal fun EditorToolOverlays(
             onConfirm = { updated ->
                 val maskIndex = toolVm.current.maskIndex
                 val list = state.localAdjustments.toMutableList()
-                list[maskIndex] = list[maskIndex].copy(mask = updated)
-                state.localAdjustments = list
+                if (list.getOrNull(maskIndex)?.mask?.hasSemantic == false) {
+                    list[maskIndex] = list[maskIndex].copy(mask = updated)
+                    state.localAdjustments = list
+                }
                 toolVm.onAction(EditorToolAction.CloseMaskGeometry)
                 previewTick++
             },
@@ -110,7 +114,12 @@ internal fun EditorToolOverlays(
                     }
                 } else {
                     val list = state.localAdjustments.toMutableList()
-                    val m = list[tool.maskIndex].mask
+                    val old = list.getOrNull(tool.maskIndex)
+                    if (old == null || old.mask.hasSemantic) {
+                        toolVm.onAction(EditorToolAction.CloseSample)
+                        return@PixelSampleOverlay
+                    }
+                    val m = old.mask
                     val nm = if (tool.sampleLuminance) {
                         m.copy(luminanceRange = com.argentroom.app.masks.LuminanceRange.fromSample(r, g, b))
                     } else {

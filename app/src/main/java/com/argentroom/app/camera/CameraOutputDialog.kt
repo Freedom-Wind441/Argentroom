@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.argentroom.app.R
+import com.argentroom.app.camera.maxraw.RawSize
 import com.argentroom.app.silverphase.LocalSpReduceMotion
 import com.argentroom.app.silverphase.SpMotion
 import com.argentroom.app.ui.EnhancedSlider
@@ -66,11 +67,20 @@ private val cameraFormats = listOf(
 internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: CameraPixelLimit, availablePixels: Long,
     separatelyAdvertisedRawPixels: Long? = null,
     boundResolution: android.util.Size? = null,
+    maxRawChoices: List<RawSize> = emptyList(),
+    maxRawUnavailableReason: String? = null,
+    selectedMaxRaw: RawSize? = null,
+    rawCropFactor: Float = 1f,
+    squareCapture: Boolean = false,
+    onMaxRawChange: ((RawSize?) -> Unit)? = null,
     savedSetups: List<CameraSavedSetup> = emptyList(),
     onSavedSetupsChange: ((List<CameraSavedSetup>) -> Unit)? = null,
     onDismiss: () -> Unit, onApply: (CameraOutputPreset?, CameraPixelLimit) -> Unit) {
     var draft by remember(current) { mutableStateOf(current ?: CameraOutputPreset()) }
     var limit by remember(pixelLimit) { mutableStateOf(pixelLimit) }
+    var maxReadoutDraft by remember(selectedMaxRaw) { mutableStateOf(selectedMaxRaw) }
+    val selectedReadout = maxReadoutDraft?.takeIf { it in maxRawChoices }
+    val effectiveAvailable = selectedReadout?.let { cameraCropPixels(it.width,it.height,rawCropFactor,squareCapture) } ?: availablePixels
     val reduce = LocalSpReduceMotion.current
     var naming by rememberSaveable { mutableStateOf(false) }
     var setupName by rememberSaveable { mutableStateOf("") }
@@ -86,7 +96,7 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
         text = {
             Column(Modifier.fillMaxWidth().heightIn(max = (availableHeight * .70f).coerceIn(140.dp, 540.dp)).imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CameraOutputReceipt(draft, limit, availablePixels)
+                CameraOutputReceipt(draft, limit, effectiveAvailable)
                 if (onSavedSetupsChange != null) {
                     Text(stringResource(R.string.camera_output_setups_title), style = MaterialTheme.typography.titleSmall)
                     Text(stringResource(R.string.camera_output_setups_note), style = MaterialTheme.typography.bodySmall,
@@ -147,8 +157,26 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     Text(stringResource(R.string.camera_independent_sensor_mode, it / 1_000_000),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (onMaxRawChange != null && maxRawChoices.isEmpty() && separatelyAdvertisedRawPixels != null) {
+                    Text(stringResource(if (maxRawUnavailableReason == "grouped_cfa")
+                        R.string.camera_max_raw_grouped else R.string.camera_max_raw_unavailable),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (onMaxRawChange != null && maxRawChoices.isNotEmpty()) {
+                    Text(stringResource(R.string.camera_max_raw_title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.camera_max_raw_note), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = selectedReadout == null, onClick = { maxReadoutDraft = null },
+                            label = { Text(stringResource(R.string.camera_max_raw_normal)) })
+                        for (choice in maxRawChoices) FilterChip(
+                            selected = selectedReadout == choice, onClick = { maxReadoutDraft = choice },
+                            label = { Text("${choice.width} × ${choice.height} · ${choice.pixels / 1_000_000} MP") },
+                        )
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (choice in (CameraPixelLimit.available(availablePixels) + limit).distinct().sortedBy { it.ordinal }) {
+                    for (choice in (CameraPixelLimit.available(effectiveAvailable) + limit).distinct().sortedBy { it.ordinal }) {
                         FilterChip(selected = choice == limit, onClick = { limit = choice },
                             label = { Text(when (choice) {
                                 CameraPixelLimit.MP12 -> "12 MP"
@@ -164,7 +192,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                 AnimatedVisibility(draft.filmEdge, enter = SpMotion.revealPanel(reduce), exit = SpMotion.hidePanel(reduce)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.sp_edge_format), style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.camera_output_format_note), style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(if (draft.preserveComposition) R.string.camera_output_fit_note
+                            else R.string.camera_output_format_note), style = MaterialTheme.typography.bodySmall)
+                        CaptureOutputSwitch(stringResource(R.string.camera_output_fit),
+                            draft.preserveComposition) { draft = draft.copy(preserveComposition = it) }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             cameraFormats.forEach { (id, label) ->
                                 FilterChip(selected = id == draft.format, onClick = { edgeChange(draft.copy(format = id)) },
@@ -182,6 +213,11 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                             { draft = draft.copy(leaks = it) }, step = 0f, decimals = 2, default = 0f)
                     }
                 }
+                CaptureOutputSwitch(stringResource(R.string.camera_output_jpeg_hdr), draft.reconstructJpegHdr) {
+                    draft = draft.copy(reconstructJpegHdr = it)
+                }
+                Text(stringResource(R.string.camera_output_jpeg_hdr_note), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(R.string.camera_output_stamp_title), style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(CameraStamp.NONE to R.string.frame_caption_none,
@@ -216,10 +252,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     EnhancedSlider(stringResource(R.string.camera_output_headroom), ev, 0f..8f,
                         { draft = draft.copy(headroomEv = it) }, step = 0f, decimals = 2, default = 4f)
                 }
-                StudioQuietButton(onClick = { onApply(null, limit) }) { Text(stringResource(R.string.camera_output_inherit)) }
+                StudioQuietButton(onClick = { onMaxRawChange?.invoke(selectedReadout); onApply(null, limit) }) { Text(stringResource(R.string.camera_output_inherit)) }
             }
         },
-        confirmButton = { StudioButton(onClick = { onApply(draft, limit) }, enabled = draft.valid()) {
+        confirmButton = { StudioButton(onClick = { onMaxRawChange?.invoke(selectedReadout); onApply(draft, limit) }, enabled = draft.valid()) {
             Text(stringResource(R.string.camera_output_apply))
         } },
         dismissButton = { StudioQuietButton(onClick = onDismiss) { Text(stringResource(R.string.editor_cancel)) } },

@@ -64,6 +64,7 @@ internal data class CameraShotSettings(
             rawFraming.fullSizes.forEach { (w, h) -> put(org.json.JSONArray().put(w).put(h)) }
         })
         put("rawFocalMm", rawFraming.expectedFocalMm?.toDouble() ?: JSONObject.NULL)
+        if (rawFraming.strictFocalMatch) put("rawStrictFocal", true)
     }.toString()
 
     companion object {
@@ -77,7 +78,7 @@ internal data class CameraShotSettings(
             val outputPreset = if (version == 1) null else {
                 require(json.has("outputPreset"))
                 if (json.isNull("outputPreset")) null else
-                    CameraOutputPreset.decode(json.getJSONObject("outputPreset")) ?: return null
+                    CameraOutputPreset.decode(json.getJSONObject("outputPreset"), legacyPreserveComposition = false) ?: return null
             }
             val quality = json.getInt("quality")
             require(quality in 1..100)
@@ -97,6 +98,7 @@ internal data class CameraShotSettings(
                         List(array.length()) { i -> array.getJSONArray(i).let { it.getInt(0) to it.getInt(1) } }
                     },
                     if (json.isNull("rawFocalMm")) null else json.getDouble("rawFocalMm").toFloat(),
+                    json.optBoolean("rawStrictFocal", false),
                 ) else CameraRawFraming(),
             ).also { require(outputPreset == null || outputPreset.outputFrame() == it.frame) }
         }.getOrNull()
