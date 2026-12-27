@@ -114,7 +114,7 @@
       "name": "iphone12pro.dng",
       "make": "Apple",
       "model": "iPhone 12 Pro",
-      "mode": "8-bit preview; actual selected 12-bit companded LinearRaw/LJ92, presently refused by v1 precision contract",
+      "mode": "8-bit embedded preview; genuine 12-bit companded LinearRaw/LJ92, explicitly distinguished from unmodified Bayer RAW",
       "licence": "CC0-1.0",
       "url": "https://raw.pixls.us/getfile.php/4264/nice/Apple%20-%20iPhone%2012%20Pro%20-%208bit%20%284%3A3%29.DNG",
       "sha256": "e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2"

@@ -29,6 +29,8 @@ typedef struct {
     double frame_fog,frame_leaks;
     /* All full Android recipes must be preserved separately. The portable
      * native subset must not be advertised as identical to their render. */
+    int32_t crop_active;
+    double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
     int32_t has_unmapped_geometry,has_unmapped_masks,has_unmapped_stamp;
 } ARCameraProjectInfo;
 

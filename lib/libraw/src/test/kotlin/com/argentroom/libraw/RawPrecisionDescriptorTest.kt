@@ -42,6 +42,38 @@ class RawPrecisionDescriptorTest {
     }
 
     @Test
+    fun `ordinary iPhone ProRAW precision v2 retains stored and linearized domains`() {
+        // Matches measured metadata from the CC0 iPhone 12 Pro specimen.
+        val words = validWords().copyOf(138).apply {
+            this[0] = RawPrecisionDescriptor.COMPANDED_VERSION
+            this[2] = 12
+            this[3] = 11
+            this[6] = RawPacking.LINEARIZED_LOSSLESS.code
+            this[7] = RawPixelLayout.LINEAR.code
+            this[9] = 0
+            this[16] = 0
+            repeat(4) { this[88 + it] = 65535 }
+            this[92] = 0
+            repeat(4) { this[93 + it] = 0 }
+            this[131] = 7
+            this[134] = 0
+            this[135] = 0
+            this[136] = 65535
+            this[137] = 1455
+        }
+        val descriptor = RawPrecisionDescriptor.fromNative(words, floatArrayOf(0f, 1f))
+        assertTrue(descriptor.isCompanded)
+        assertEquals(false, descriptor.isLossy)
+        assertEquals(12, descriptor.declaredBitsPerSample)
+        assertEquals(11, descriptor.effectiveBitsPerSample)
+        assertEquals(16, descriptor.processedBitsPerSample)
+        assertEquals(65535L, descriptor.linearizedMaximum)
+        assertEquals(1455, descriptor.linearizationDistinctValues)
+        assertEquals(listOf(65535L, 65535L, 65535L), descriptor.whiteLevels)
+        assertEquals(7, descriptor.containerCompression)
+    }
+
+    @Test
     fun `rounded fractional DNG black level provenance crosses JNI (#271)`() {
         val descriptor = RawPrecisionDescriptor.fromNative(
             validWords().apply { this[14] = 4 },

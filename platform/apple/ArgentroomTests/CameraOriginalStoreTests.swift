@@ -43,7 +43,42 @@ final class CameraOriginalStoreTests:XCTestCase{
         let jpeg=Data([0xff,0xd8,0xff,0xe0])
         XCTAssertTrue(CameraSource.jpeg.matchesContainer(jpeg))
         XCTAssertFalse(CameraSource.bayerRAW.matchesContainer(jpeg))
+        XCTAssertFalse(CameraSource.appleProRAW.matchesContainer(jpeg))
+        XCTAssertEqual(CameraSource.appleProRAW.title,"ProRAW")
+        XCTAssertTrue(CameraSource.appleProRAW.isRaw)
         XCTAssertTrue(CameraSource.bayerRAW.matchesContainer(Data([0x49,0x49,0x2a,0x00])))
+        XCTAssertTrue(CameraSource.appleProRAW.matchesContainer(Data([0x49,0x49,0x2a,0x00])))
         XCTAssertFalse(CameraSource.jpeg.matchesContainer(Data([0x49,0x49,0x2a,0x00])))
+    }
+    func testRealProRAWOriginalAndCurrentPrecisionRoute()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"iphone12pro",withExtension:"dng",subdirectory:"Fixtures"))
+        let original=try Data(contentsOf:fixture)
+        let url=try CameraOriginalStore.preserve(original,source:.appleProRAW,directory:root)
+        XCTAssertEqual(url.pathExtension,"dng");XCTAssertEqual(try Data(contentsOf:url),original)
+        let doc=try RawDocument.importFile(url)
+        XCTAssertEqual(doc.sha256,"e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2")
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let engine=try NativeRenderer(directory:assets)
+        let decoded=try await engine.decodeRaw(doc,preview:true,pixelCeiling:500_000)
+        XCTAssertEqual(decoded.info.stored_bits,12);XCTAssertEqual(decoded.info.linearization_distinct_values,1455)
+        XCTAssertEqual(decoded.info.effective_bits,11);XCTAssertEqual(decoded.info.processed_bits,16)
+        XCTAssertEqual(decoded.info.packing,7);XCTAssertEqual(decoded.info.pixel_layout,3)
+        let raw=try await engine.reference(decoded)
+        let calibrated=try await engine.decodeRaw(doc,preview:true,pixelCeiling:500_000,
+            settings:RawImportSettings(mode:.calibratedDng))
+        let untouched=try await engine.reference(calibrated)
+        // Experimental dual-illuminant Bayer calibration does not apply to a fused linear DNG.
+        XCTAssertEqual(raw.pixels,untouched.pixels)
+        let developed=try await engine.renderRaw(decoded,recipe:Recipe())
+        XCTAssertNotEqual(raw.pixels,developed.pixels)
+        let full=try await engine.decodeRaw(doc,preview:false,pixelCeiling:3_000_000)
+        XCTAssertEqual(full.info.width,3024);XCTAssertEqual(full.info.height,4032)
+        XCTAssertEqual(full.info.half_size_requested,0)
+        let final=try await engine.renderRaw(full,recipe:Recipe())
+        XCTAssertLessThanOrEqual(final.width*final.height,3_000_000)
+        XCTAssertFalse(try final.jpeg().isEmpty)
+        XCTAssertEqual(try Data(contentsOf:url),original)
     }
 }

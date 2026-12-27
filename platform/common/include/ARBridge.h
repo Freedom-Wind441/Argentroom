@@ -31,6 +31,10 @@ typedef struct {
     const char* frame_format;
     float frame_fog;             /* 0..4 */
     float frame_leaks;           /* 0..4 */
+    // The same crop coordinates as Android: center uses the corresponding
+    // source axis, size uses the longest source edge, upright source space.
+    int32_t crop_active;
+    float crop_center_x,crop_center_y,crop_size_x,crop_size_y;
 } AROptions;
 
 typedef struct {
@@ -45,6 +49,10 @@ typedef struct {
 ARContext* ar_create(const char* assets_directory);
 void ar_destroy(ARContext* context);
 void ar_default_options(AROptions* options);
+/* Exact shared engine crop box for UI/reference presentation. */
+int32_t ar_crop_rect(int32_t width,int32_t height,float cx,float cy,float sx,float sy,
+                     int32_t* x,int32_t* y,int32_t* crop_width,int32_t* crop_height);
+
 ARCancel* ar_cancel_create(void);
 void ar_cancel_request(ARCancel* cancel);
 void ar_cancel_destroy(ARCancel* cancel);
@@ -82,6 +90,7 @@ typedef struct {
     int32_t compression;
     int32_t half_size_requested, subsample_step;
     int32_t decode_status, libraw_code;
+    int32_t stored_bits,linearized_maximum,linearization_distinct_values;
 } ARRawInfo;
 typedef struct {
     int32_t preview;            /* half-size proxy; never used for an export */
@@ -90,6 +99,11 @@ typedef struct {
     int32_t white_balance;      /* 0 AsShot, 1 Daylight, 2 Tungsten, 3 Custom, 4 experimental calibrated DNG */
     double temperature_k, tint;
     uint64_t admitted_bytes;    /* caller measured budget, zero = conservative native baseline */
+    // If present, preview/export limits describe real retained crop pixels,
+    // with separate finite full-frame source ceilings.
+    int32_t crop_active;
+    float crop_size_x,crop_size_y;
+
 } ARRawOptions;
 int32_t ar_raw_available(void);
 /* Immutable decoded linear buffer. Reuse the same proxy across recipe changes;
@@ -102,6 +116,10 @@ int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const ARO
 /* Colour-managed SDR reference to the actual decoded scene-linear pixels,
  * not an embedded JPEG or camera-rendered original. */
 int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage* output);
+/* Same input-reference transform over only the actual cropped coordinates;
+ * no full-frame RGBA allocation merely to display a small selected region. */
+int32_t ar_linear_raw_reference_crop(const ARLinearRaw* raw,const AROptions* crop,
+                                     ARCancel* cancel,ARImage* output);
 void ar_default_raw_options(ARRawOptions* options);
 /* Actual linear ProPhoto RAW decode, without a JPEG/8-bit intermediary.
  * Both descriptors remain caller-owned. Open a fresh source_fd for each call

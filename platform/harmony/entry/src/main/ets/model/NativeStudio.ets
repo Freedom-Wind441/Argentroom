@@ -41,6 +41,7 @@ export interface Document {
   retainedCapture: boolean;
   portable?: CameraProjectProjection;
   portableNote?: string;
+  portableID?: string;
 }
 export interface CaptureEntry {
   id: string;
@@ -107,6 +108,8 @@ export class NativeStudio {
   private root = '';
   private prepared = false;
   private projects: CameraProjects;
+  private cropRaster?: Raster;
+  private cropRasterKey: string = '';
   constructor(context: common.UIAbilityContext) { this.context = context; this.projects=new CameraProjects(context.filesDir); }
   async prepare(): Promise<Materials> {
     const rm = this.context.resourceManager;
@@ -178,7 +181,7 @@ export class NativeStudio {
   }
   private projectDocument(doc: PortableCameraDocument): Document {
     return { path:doc.path,name:doc.manifest.sourceName,sha256:doc.manifest.sourceSha256,
-      raw:doc.manifest.raw,retainedCapture:false,portable:doc.manifest,portableNote:this.projects.compatibility(doc.manifest) };
+      raw:doc.manifest.raw,retainedCapture:false,portable:doc.manifest,portableNote:this.projects.compatibility(doc.manifest),portableID:doc.id };
   }
   async listCaptured(): Promise<CaptureEntry[]> {
     const dir = this.context.filesDir + '/camera-originals';
@@ -244,7 +247,18 @@ export class NativeStudio {
     if (document && !document.retainedCapture && document.path.startsWith(this.context.filesDir + '/originals/') && fileIo.accessSync(document.path)) {
       fileIo.unlinkSync(document.path);
     }
-    if (document) { native.releasePreview(); }
+    if (document) { native.releasePreview();this.cropRaster=undefined;this.cropRasterKey=''; }
+  }
+  async copyOriginalProject(document: Document): Promise<boolean> {
+    const id=document.portableID;
+    if (!id || !document.portable) { return false; }
+    const options=new picker.DocumentSaveOptions();
+    options.newFileNames=[document.portable.sourceName.replace(/\.(dng|jpg)$/,'.argentroom')];
+    const chooser=new picker.DocumentViewPicker(this.context);
+    const results=await chooser.save(options);
+    if (results.length!==1) { return false; }
+    await this.projects.exportOriginal(id,results[0]);
+    return true;
   }
   async saveOriginal(document: Document): Promise<boolean> {
     // An explicit system chooser grants write access to exactly one new file.
@@ -276,7 +290,7 @@ export class NativeStudio {
       return true;
     } finally { fileIo.closeSync(source); }
   }
-  async decodeSDR(document: Document, cap: number, edge: number): Promise<Raster> {
+  async decodeSDR(document: Document, cap: number, edge: number, crop?:Recipe, preview:boolean=false): Promise<Raster> {
     if (document.raw) { throw new Error('RAW 必须进原始传感器解码路径'); }
     const src = fileIo.openSync(document.path, fileIo.OpenMode.READ_ONLY);
     const decoder = image.createImageSource(src.fd);
@@ -297,6 +311,17 @@ export class NativeStudio {
         try { orientationValue = await decoder.getImageProperty(image.PropertyKey.ORIENTATION); } catch (_e) {}
       }
       const orientation = jpegOrientation(orientationValue);
+      const rotated=orientation.clockwise===90||orientation.clockwise===270;
+      let sourceCap=cap;
+      if (crop?.cropActive) {
+        const box=native.cropRect(rotated?height:width,rotated?width:height,
+          crop.cropCenterX??0.5,crop.cropCenterY??0.5,crop.cropSizeX??0.7,crop.cropSizeY??0.5);
+        sourceCap=preview?12_000_000:24_000_000;
+        const long=Math.max(width,height);
+        ratio=Math.min(1,Math.sqrt(cap/(box.width*box.height)),edge/Math.max(box.width,box.height),
+          Math.sqrt(sourceCap/(width*height)),(preview?4096:16000)/long);
+        if (ratio<1) { ratio=Math.max(1/long,ratio-1/long); }
+      }
       const pixel = await decoder.createPixelMap({
         desiredSize: { width: Math.max(1, Math.floor(width * ratio)), height: Math.max(1, Math.floor(height * ratio)) },
         desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
@@ -337,10 +362,17 @@ export class NativeStudio {
           throw new Error('系统未提供约定的 RGBA 像素格式');
         }
         width = meta.size.width; height = meta.size.height;
+        if (crop?.cropActive) {
+          const actual=native.cropRect(width,height,crop.cropCenterX??0.5,crop.cropCenterY??0.5,
+            crop.cropSizeX??0.7,crop.cropSizeY??0.5);
+          if (actual.width*actual.height>cap || Math.max(actual.width,actual.height)>edge) {
+            throw new Error('实际裁切尺寸超过输出上限，请选择稍小尺寸');
+          }
+        }
         const compactBytes = width * height * 4;
         const storedBytes = pixel.getPixelBytesNumber();
         const stride = pixel.getBytesNumberPerRow();
-        if (width <= 0 || height <= 0 || width * height > cap || storedBytes > compactBytes + height * 4096 ||
+        if (width <= 0 || height <= 0 || width * height > sourceCap || storedBytes > compactBytes + height * 4096 ||
           (storedBytes !== compactBytes && (stride < width * 4 || stride * height !== storedBytes))) {
           throw new Error('输入像素格式或尺寸不受支持');
         }
@@ -411,8 +443,17 @@ export class NativeStudio {
     if (document.raw) {
       return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference);
     }
-    const raster = preview && cached ? cached : await this.decodeSDR(document, cap, preview ? 1400 : 9000);
-    return await native.renderRgba(raster.rgba, raster.width, raster.height, recipe, raster.encoding ?? 0);
+    let raster:Raster;
+    if (preview && recipe.cropActive) {
+      const key=document.path+':'+String(recipe.cropSizeX)+':'+String(recipe.cropSizeY)+':'+String(cap);
+      if (this.cropRaster && key===this.cropRasterKey) { raster=this.cropRaster; }
+      else {
+        raster=await this.decodeSDR(document,cap,1400,recipe,true);
+        this.cropRaster=raster;this.cropRasterKey=key;
+      }
+    } else if (preview && cached) { raster=cached;this.cropRaster=undefined;this.cropRasterKey=''; }
+    else { raster=await this.decodeSDR(document,cap,preview?1400:9000,recipe,preview); }
+    return await native.renderRgba(raster.rgba,raster.width,raster.height,recipe,raster.encoding??0,preview&&includeReference);
   }
   cancel(): void { native.cancel(); }
   async saveToGallery(result: RenderResult, onStage: (stage: string) => void): Promise<void> {

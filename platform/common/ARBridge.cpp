@@ -3,6 +3,7 @@
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
+#include "runtime/stages/crop_resize.h"
 #if defined(AR_ENABLE_RAW)
 #include "raw_decoder.h"
 #endif
@@ -19,6 +20,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 struct ARProfileMeta { bool positive,monochrome; std::string targetPrint; };
 struct ARContext {
@@ -119,6 +123,20 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
     p.camera_tone_blacks=o.camera_blacks;
     p.gpu_export=SPK_GPU_EXPORT_OFF;
     int32_t expected_w=source.width,expected_h=source.height;
+    if(o.crop_active){
+        const double center[]={o.crop_center_x,o.crop_center_y};
+        const double size[]={o.crop_size_x,o.crop_size_y};
+        for(int i=0;i<2;++i)if(!std::isfinite(center[i])||center[i]<0||center[i]>1||
+            !std::isfinite(size[i])||size[i]<=0||size[i]>1)
+            return fail(SPK_ERR_BAD_ARGS,"invalid crop geometry");
+        int x=0,y=0;
+        spk::crop_box(source.height,source.width,center,size,&y,&x,&expected_h,&expected_w);
+        if(expected_h<1||expected_w<1)return fail(SPK_ERR_BAD_ARGS,"crop is smaller than one actual source pixel");
+        // Let the shared engine meter the uncropped input first, then crop.
+        // Never pre-crop and thereby change exposure metering or grain scale.
+        p.crop=1;p.crop_center[0]=o.crop_center_x;p.crop_center[1]=o.crop_center_y;
+        p.crop_size[0]=o.crop_size_x;p.crop_size[1]=o.crop_size_y;
+    }
     if(o.frame_format&&*o.frame_format){
         if(!id_ok(o.frame_format)||!std::isfinite(o.frame_fog)||o.frame_fog<0||o.frame_fog>4||
            !std::isfinite(o.frame_leaks)||o.frame_leaks<0||o.frame_leaks>4)
@@ -128,7 +146,11 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         p.overscan_preserve_composition=1;
         p.overscan_fog=o.frame_fog;
         p.overscan_leaks=o.frame_leaks;
-        auto rc=spk_query_film_edge_canvas(context->engine,&p,source.width,source.height,&expected_w,&expected_h);
+        // The canvas predictor accepts prepared scene dimensions only.
+        // Preserve real engine crop for the render, but query the crop's size.
+        spk_params canvas=p;canvas.crop=0;
+        const int32_t scene_w=expected_w,scene_h=expected_h;
+        auto rc=spk_query_film_edge_canvas(context->engine,&canvas,scene_w,scene_h,&expected_w,&expected_h);
         if(rc!=SPK_OK)return fail(rc,spk_last_error_message());
         if(expected_w<1||expected_h<1||uint64_t(expected_w)*expected_h>max_pixels)
             return fail(SPK_ERR_OOM,"physical film edge exceeds the current 24 MP canvas limit; choose a smaller source size");
@@ -171,6 +193,15 @@ ARContext* ar_create(const char* dir) {
 void ar_destroy(ARContext* c){delete c;}
 void ar_default_options(AROptions* o){
     if(o)*o=AROptions{"fujifilm_velvia_100",nullptr,0.f,0.f,1.f,4.f,1,0,1,0.f,0.f,0.f,0.f,nullptr,0.f,0.f};
+}
+int32_t ar_crop_rect(int32_t w,int32_t h,float cx,float cy,float sx,float sy,
+                     int32_t* x,int32_t* y,int32_t* cw,int32_t* ch){
+    if(!x||!y||!cw||!ch||w<1||h<1||w>20000||h>20000)return SPK_ERR_BAD_ARGS;
+    const double center[]={cx,cy},size[]={sx,sy};
+    for(int i=0;i<2;++i)if(!std::isfinite(center[i])||center[i]<0||center[i]>1||
+        !std::isfinite(size[i])||size[i]<=0||size[i]>1)return SPK_ERR_BAD_ARGS;
+    spk::crop_box(h,w,center,size,y,x,ch,cw);
+    return (*cw>0&&*ch>0)?SPK_OK:SPK_ERR_BAD_ARGS;
 }
 ARCancel* ar_cancel_create(){return new(std::nothrow) ARCancel;}
 void ar_cancel_request(ARCancel* c){if(c)c->cancelled.store(true,std::memory_order_relaxed);}
@@ -305,15 +336,40 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
         argentroom::DecodeOptions d;
         d.whiteBalance=static_cast<argentroom::WhiteBalanceMode>(raw->white_balance);
         d.temperatureK=raw->temperature_k;d.tint=raw->tint;
-        d.halfSize=raw->preview!=0;
-        d.maxLongEdge=d.halfSize?raw->edge_ceiling:0;
+        const double extent=raw->crop_active?std::max(raw->crop_size_x,raw->crop_size_y):1.;
+        if(raw->crop_active&&(!std::isfinite(raw->crop_size_x)||!std::isfinite(raw->crop_size_y)||
+            raw->crop_size_x<=0||raw->crop_size_x>1||raw->crop_size_y<=0||raw->crop_size_y>1))
+            return fail(SPK_ERR_BAD_ARGS,"invalid RAW crop extent");
+        // A deep crop needs genuine source samples. Use a real full decode
+        // for deep preview, never upscale a small half-size proxy.
+        d.halfSize=raw->preview!=0&&extent>.4;
+        d.maxLongEdge=d.halfSize?(raw->crop_active?static_cast<int>(std::min(4096.,std::ceil(raw->edge_ceiling/extent))):raw->edge_ceiling):0;
         d.cancelFlag=cancel?&cancel->cancelled:nullptr;
         d.inputScratchFd=scratch_fd;d.admittedBytes=raw->admitted_bytes;
+        // Deep preview may exceed a particular device's qualified full
+        // sensor budget. Retry only a normal memory rejection with the real
+        // half-size RAW path, on a seekable regular source and a verified
+        // private emptyable scratch. Never retry export with reduced RAW.
+        const off_t origin=lseek(source_fd,0,SEEK_CUR);
         auto r=argentroom::decodeFromFd(source_fd,d);
+        if(!r.ok&&raw->preview&&raw->crop_active&&!d.halfSize&&
+            r.status==argentroom::SFRAW_ERR_NO_MEMORY&&!cancelled(cancel)&&origin>=0){
+            struct stat sourceStat{},scratchStat{};
+            if(fstat(source_fd,&sourceStat)==0&&fstat(scratch_fd,&scratchStat)==0&&
+                S_ISREG(sourceStat.st_mode)&&S_ISREG(scratchStat.st_mode)&&scratchStat.st_nlink==0&&
+                !(sourceStat.st_dev==scratchStat.st_dev&&sourceStat.st_ino==scratchStat.st_ino)&&
+                (fcntl(scratch_fd,F_GETFL)&O_ACCMODE)==O_RDWR&&
+                lseek(source_fd,origin,SEEK_SET)==origin&&ftruncate(scratch_fd,0)==0&&lseek(scratch_fd,0,SEEK_SET)==0){
+                d.halfSize=true;d.maxLongEdge=int(std::min(4096.,std::ceil(raw->edge_ceiling/extent)));
+                r=argentroom::decodeFromFd(source_fd,d);
+            }
+        }
         if(info) *info=ARRawInfo{r.width,r.height,r.descriptor.effectiveBitsPerSample,
           r.descriptor.processedBitsPerSample,static_cast<int>(r.descriptor.pixelLayout),
           static_cast<int>(r.descriptor.packing),r.descriptor.containerCompression,
-          r.descriptor.halfSizeRequested?1:0,r.descriptor.outputSubsampleStep,r.status,r.librawCode};
+          r.descriptor.halfSizeRequested?1:0,r.descriptor.outputSubsampleStep,r.status,r.librawCode,
+          r.descriptor.declaredBitsPerSample,static_cast<int32_t>(r.descriptor.linearizedMaximum),
+          static_cast<int32_t>(r.descriptor.linearizationDistinctValues)};
         if(!r.ok){
             if(r.status==argentroom::SFRAW_ERR_CANCELLED)return fail(SPK_ERR_CANCELLED,r.error.c_str());
             if(r.status==argentroom::SFRAW_ERR_NO_MEMORY)return fail(SPK_ERR_OOM,r.error.c_str());
@@ -324,7 +380,44 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
         int w=r.width,h=r.height;
         double factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(w)*h)),
                                double(raw->edge_ceiling)/std::max(w,h)});
+        if(raw->crop_active){
+            double center[]={.5,.5},size[]={raw->crop_size_x,raw->crop_size_y};
+            int row,col,ch,cw;spk::crop_box(h,w,center,size,&row,&col,&ch,&cw);
+            if(cw<1||ch<1)return fail(SPK_ERR_BAD_ARGS,"crop has no source pixels");
+            const double budget=raw->preview?12'000'000.:double(max_pixels);
+            const int edge=raw->preview?4096:16000;
+            factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(cw)*ch)),
+                       double(raw->edge_ceiling)/std::max(cw,ch),
+                       std::sqrt(budget/(double(w)*h)),double(edge)/std::max(w,h)});
+        }
         int nw=std::max(1,int(std::floor(w*factor))),nh=std::max(1,int(std::floor(h*factor)));
+        if(raw->crop_active){
+            const double center[]={.5,.5},size[]={raw->crop_size_x,raw->crop_size_y};
+            auto retained=[&](int width,int height){
+                int row,col,ch,cw;spk::crop_box(height,width,center,size,&row,&col,&ch,&cw);
+                return std::pair<int,int>(cw,ch);
+            };
+            auto fits=[&](int width,int height) {
+                const auto box=retained(width,height);
+                return uint64_t(box.first)*box.second<=uint64_t(raw->pixel_ceiling)&&
+                    std::max(box.first,box.second)<=raw->edge_ceiling;
+            };
+            if(!fits(nw,nh)){
+                // Integer crop rounding can overshoot a continuous scale by
+                // a pixel row/column. Find the largest actual admissible
+                // source size; never advertise a ceiling that we exceed.
+                double lo=0.,hi=factor;
+                for(int i=0;i<36;i++){
+                    double mid=(lo+hi)*.5;
+                    int x=std::max(1,int(std::floor(w*mid))),y=std::max(1,int(std::floor(h*mid)));
+                    if(fits(x,y))lo=mid;else hi=mid;
+                }
+                nw=std::max(1,int(std::floor(w*lo)));nh=std::max(1,int(std::floor(h*lo)));
+            }
+            const auto actual=retained(nw,nh);
+            if(actual.first<1||actual.second<1||!fits(nw,nh))
+                return fail(SPK_ERR_BAD_ARGS,"crop cannot fit the requested real pixel ceiling");
+        }
         // Fractional-area linear resampling, no source enlargement or proxy export.
         // Integrate the source pixel square over every destination footprint.
         if(nw!=w||nh!=h){
@@ -377,11 +470,18 @@ int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const ARO
 #endif
 }
 int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage* output){
+    return ar_linear_raw_reference_crop(raw,nullptr,cancel,output);
+}
+int32_t ar_linear_raw_reference_crop(const ARLinearRaw* raw,const AROptions* crop,ARCancel* cancel,ARImage* output){
     if(!output)return fail(SPK_ERR_BAD_ARGS,"missing reference output");
     *output=ARImage{};
 #if defined(AR_ENABLE_RAW)
     if(!raw||raw->width<1||raw->height<1)return fail(SPK_ERR_BAD_ARGS,"missing RAW buffer");
-    const size_t n=static_cast<size_t>(raw->width)*raw->height;
+    int32_t ox=0,oy=0,w=raw->width,h=raw->height;
+    if(crop&&crop->crop_active&&ar_crop_rect(raw->width,raw->height,crop->crop_center_x,crop->crop_center_y,
+        crop->crop_size_x,crop->crop_size_y,&ox,&oy,&w,&h))
+        return fail(SPK_ERR_BAD_ARGS,"invalid reference crop");
+    const size_t n=static_cast<size_t>(w)*h;
     if(n>max_pixels)return fail(SPK_ERR_OOM,"reference exceeds buffer limit");
     std::unique_ptr<uint8_t,decltype(&std::free)> rgba(static_cast<uint8_t*>(std::malloc(n*4)),&std::free);
     if(!rgba)return fail(SPK_ERR_OOM,"reference allocation failed");
@@ -389,19 +489,21 @@ int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage*
     // engine digital-intermediate route; simple SDR display encoding, no film.
     constexpr double prophoto_to_xyz[9]={0x1.986c226809d49p-1,0x1.14e3bcd35a857p-3,0x1.0068db8bac70fp-5,0x1.26e978d4fdf3bp-2,0x1.6c7e28240b780p-1,0x1.a36e2eb1c4333p-14,-0x1.529d8bce9dd8dp-60,-0x1.7d26869097f3bp-61,0x1.a6594af4f0d84p-1};
     const auto& m=spk::kXYZ_to_RGB[SPK_CS_SRGB];
-    for(size_t i=0;i<n;++i){
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+        const size_t i=static_cast<size_t>(y)*w+x;
+        const size_t src=static_cast<size_t>(y+oy)*raw->width+x+ox;
         if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"reference cancelled");
         double xyz[3]={};
-        for(int j=0;j<3;++j)for(int c=0;c<3;++c)xyz[j]+=prophoto_to_xyz[j*3+c]*raw->rgb[i*3+c];
+        for(int j=0;j<3;++j)for(int c=0;c<3;++c)xyz[j]+=prophoto_to_xyz[j*3+c]*raw->rgb[src*3+c];
         for(int j=0;j<3;++j){
             double v=0;for(int c=0;c<3;++c)v+=m[j*3+c]*xyz[c];
             rgba.get()[i*4+j]=display_byte(spk::srgb_cctf_encode(static_cast<float>(std::max(0.,v))));
         }
         rgba.get()[i*4+3]=255;
     }
-    *output=ARImage{rgba.release(),raw->width,raw->height,n*4};last_error.clear();return SPK_OK;
+    *output=ARImage{rgba.release(),w,h,n*4};last_error.clear();return SPK_OK;
 #else
-    (void)raw;(void)cancel;return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
+    (void)raw;(void)crop;(void)cancel;return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
 #endif
 }
 int32_t ar_render_raw_fd(ARContext* context,int32_t source_fd,int32_t scratch_fd,

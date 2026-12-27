@@ -193,6 +193,11 @@ struct PrimaryImageInfo {
     bool metadataAmbiguous = false;
     bool unsafeForLibRawOpen = false;
     bool dependencyUnsafeForLibRawOpen = false;
+    bool qualifiedCompandedLinear = false;
+    std::size_t linearizationOffset = 0U;
+    std::uint32_t linearizationCount = 0U;
+    std::uint32_t linearizationMaximum = 0U;
+    std::uint32_t linearizationDistinct = 0U;
     bool hasBlackLevel = false;
     bool hasBlackLevelDelta = false;
     bool hasWhiteLevel = false;
@@ -251,6 +256,11 @@ struct IfdCandidate {
     uint32_t ifdOffset = 0U;
     uint32_t newSubfileType = 0;
     bool metadataAmbiguous = false;
+    bool qualifiedCompandedLinear = false;
+    std::size_t linearizationOffset = 0U;
+    std::uint32_t linearizationCount = 0U;
+    std::uint32_t linearizationMaximum = 0U;
+    std::uint32_t linearizationDistinct = 0U;
     bool hasBlackLevel = false;
     bool hasBlackLevelDelta = false;
     bool hasWhiteLevel = false;
@@ -320,6 +330,10 @@ struct ScanState {
 struct IfdDecode {
     IfdCandidate candidate;
     size_t bitsEntry = std::numeric_limits<size_t>::max();
+    size_t linearizationEntry = std::numeric_limits<size_t>::max();
+    uint32_t linearizationCount = 0U;
+    bool sawLinearization = false;
+    bool isDngLinearization = false;
     size_t sampleFormatEntry = std::numeric_limits<size_t>::max();
     size_t blackLevelEntry = std::numeric_limits<size_t>::max();
     size_t blackRepeatEntry = std::numeric_limits<size_t>::max();
@@ -679,6 +693,19 @@ inline void decodeBoundedIfdEntry(const Reader& r, size_t entry,
                 candidate.cfaLayout = static_cast<int>(r.u16(valueAt));
             }
             break;
+        case 0x0123:  // TIFF GrayResponseCurve (also followed by LibRaw)
+        case 0xC618:  // DNG LinearizationTable
+            if (!markOnce(&decoded.sawLinearization) || type != 3U ||
+                count < 2U || count > 65536U ||
+                !entryPayloadInBounds(r, entry, type, count, 65536U)) {
+                candidate.metadataAmbiguous = true;
+                state.unsafeIfdMetadataForLibRawOpen = true;
+            } else {
+                decoded.linearizationEntry = entry;
+                decoded.linearizationCount = count;
+                decoded.isDngLinearization = tag == 0xC618;
+            }
+            break;
         case 0xC619:  // BlackLevelRepeatDim
             if (!markOnce(&decoded.sawBlackRepeatDimensions) || type != 3U ||
                 count != 2U) {
@@ -843,11 +870,69 @@ inline void evaluateDependencySafety(const Reader& r, IfdDecode& decoded,
     }
     const bool qualifiedBits = candidate.bitsPerSample >= 8 &&
         candidate.bitsPerSample <= 16;
-    const std::uint32_t declaredMaximum = !qualifiedBits
+    const std::uint32_t codeMaximum = !qualifiedBits
         ? 0U
         : (candidate.bitsPerSample == 16
                ? 65535U
                : ((1U << candidate.bitsPerSample) - 1U));
+    std::uint32_t declaredMaximum = codeMaximum;
+    if (decoded.sawLinearization &&
+        decoded.linearizationEntry != std::numeric_limits<size_t>::max()) {
+        const uint32_t count = decoded.linearizationCount;
+        const size_t offset = count <= 2U ? decoded.linearizationEntry + 8U :
+            static_cast<size_t>(r.u32(decoded.linearizationEntry + 8U));
+        uint32_t previous = r.u16(offset), distinct = 1U;
+        bool monotone = true, identity = previous == 0U;
+        for (uint32_t index = 1U; index < count; ++index) {
+            const uint32_t value = r.u16(offset + static_cast<size_t>(index) * 2U);
+            monotone = monotone && value >= previous;
+            identity = identity && value == index;
+            if (value != previous) ++distinct;
+            previous = value;
+        }
+        const bool fullTable = qualifiedBits && count == codeMaximum + 1U;
+        // Exact supported subset: RGB LinearRaw + lossless JPEG, explicit
+        // zero black, full table-domain white, no spatial or channel transform.
+        // The table may saturate, so count DISTINCT reconstructed values.
+        bool qualifies = decoded.isDngLinearization && fullTable && monotone && r.u16(offset)==0U &&
+            previous > codeMaximum && distinct >= 2U &&
+            candidate.photometric == 34892 &&
+            candidate.samplesPerPixel == 3 && candidate.compression == kLosslessJpeg &&
+            candidate.sampleFormat == 1 &&
+            candidate.blackRepeatRows == 1 && candidate.blackRepeatColumns == 1 &&
+            candidate.hasBlackLevel && decoded.blackLevelCount == 3U &&
+            !candidate.hasBlackLevelDelta && candidate.hasWhiteLevel &&
+            decoded.whiteLevelCount == 3U &&
+            integralUnsignedValuesInRange(r,decoded.blackLevelEntry,
+                 decoded.blackLevelType,decoded.blackLevelCount,0U);
+        if (qualifies) {
+            const uint32_t whiteBytes=static_cast<uint32_t>(tiffTypeWidth(decoded.whiteLevelType));
+            const size_t whiteOffset=whiteBytes*decoded.whiteLevelCount<=4U ?
+                decoded.whiteLevelEntry+8U :
+                static_cast<size_t>(r.u32(decoded.whiteLevelEntry+8U));
+            for(uint32_t channel=0;channel<3U;++channel){
+                const size_t at=whiteOffset+static_cast<size_t>(channel)*whiteBytes;
+                const uint32_t value=decoded.whiteLevelType==3U?r.u16(at):r.u32(at);
+                qualifies=qualifies && value==previous;
+            }
+        }
+        if (qualifies) {
+            candidate.qualifiedCompandedLinear=true;
+            candidate.linearizationOffset=offset;
+            candidate.linearizationCount=count;
+            candidate.linearizationMaximum=previous;
+            candidate.linearizationDistinct=distinct;
+            declaredMaximum=previous;
+        } else if (candidate.photometric == 34892 && !identity &&
+                   previous > count - 1U) {
+            // A decompanding-like LinearRaw table must satisfy this exact new
+            // contract. Keep the previous code-domain admission for other
+            // legitimate CFA/legacy tables rather than broadening a refusal
+            // to every unrelated valid DNG. Malformed table structure is still
+            // dependency-rejected above.
+            candidate.metadataAmbiguous=true;
+        }
+    }
     bool fractionalBlack = false;
     bool blackValuesUnsafe = candidate.hasBlackLevel &&
         (candidate.sampleFormat != 1 || !qualifiedBits ||
@@ -1303,6 +1388,11 @@ inline PrimaryImageInfo primaryImageInfoOf(const uint8_t* data, size_t len,
         selected->metadataAmbiguous;
     info.unsafeForLibRawOpen = info.unsafeForLibRawOpen ||
         selected->metadataAmbiguous;
+    info.qualifiedCompandedLinear=selected->qualifiedCompandedLinear;
+    info.linearizationOffset=selected->linearizationOffset;
+    info.linearizationCount=selected->linearizationCount;
+    info.linearizationMaximum=selected->linearizationMaximum;
+    info.linearizationDistinct=selected->linearizationDistinct;
     info.hasBlackLevel = selected->hasBlackLevel;
     info.hasBlackLevelDelta = info.hasBlackLevelDelta ||
         selected->hasBlackLevelDelta;
@@ -1923,7 +2013,12 @@ bool buildPrecisionDescriptor(
         value.blackLevelProvenance = source.hasBlackLevel
             ? RawLevelProvenance::DngMetadata
             : RawLevelProvenance::Unknown;
-        if (source.compression == dngsniff::kNone) {
+        if (source.qualifiedCompandedLinear) {
+            value.version=RawPrecisionDescriptor::kCompandedVersion;
+            value.packing=RawPacking::LinearizedLossless;
+            value.linearizedMaximum=source.linearizationMaximum;
+            value.linearizationDistinctValues=source.linearizationDistinct;
+        } else if (source.compression == dngsniff::kNone) {
             value.packing = source.bitsPerSample == 16
                 ? RawPacking::TiffWord16
                 : RawPacking::TiffPackedBits;
@@ -2102,6 +2197,7 @@ bool buildPrecisionDescriptor(
     }
 
     const std::uint32_t declaredMaximum =
+        source.qualifiedCompandedLinear ? source.linearizationMaximum :
         value.declaredBitsPerSample == 0
             ? std::numeric_limits<std::uint32_t>::max()
             : (value.declaredBitsPerSample == 16
@@ -2171,7 +2267,23 @@ bool buildPrecisionDescriptor(
                 static_cast<std::uint64_t>(value.whiteLevels[channel]) - black + 1U);
         }
     }
-    value.effectiveBitsPerSample = bitsRequired(largestSpan);
+    if (source.qualifiedCompandedLinear) {
+        const bool zeroBlack = value.blackLevelCommon == 0U &&
+            std::all_of(value.blackLevelChannels.begin(),
+                        value.blackLevelChannels.begin()+activeLevelChannels,
+                        [](std::uint32_t v){return v==0U;}) &&
+            value.blackPatternCount == 0U;
+        const bool fullWhite = std::all_of(value.whiteLevels.begin(),
+                         value.whiteLevels.begin()+activeLevelChannels,
+                         [&](std::uint32_t v){return v==source.linearizationMaximum;});
+        if (!zeroBlack || !fullWhite || activeLevelChannels!=3) {
+            *failure="DNG companded decoder levels disagree with the admitted table domain";
+            return false;
+        }
+        value.effectiveBitsPerSample=bitsRequired(source.linearizationDistinct);
+    }else{
+        value.effectiveBitsPerSample=bitsRequired(largestSpan);
+    }
     if (value.effectiveBitsPerSample <= 0 ||
         (value.declaredBitsPerSample != 0 &&
          value.effectiveBitsPerSample > value.declaredBitsPerSample)) {
@@ -2663,6 +2775,21 @@ public:
     }
 };
 
+bool decoderCurveMatchesSelectedTable(const LibRaw& raw,
+        const dngsniff::PrimaryImageInfo& source,const uint8_t* bytes,size_t size){
+    if (!source.qualifiedCompandedLinear) return true;
+    if(source.linearizationCount<2U||source.linearizationCount>65536U)return false;
+    const dngsniff::Reader table{bytes,size,source.bigEndian};
+    if(!table.in(source.linearizationOffset,
+                 static_cast<size_t>(source.linearizationCount)*2U))return false;
+    for(std::uint32_t i=0U;i<65536U;++i){
+        const std::uint32_t j=std::min(i,source.linearizationCount-1U);
+        if(raw.imgdata.color.curve[i]!=table.u16(
+                source.linearizationOffset+static_cast<size_t>(j)*2U))return false;
+    }
+    return true;
+}
+
 DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
                           const uint8_t* srcData, size_t srcLen,
                           std::chrono::steady_clock::time_point decodeStartedAt,
@@ -2688,6 +2815,9 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
         return precisionMetadataFailure(precisionFailure,
                                         precisionFailureStatus);
     }
+    if (!decoderCurveMatchesSelectedTable(raw,source,srcData,srcLen))
+        return precisionMetadataFailure(
+            "DNG selected linearization table differs from decoder curve after identify");
     if (!postIdentifyLinearRawColorIsQualified(raw, source)) {
         return precisionMetadataFailure(
             "DNG LinearRaw color matrices did not retain every admitted sensor plane after identify");
@@ -2759,6 +2889,10 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
         return precisionMetadataFailure(precisionFailure,
                                         precisionFailureStatus);
     }
+    if (source.qualifiedCompandedLinear != finalizedSource.qualifiedCompandedLinear ||
+        !decoderCurveMatchesSelectedTable(raw,finalizedSource,srcData,srcLen))
+        return precisionMetadataFailure(
+            "DNG selected linearization table differs from decoder curve after unpack");
     // Several vendor loaders finalize raw_bps/black/maximum/CFA metadata only
     // while unpacking. Publish from that finalized state, but still before
     // dcraw_process mutates levels or quantizes into its processed bitmap.
@@ -2852,7 +2986,9 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
             "unexpected LibRaw image format (expected 8/16-bit 3-channel bitmap)";
         return result;
     }
-    if (image->bits < result.descriptor.effectiveBitsPerSample) {
+    if (image->bits < result.descriptor.effectiveBitsPerSample ||
+        (result.descriptor.packing == RawPacking::LinearizedLossless &&
+         image->bits != 16)) {
         result.status = SFRAW_ERR_PRECISION_METADATA;
         result.error =
             "LibRaw processed bitmap precision would truncate the effective RAW range";

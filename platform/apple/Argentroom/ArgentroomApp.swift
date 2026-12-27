@@ -84,7 +84,7 @@ struct StudioView:View {
                             ScrollView{
                                 VStack(alignment:.leading,spacing:13){
                                     if mobilePanel==0 {filmShelf}
-                                    else if mobilePanel==1 {tonePanel}
+                                    else if mobilePanel==1 {VStack(spacing:12){cropPanel;tonePanel;framePanel}}
                                     else {exportPanel}
                                 }.padding(12)
                             }.scrollDismissesKeyboard(.interactively)
@@ -131,9 +131,20 @@ struct StudioView:View {
                         .disabled(!studio.canExport)
                 }
             }
-            .fileImporter(isPresented:$importing,allowedContentTypes:[.image,.rawImage,.data]){result in
-                do{let url=try result.get();request=UUID();resetComparison();studio.openFile(url)}
-                catch{studio.error=error.localizedDescription}
+            .sheet(isPresented:$importing){
+                NativeOriginalPicker(onSelection:{url in
+                    // Begin the scope inside the UIKit delegate. The picker
+                    // makes a provider copy, and the darkroom verifies its
+                    // own independent source snapshot before processing.
+                    request=UUID();resetComparison();studio.openFile(url)
+                    importing=false
+                },onCancel:{importing=false})
+                    .ignoresSafeArea()
+            }
+            .onOpenURL{url in
+                if !studio.exporting{
+                    request=UUID();resetComparison();studio.openFile(url)
+                }
             }
             .fullScreenCover(isPresented:$camera){NativeCamera{url in resetComparison();studio.openFile(url)}}
             .sheet(isPresented:$showLooks){StudioLooksSheet(studio:studio).presentationDetents([.large]).presentationDragIndicator(.visible)}
@@ -405,7 +416,49 @@ struct StudioView:View {
             .accessibilityLabel(title).accessibilityIdentifier("mobile-panel-\(index)")
     }
     private var inspector:some View {
-        VStack(alignment:.leading,spacing:13){tonePanel;framePanel;exportPanel}.disabled(studio.exporting)
+        VStack(alignment:.leading,spacing:13){cropPanel;tonePanel;framePanel;exportPanel}.disabled(studio.exporting)
+    }
+    private func cropValue(_ key:WritableKeyPath<NativeCrop,Double>)->Binding<Double>{
+        Binding(get:{studio.recipe.crop?[keyPath:key] ?? NativeCrop()[keyPath:key]},
+            set:{new in
+                var crop=studio.recipe.crop ?? NativeCrop();crop[keyPath:key]=new
+                if crop.valid{studio.recipe.crop=crop}
+            })
+    }
+    private var cropPanel:some View{
+        VStack(alignment:.leading,spacing:10){
+            HStack{Text("构图").font(.headline);Spacer();Text("CROP").font(.caption2.monospaced()).foregroundStyle(accent)}
+            Toggle("非破坏式裁切",isOn:Binding(get:{studio.recipe.crop != nil},
+                set:{active in studio.recipe.crop=active ? NativeCrop():nil}))
+                .accessibilityIdentifier("native-crop-toggle")
+            if let crop=studio.recipe.crop {
+                if let image=studio.uncroppedReference{
+                    GeometryReader{geo in
+                        let size=image.size
+                        let scale=min(geo.size.width/max(1,size.width),geo.size.height/max(1,size.height))
+                        let w=size.width*scale,h=size.height*scale
+                        ZStack{
+                            Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
+                            if let cg=image.cgImage,let rect=crop.rect(width:cg.width,height:cg.height){
+                                let sx=w/CGFloat(cg.width),sy=h/CGFloat(cg.height)
+                                RoundedRectangle(cornerRadius:2).strokeBorder(accent,lineWidth:2)
+                                    .frame(width:rect.width*sx,height:rect.height*sy)
+                                    .position(x:(geo.size.width-w)/2+rect.midX*sx,y:(geo.size.height-h)/2+rect.midY*sy)
+                            }
+                        }
+                    }.frame(height:132).background(.black,in:RoundedRectangle(cornerRadius:10))
+                    .accessibilityLabel("真实原片裁切区域")
+                }
+                dial("横向中心",value:cropValue(\.centerX),range:0...1,suffix:"",signed:false)
+                dial("纵向中心",value:cropValue(\.centerY),range:0...1,suffix:"",signed:false)
+                dial("横向范围",value:cropValue(\.sizeX),range:0.001...1,suffix:"",signed:false)
+                dial("纵向范围",value:cropValue(\.sizeY),range:0.001...1,suffix:"",signed:false)
+                Text("全场景测光后裁切，深裁由真实原片增加代理采样。RAW参考使用此时输入白平衡，不修改原片。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("恢复完整构图"){studio.recipe.crop=nil}.font(.caption).buttonStyle(.bordered)
+            }
+        }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17))
+            .disabled(studio.exporting || !studio.hasPhoto)
     }
     private var tonePanel:some View{
         VStack(alignment:.leading,spacing:12){
