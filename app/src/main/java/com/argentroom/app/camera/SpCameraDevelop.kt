@@ -162,6 +162,8 @@ internal data class SpCameraShot(
     /** Bounded upright proof of the actual same-shutter JPEG, current shot only. */
     val captureProof: ImageBitmap? = null,
     val dedicatedRawOnly: Boolean = false,
+    /** Actual decoded scene-linear RAW proof, not the vendor JPEG. */
+    val captureProofIsRaw: Boolean = false,
 )
 
 /** One immutable choice of stock, paper and defaults for both the print and its sidecar.
@@ -282,7 +284,7 @@ internal object SpCameraDevelop {
                         val proof = cameraContactFrame(sidecar, edge = 1440)
                         if (proof != null) {
                             if (mutable.value.lastOrNull()?.id == id)
-                                setShot(id) { it.copy(captureProof = proof.asImageBitmap()) }
+                                setShot(id) { if (it.captureProofIsRaw) it else it.copy(captureProof = proof.asImageBitmap()) }
                             else proof.recycle()
                         }
                     }
@@ -691,9 +693,12 @@ internal object SpCameraDevelop {
                             throw CameraRawFramingMismatch()
                         }
                     }
-                    if (p.dedicatedRawOnly && mutable.value.lastOrNull()?.id == p.id) {
-                        // No camera JPEG exists in this mode. Present the actual
-                        // decoded RAW, cropped exactly once to the captured field.
+                    if ((p.dedicatedRawOnly || framing.zoom > 1f) && mutable.value.lastOrNull()?.id == p.id) {
+                        // A deep in-sensor JPEG crop may really be soft even at
+                        // 1440px. Use the successfully decoded scene-linear RAW
+                        // and exactly the same crop as development instead.
+                        // Leave ordinary 1x JPEG contact proofs unchanged for
+                        // comparing vendor capture exposure with development.
                         // Optional proof failure must not abort the photograph.
                         runCatching {
                             val memory = android.app.ActivityManager.MemoryInfo()
@@ -707,10 +712,13 @@ internal object SpCameraDevelop {
                                 if (mutable.value.lastOrNull()?.id == p.id) {
                                     bitmap.prepareToDraw()
                                     val proof = bitmap.asImageBitmap()
-                                    setShot(p.id) { it.copy(latent = proof, captureProof = proof) }
+                                    setShot(p.id) { it.copy(
+                                        latent = if (p.dedicatedRawOnly) proof else it.latent ?: proof,
+                                        captureProof = proof, captureProofIsRaw = true,
+                                    ) }
                                 } else bitmap.recycle()
                             }
-                        }.onFailure { Diag.w("maximum RAW original proof skipped: ${it.javaClass.simpleName}") }
+                        }.onFailure { Diag.w("RAW original proof skipped: ${it.javaClass.simpleName}") }
                     }
                     // Same-shutter JPEG describes only the zoom crop. The OnePlus
                     // full-frame meter comparison is not a valid comparison at 2×.
@@ -729,7 +737,12 @@ internal object SpCameraDevelop {
                 Diag.w("camera RAW decode failed (${decodeFailure.javaClass.simpleName}); developing JPEG and retaining DNG backup")
                 p.useDng = false
                 p.preserveBackupDng = true
-                setShot(p.id) { it.copy(original = jpeg, name = p.capture.jpeg.name) }
+                setShot(p.id) { it.copy(
+                    original = jpeg, name = p.capture.jpeg.name,
+                    captureProof = if (it.captureProofIsRaw) null else it.captureProof,
+                    captureProofIsRaw = false,
+                    latent = if (it.captureProofIsRaw && it.latent === it.captureProof) null else it.latent,
+                ) }
                 developJpeg()
             } else {
                 rawOutcome

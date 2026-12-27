@@ -684,7 +684,7 @@ private fun SpCameraContent(
     // Never carry stale pixels into a new shot, lens or resumed screen.
     val proof = latest?.takeIf {
         resumed && !busy && !armed && it.phase != SpShotPhase.RETAIN_FAILED &&
-            (it.latent != null || it.developed != null)
+            (it.latent != null || it.captureProof != null || it.developed != null)
     }
     var inspecting by remember(proof?.id, session, resumed) { mutableStateOf(false) }
     val reviewing = inspecting && proof != null

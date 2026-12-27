@@ -95,7 +95,7 @@ internal fun CameraLightbox(
     // Temporary recovery has its own file check and lives outside review.
     if (shot.phase == SpShotPhase.RETAIN_FAILED) return
     val haptic = rememberSpHaptics()
-    val original = shot.latent
+    val original = shot.captureProof ?: shot.latent
     val print = shot.developed
     var originalSelected by remember(shot.id) { mutableStateOf(false) }
     val usingOriginal = print == null || (originalSelected && original != null)
@@ -105,7 +105,7 @@ internal fun CameraLightbox(
     // black slot for a landscape negative.
     val negative = original ?: current
     val aspect = negative.width.toFloat() / negative.height
-    val originalLabel = if (shot.dedicatedRawOnly) R.string.camera_max_raw_thumb else R.string.camera_drive_camera_thumb
+    val originalLabel = if (shot.dedicatedRawOnly || shot.captureProofIsRaw) R.string.camera_max_raw_thumb else R.string.camera_drive_camera_thumb
     val caption = stringResource(if (usingOriginal) originalLabel else R.string.camera_drive_print_thumb)
     var lifted by remember(shot.id) { mutableStateOf(reduced) }
     val focus = remember { FocusRequester() }
