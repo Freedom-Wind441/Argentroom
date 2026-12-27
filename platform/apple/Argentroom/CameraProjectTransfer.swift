@@ -53,6 +53,10 @@ final class CameraProjectTransfer:@unchecked Sendable {
             }
             r.digitalBlueCompensation=info.di_blue != 0
             r.displayGrade=NativeDisplayGrade(saturation:info.grade_saturation,vibrance:info.grade_vibrance,gamut:info.grade_gamut)
+            if info.tone_curve_known != 0{
+                guard let curve=NativeToneCurve(native:info.tone_curve) else{throw StudioProjectFailure.invalid}
+                r.toneCurve=curve
+            }
             r.creativeWhiteBalance=NativeCreativeWB(temperature:info.creative_temperature,tint:info.creative_tint)
             r.manualRotation=Int(info.rotation)
             if info.is_raw != 0,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
@@ -104,6 +108,12 @@ final class CameraProjectTransfer:@unchecked Sendable {
             if prior.saturation != grade.saturation{e.mask |= UInt32(AR_PROJECT_EDIT_SATURATION)}
             if prior.vibrance != grade.vibrance{e.mask |= UInt32(AR_PROJECT_EDIT_VIBRANCE)}
             if prior.gamut != grade.gamut{e.mask |= UInt32(AR_PROJECT_EDIT_GAMUT)}
+        }
+        if let curve=current.toneCurve{
+            guard var checked=curve.native() else{throw StudioProjectFailure.invalid}
+            e.tone_curve_known=1;e.tone_curve=checked
+            var previous=base.resolvedToneCurve.native() ?? ARToneCurve()
+            if ar_tone_curve_equal(&checked,&previous)==0{e.mask |= UInt32(AR_PROJECT_EDIT_TONE_CURVE)}
         }
         if changedMaterials{
             e.mask |= UInt32(AR_PROJECT_EDIT_MATERIALS)

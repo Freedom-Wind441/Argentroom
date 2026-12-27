@@ -495,11 +495,17 @@ final class StudioModel: ObservableObject {
         var next=recipe.resolvedDisplayGrade;edit(&next)
         if next.valid{recipe.displayGrade=next}
     }
+    func updateToneCurve(_ edit:(inout NativeToneCurve)->Void){
+        guard !exporting else{return}
+        var next=recipe.resolvedToneCurve;edit(&next)
+        if let state=next.native(),let canonical=NativeToneCurve(native:state){recipe.toneCurve=canonical}
+    }
     func resetAdjustments(){
         endAdjustment()
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
         next.outputRoute=recipe.outputRoute
         if recipe.displayGrade != nil{next.displayGrade=NativeDisplayGrade()}
+        if recipe.toneCurve != nil{next.toneCurve=NativeToneCurve()}
         if recipe.creativeWhiteBalance != nil{next.creativeWhiteBalance=NativeCreativeWB()}
         next.printHighlightExpansion=canExpandPrintHighlights && recipe.printHighlightExpansion != nil ? false:recipe.printHighlightExpansion
         next.digitalBlueCompensation=recipe.resolvedRoute == .digitalIntermediate && recipe.digitalBlueCompensation != nil ? false:recipe.digitalBlueCompensation

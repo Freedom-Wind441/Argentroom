@@ -62,6 +62,7 @@ struct StudioLookStore {
               recipe.crop?.valid ?? true,
               [0,90,180,270].contains(recipe.resolvedRotation),
               recipe.displayGrade?.valid ?? true,
+              recipe.toneCurve?.valid ?? true,
               recipe.creativeWhiteBalance?.valid ?? true,
               recipe.outputRoute != .digitalIntermediate || NativeOutputRoute.auto(recipe.film) != .directScan
         else{throw StudioLookError.invalidRecipe}

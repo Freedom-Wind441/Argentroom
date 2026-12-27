@@ -3,6 +3,7 @@
 #ifndef ARGENTROOM_AR_BRIDGE_H
 #define ARGENTROOM_AR_BRIDGE_H
 #include <stdint.h>
+#include "ARToneCurve.h"
 #include <stddef.h>
 #include "ARCameraProject.h"
 #ifdef __cplusplus
@@ -56,6 +57,9 @@ typedef struct {
     /* Clockwise manual turn after EXIF/LibRaw upright decode and before
      * metering/crop/film. 0,90,180,270 only; default 0 is the old path. */
     int32_t manual_rotation;
+    /* Shared physical engine scan-stage tone curve, not a post-render
+     * approximating filter. Original defaults remain inactive. */
+    ARToneCurve tone_curve;
 } AROptions;
 
 typedef struct {

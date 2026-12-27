@@ -145,18 +145,36 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
             out.has_unmapped_display_look=!string(child(*grade,"displayLook")).empty();
             contrast=num(child(*grade,"contrast"),0,-100,100);
         }
-        if(const auto* curve=child(recipe,"toneCurve")){
-            require(curve->is_object());
-            if(boolean(child(*curve,"active"),false)){
-                out.has_unmapped_curve=contrast!=0;
+        // Android's supported point curves are represented even while
+        // dormant. Do not silently clamp, invent tangents or drop a legal
+        // unusual channel. A malformed/unsupported model remains foreign.
+        ARToneCurve tone{};tone.contrast=static_cast<float>(contrast);
+        bool validTone=true;
+        try{
+            if(const auto* curve=child(recipe,"toneCurve")){
+                require(curve->is_object());
+                tone.active=boolean(child(*curve,"active"),false)?1:0;
+                int c=0;
                 for(const char* key:{"master","red","green","blue"}){
                     if(const auto* channel=child(*curve,key)){
-                        require(channel->is_array());
-                        if(!channel->array.empty())out.has_unmapped_curve=1;
+                        require(channel->is_array()&&channel->array.size()<=AR_TONE_POINTS);
+                        float x[AR_TONE_POINTS]{},y[AR_TONE_POINTS]{};
+                        int i=0;
+                        for(const auto& point:channel->array){
+                            require(point->is_array()&&point->array.size()==2);
+                            x[i]=static_cast<float>(num(point->array[0].get(),0,0,1));
+                            y[i]=static_cast<float>(num(point->array[1].get(),0,0,1));
+                            ++i;
+                        }
+                        require(ar_tone_curve_set_channel(&tone,c,x,y,i)==0);
                     }
+                    ++c;
                 }
             }
-        }
+            require(ar_tone_curve_validate(&tone)==0);
+        }catch(...){validTone=false;}
+        out.tone_curve_known=validTone?1:0;out.has_unmapped_curve=validTone?0:1;
+        if(validTone)out.tone_curve=tone;
         const auto& print=object(recipe,"enlarger");
         out.paper_ev=std::log2(num(child(print,"printExposure"),1,1.0/256.0,256));
         const auto& hal=object(recipe,"halation");

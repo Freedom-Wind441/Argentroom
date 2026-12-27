@@ -4,6 +4,7 @@
 #include "CreativeGradeParallel.h"
 #include "CreativeWhiteBalance.h"
 #include "OrthogonalRotation.h"
+#include "NativeToneCurveMath.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -76,6 +77,18 @@ struct ImageGuard {
 uint8_t display_byte(float v) {return ar_display::byte(v);}
 }
 namespace {
+static_assert(AR_TONE_POINTS==SPK_TONE_MAX_PTS);
+void install_curve(const ARToneCurve& raw,spk_params& p){
+    p.tone_curve_active=raw.active;
+    if(!raw.active)return;
+    const auto master=ar_curve::compose_master(ar_curve::from_state(raw,0),raw.contrast);
+    p.tone_curve_master_n=master.count;
+    for(int i=0;i<master.count;++i){p.tone_curve_master_x[i]=master.points[i].x;p.tone_curve_master_y[i]=master.points[i].y;}
+    for(int c=1;c<AR_TONE_CHANNELS;++c){
+        p.tone_curve_rgb_n[c-1]=raw.count[c];
+        for(int i=0;i<raw.count[c];++i){p.tone_curve_rgb_x[c-1][i]=raw.x[c][i];p.tone_curve_rgb_y[c-1][i]=raw.y[c][i];}
+    }
+}
 const ARProfileMeta& profile_meta(ARContext* context,const std::string& id){
     auto found=context->profileMeta.find(id);
     if(found!=context->profileMeta.end())return found->second;
@@ -100,7 +113,7 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         o.output_route<AR_ROUTE_LEGACY_AUTO||o.output_route>AR_ROUTE_DI||
         (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1)||
         !ar_grade::valid(o.grade_saturation,o.grade_vibrance,o.grade_gamut)||o.grade_worker_limit<0||o.grade_worker_limit>3||
-        !ar_wb::valid(o.creative_temperature,o.creative_tint)||!ar_turn::valid(o.manual_rotation))
+        !ar_wb::valid(o.creative_temperature,o.creative_tint)||!ar_turn::valid(o.manual_rotation)||!ar_curve::valid_state(o.tone_curve))
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
@@ -123,6 +136,9 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         return fail(SPK_ERR_PROFILE_INVALID,"digital intermediate requires genuine target printing density");
     spk_params p{};
     spk_default_params(&p);
+    // Same shared scan-stage tone curve as the Android native engine;
+    // contrast is composed under the user's raw master points exactly.
+    install_curve(o.tone_curve,p);
     p.film_profile=o.film_id;
     p.print_profile=paper.empty()?"kodak_2383":paper.c_str();
     p.scan_film=direct?1:0;

@@ -18,7 +18,7 @@ binary=root/'material-writer'
 subprocess.run([sys.executable,COMMON/'generate-project-catalog.py',root/'ARProjectCatalog.inc'],check=True)
 subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-Wall','-Wextra','-Werror','-O2','-fno-fast-math',
     '-I',root,'-I',COMMON/'include','-I',COMMON.parents[1]/'engine/spektra-core/src/main/cpp',
-    COMMON/'ARCameraProject.cpp',COMMON/'ARCameraProjectWriter.cpp',COMMON/'ARCameraProjectEdits.cpp',
+    COMMON/'ARCameraProject.cpp',COMMON/'ARCameraProjectWriter.cpp',COMMON/'ARCameraProjectEdits.cpp',COMMON/'ARToneCurve.cpp',
     COMMON/'tests/camera_writer_test.cpp','-o',binary]+([] if sys.platform=='darwin' else ['-lcrypto']),check=True)
 
 def digest(b):return hashlib.sha256(b).hexdigest()

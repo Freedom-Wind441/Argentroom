@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstdint>
+#include "ARToneCurve.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -35,6 +36,8 @@ struct Changes {
     std::optional<CustomWB> customWB;  // DNG only
     std::optional<Crop> crop;
     std::optional<int> rotation;
+    bool nativeToneKnown=false;
+    std::optional<ARToneCurve> toneCurve;
     std::optional<Materials> materials;
     std::optional<FilmRebate> frame;
 };

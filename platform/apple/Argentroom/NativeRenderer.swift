@@ -463,6 +463,74 @@ struct NativeDisplayGrade:Equatable,Codable,Sendable{
     var neutral:Bool{saturation==0 && vibrance==0 && gamut==0}
 }
 
+/// Android's raw point model, not the sampled output LUT. The independent
+/// active flag deliberately preserves dormant contrast and RGB master data.
+struct NativeCurvePoint:Equatable,Codable,Sendable{
+    var x:Double
+    var y:Double
+}
+enum NativeCurveChannel:Int32,CaseIterable,Identifiable,Hashable,Sendable{
+    case master=0,red=1,green=2,blue=3
+    var id:Int32{rawValue}
+    var title:String{switch self{case .master:return "主曲线";case .red:return "红";case .green:return "绿";case .blue:return "蓝"}}
+}
+struct NativeToneCurve:Equatable,Codable,Sendable{
+    var active=false
+    var contrast=0.0
+    var master:[NativeCurvePoint]=[]
+    var red:[NativeCurvePoint]=[]
+    var green:[NativeCurvePoint]=[]
+    var blue:[NativeCurvePoint]=[]
+    static let identity=[NativeCurvePoint(x:0,y:0),NativeCurvePoint(x:1,y:1)]
+    func points(_ channel:NativeCurveChannel)->[NativeCurvePoint]{
+        switch channel{case .master:return master;case .red:return red;case .green:return green;case .blue:return blue}
+    }
+    mutating func set(_ points:[NativeCurvePoint],for channel:NativeCurveChannel){
+        switch channel{case .master:master=points;case .red:red=points;case .green:green=points;case .blue:blue=points}
+    }
+    func native()->ARToneCurve?{
+        guard contrast.isFinite,(-100...100).contains(contrast) else{return nil}
+        var result=ARToneCurve()
+        result.active=active ? 1:0;result.contrast=Float(contrast)
+        for channel in NativeCurveChannel.allCases{
+            let p=points(channel)
+            guard p.count<=16,p.allSatisfy({$0.x.isFinite && $0.y.isFinite &&
+                (0...1).contains($0.x) && (0...1).contains($0.y)}) else{return nil}
+            let xs=p.map{Float($0.x)},ys=p.map{Float($0.y)}
+            let rc=xs.withUnsafeBufferPointer{x in ys.withUnsafeBufferPointer{y in
+                ar_tone_curve_set_channel(&result,channel.rawValue,x.baseAddress,y.baseAddress,Int32(p.count))
+            }}
+            guard rc==0 else{return nil}
+        }
+        return ar_tone_curve_validate(&result)==0 ? result:nil
+    }
+    init(){}
+    init?(native value:ARToneCurve){
+        var value=value
+        guard ar_tone_curve_validate(&value)==0 else{return nil}
+        active=value.active != 0;contrast=Double(value.contrast)
+        for channel in NativeCurveChannel.allCases{
+            let count=ar_tone_curve_count(&value,channel.rawValue)
+            guard count>=0,count<=16 else{return nil}
+            var p:[NativeCurvePoint]=[]
+            for index in 0..<count{
+                var x:Float=0,y:Float=0
+                guard ar_tone_curve_point(&value,channel.rawValue,index,&x,&y)==0 else{return nil}
+                p.append(NativeCurvePoint(x:Double(x),y:Double(y)))
+            }
+            set(p,for:channel)
+        }
+    }
+    var valid:Bool{native() != nil}
+    var hasSettings:Bool{contrast != 0 || NativeCurveChannel.allCases.contains{!points($0).isEmpty}}
+    func samples(_ channel:NativeCurveChannel,composed:Bool=false,count:Int=128)->[Float]{
+        guard var c=native(),(2...512).contains(count) else{return []}
+        var output=[Float](repeating:0,count:count)
+        let rc=output.withUnsafeMutableBufferPointer{ar_tone_curve_sample(&c,channel.rawValue,composed ? 1:0,$0.baseAddress,Int32(count))}
+        return rc==0 ? output:[]
+    }
+}
+
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -489,6 +557,8 @@ struct Recipe: Equatable, Codable, Sendable {
     // writing over an originally non-neutral foreign grade.
     var displayGrade:NativeDisplayGrade? = nil
     var resolvedDisplayGrade:NativeDisplayGrade{displayGrade ?? NativeDisplayGrade()}
+    var toneCurve:NativeToneCurve?=nil
+    var resolvedToneCurve:NativeToneCurve{toneCurve ?? NativeToneCurve()}
     var creativeWhiteBalance:NativeCreativeWB?=nil
     var resolvedCreativeWB:NativeCreativeWB{creativeWhiteBalance ?? NativeCreativeWB()}
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
@@ -518,6 +588,10 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.grade_saturation=Float(resolvedDisplayGrade.saturation)
         opts.grade_vibrance=Float(resolvedDisplayGrade.vibrance)
         opts.grade_gamut=Float(resolvedDisplayGrade.gamut)
+        if let curve=toneCurve{
+            if let checked=curve.native(){opts.tone_curve=checked}
+            else{opts.tone_curve.active = -1} // fail closed, not an identity substitution
+        }
         opts.creative_temperature=Float(resolvedCreativeWB.temperature)
         opts.creative_tint=Float(resolvedCreativeWB.tint)
         opts.manual_rotation=Int32(clamping:resolvedRotation)

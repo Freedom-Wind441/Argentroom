@@ -56,7 +56,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0,retainedPixels=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false,rotationSpecified=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false,rotationSpecified=false,toneSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -81,6 +81,51 @@ int integer(napi_env e,napi_value v,int lo,int hi){
     double d=num(e,v);if(d<lo||d>hi||std::floor(d)!=d)throw std::runtime_error("invalid integer");return int(d);
 }
 bool boolean(napi_env e,napi_value v){bool b;AR_NAPI(napi_get_value_bool(e,v,&b));return b;}
+ARToneCurve readTone(napi_env e,napi_value value){
+    ARToneCurve tone{};
+    tone.active=boolean(e,prop(e,value,"active"))?1:0;
+    const double contrast=num(e,prop(e,value,"contrast"));
+    if(contrast<-100||contrast>100)throw std::runtime_error("invalid tone contrast");
+    tone.contrast=float(contrast);
+    int ch=0;
+    for(const char* key:{"master","red","green","blue"}){
+        auto array=prop(e,value,key);bool isArray=false;AR_NAPI(napi_is_array(e,array,&isArray));
+        uint32_t n=0;AR_NAPI(napi_get_array_length(e,array,&n));
+        if(!isArray||n>AR_TONE_POINTS)throw std::runtime_error("invalid tone point list");
+        float x[AR_TONE_POINTS]{},y[AR_TONE_POINTS]{};
+        for(uint32_t i=0;i<n;++i){
+            napi_value pair,vx,vy;AR_NAPI(napi_get_element(e,array,i,&pair));
+            bool proper=false;AR_NAPI(napi_is_array(e,pair,&proper));
+            uint32_t count=0;AR_NAPI(napi_get_array_length(e,pair,&count));
+            if(!proper||count!=2)throw std::runtime_error("invalid tone point");
+            AR_NAPI(napi_get_element(e,pair,0,&vx));AR_NAPI(napi_get_element(e,pair,1,&vy));
+            const double px=num(e,vx),py=num(e,vy);
+            if(px<0||px>1||py<0||py>1)throw std::runtime_error("invalid tone point value");
+            x[i]=float(px);y[i]=float(py);
+        }
+        if(ar_tone_curve_set_channel(&tone,ch,x,y,int(n)))throw std::runtime_error("unordered or out-of-range tone points");
+        ++ch;
+    }
+    if(ar_tone_curve_validate(&tone))throw std::runtime_error("invalid tone curve");
+    return tone;
+}
+napi_value toneValue(napi_env e,const ARToneCurve& tone){
+    if(ar_tone_curve_validate(&tone))throw std::runtime_error("invalid portable tone curve");
+    napi_value result,active,contrast;AR_NAPI(napi_create_object(e,&result));
+    AR_NAPI(napi_get_boolean(e,tone.active!=0,&active));AR_NAPI(napi_set_named_property(e,result,"active",active));
+    AR_NAPI(napi_create_double(e,tone.contrast,&contrast));AR_NAPI(napi_set_named_property(e,result,"contrast",contrast));
+    int ch=0;
+    for(const char* key:{"master","red","green","blue"}){
+        napi_value list;AR_NAPI(napi_create_array_with_length(e,tone.count[ch],&list));
+        for(int i=0;i<tone.count[ch];++i){
+            napi_value pair,x,y;AR_NAPI(napi_create_array_with_length(e,2,&pair));
+            AR_NAPI(napi_create_double(e,tone.x[ch][i],&x));AR_NAPI(napi_create_double(e,tone.y[ch][i],&y));
+            AR_NAPI(napi_set_element(e,pair,0,x));AR_NAPI(napi_set_element(e,pair,1,y));AR_NAPI(napi_set_element(e,list,i,pair));
+        }
+        AR_NAPI(napi_set_named_property(e,result,key,list));++ch;
+    }
+    return result;
+}
 void recipe(napi_env e,napi_value v,Task& t){
     ar_default_options(&t.options);
     t.film=str(e,prop(e,v,"film"));t.options.film_id=t.film.c_str();
@@ -110,6 +155,9 @@ void recipe(napi_env e,napi_value v,Task& t){
         napi_value value=prop(e,v,key);napi_valuetype type;AR_NAPI(napi_typeof(e,value,&type));
         return type==napi_undefined?nullptr:value;
     };
+    if(auto value=optional("toneCurve")){
+        t.options.tone_curve=readTone(e,value);t.toneSpecified=true;
+    }
     if(auto value=optional("manualRotation")){
         const int rotation=integer(e,value,0,270);
         if(rotation%90)throw std::runtime_error("invalid manual rotation");
@@ -495,6 +543,10 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
             setNumber(look,"creativeTemperature",info.creative_temperature);
             setNumber(look,"creativeTint",info.creative_tint);
             setInt(e,look,"manualRotation",info.rotation);
+            if(info.tone_curve_known){
+                auto tone=toneValue(e,info.tone_curve);
+                AR_NAPI(napi_set_named_property(e,look,"toneCurve",tone));
+            }
         }
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
@@ -614,6 +666,11 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
                 edits.mask|=AR_PROJECT_EDIT_RAW_WB;edits.raw_temperature=temp;edits.raw_tint=tint;
             }
         }
+        if(t.toneSpecified){
+            edits.tone_curve_known=1;edits.tone_curve=t.options.tone_curve;
+            if(!info.tone_curve_known||!ar_tone_curve_equal(&edits.tone_curve,&info.tone_curve))
+                edits.mask|=AR_PROJECT_EDIT_TONE_CURVE;
+        }
         if(!t.rotationSpecified&&info.rotation!=0)
             throw std::runtime_error("old native project has an unrepresented original rotation; reimport the original project first");
         const bool rotationChanged=t.rotationSpecified&&t.options.manual_rotation!=info.rotation;
@@ -650,6 +707,19 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         std::memcpy(dst,out.v.bytes,out.v.length);return result;
     }catch(const std::exception& err){return error(e,err);}
 }
+napi_value sampleToneCurve(napi_env e,napi_callback_info call){
+    try{
+        size_t n=4;napi_value a[4];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
+        if(n!=4)throw std::runtime_error("expected tone curve, channel, composed flag and sample count");
+        auto tone=readTone(e,a[0]);const int channel=integer(e,a[1],0,3),count=integer(e,a[3],2,512);
+        const int composed=boolean(e,a[2])?1:0;
+        float points[512]{};
+        if(ar_tone_curve_sample(&tone,channel,composed,points,count))throw std::runtime_error("invalid tone curve graph");
+        napi_value result;AR_NAPI(napi_create_array_with_length(e,count,&result));
+        for(int i=0;i<count;++i){napi_value v;AR_NAPI(napi_create_double(e,points[i],&v));AR_NAPI(napi_set_element(e,result,i,v));}
+        return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
 napi_value cropRect(napi_env e,napi_callback_info call){
     try{
         size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
@@ -682,6 +752,7 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"sampleToneCurve",nullptr,sampleToneCurve,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"deriveProjectManifest",nullptr,deriveProjectManifest,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"supportsPrintHighlightExpansion",nullptr,supportsPrintHighlightExpansion,nullptr,nullptr,nullptr,napi_default,nullptr}

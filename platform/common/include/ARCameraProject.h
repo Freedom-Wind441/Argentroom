@@ -6,6 +6,7 @@
 #ifndef ARGENTROOM_CAMERA_PROJECT_H
 #define ARGENTROOM_CAMERA_PROJECT_H
 #include <stdint.h>
+#include "ARToneCurve.h"
 #include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +40,8 @@ typedef struct {
     int32_t has_unmapped_display_look,has_unmapped_curve;
     double creative_temperature,creative_tint;
     int32_t has_unmapped_stock_balance;
+    int32_t tone_curve_known;
+    ARToneCurve tone_curve;
 } ARCameraProjectInfo;
 
 /* Validates schema/version, exact bounded source identity and the currently
@@ -71,7 +74,8 @@ enum {
     AR_PROJECT_EDIT_GAMUT=1u<<19,
     AR_PROJECT_EDIT_CREATIVE_TEMP=1u<<20, AR_PROJECT_EDIT_CREATIVE_TINT=1u<<21,
     AR_PROJECT_EDIT_ROTATION=1u<<22,
-    AR_PROJECT_EDIT_ALL=(1u<<23)-1
+    AR_PROJECT_EDIT_TONE_CURVE=1u<<23,
+    AR_PROJECT_EDIT_ALL=(1u<<24)-1
 };
 typedef struct {
     uint32_t mask;
@@ -98,6 +102,8 @@ typedef struct {
     int32_t creative_wb_known;
     double creative_temperature,creative_tint;
     int32_t manual_rotation;
+    int32_t tone_curve_known;
+    ARToneCurve tone_curve;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

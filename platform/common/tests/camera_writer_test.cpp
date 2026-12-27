@@ -34,6 +34,23 @@ int main(int argc,char** argv) {
             c.nativeCreativeWBKnown=true;c.creativeTemperature=0;c.creativeTint=0;
         } else if (kind=="wb-other") {
             c.nativeCreativeWBKnown=true;c.shadows=-12;
+        } else if (kind=="tone-mixed" || kind=="tone-dormant" || kind=="tone-neutral") {
+            c.nativeToneKnown=true;c.toneCurve=ARToneCurve{};
+            if(kind!="tone-neutral"){
+                c.toneCurve->active=kind=="tone-mixed";c.toneCurve->contrast=35.5f;
+                float x[]={0,.3f,.7f,1},m[]={.04f,.17f,.81f,.98f},
+                    r[]={0,.36f,.66f,1},g[]={.02f,.27f,.74f,.97f},b[]={0,.2f,.8f,1};
+                if(ar_tone_curve_set_channel(&*c.toneCurve,0,x,m,4)||
+                   ar_tone_curve_set_channel(&*c.toneCurve,1,x,r,4)||
+                   ar_tone_curve_set_channel(&*c.toneCurve,2,x,g,4)||
+                   ar_tone_curve_set_channel(&*c.toneCurve,3,x,b,4))return 2;
+            }
+            if(kind=="tone-mixed"){c.nativeGradeKnown=true;c.saturation=28;}
+            else if(kind=="tone-dormant"||kind=="tone-neutral"){c.nativeGradeKnown=true;}
+        } else if (kind=="tone-other") {
+            c.nativeToneKnown=true;c.nativeGradeKnown=true;c.shadows=-12;
+        } else if (kind=="tone-invalid") {
+            c.nativeToneKnown=true;c.toneCurve=ARToneCurve{};c.toneCurve->contrast=101;
         } else if (kind=="grade-mixed") {
             c.nativeGradeKnown=true;c.saturation=28;c.vibrance=-19;c.gamut=53;
         } else if (kind=="grade-muted") {

@@ -560,6 +560,7 @@ struct StudioView:View {
             dial("阴影",value:$studio.recipe.shadows,range:-100...100,suffix:"")
             dial("白场",value:$studio.recipe.whites,range:-100...100,suffix:"")
             dial("黑场",value:$studio.recipe.blacks,range:-100...100,suffix:"")
+            NativeCurveInspector(studio:studio,accent:accent)
             creativeGradePanel
             dial("高光光晕",value:$studio.recipe.halo,range:0...4,suffix:"")
             dial("光晕余量",value:$studio.recipe.headroom,range:0...8,suffix:" EV")

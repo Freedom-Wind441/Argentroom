@@ -1,3 +1,7 @@
+export interface NativeToneCurve {
+  active:boolean;contrast:number;
+  master:number[][];red:number[][];green:number[][];blue:number[][];
+}
 export interface Recipe {
   film: string;
   filmEV: number;
@@ -21,6 +25,7 @@ export interface Recipe {
   creativeTemperature?:number;
   creativeTint?:number;
   manualRotation?:number; // clockwise after EXIF/LibRaw, 0/90/180/270
+  toneCurve?:NativeToneCurve;
   rawWhiteBalance?: number;
   rawTemperature?: number;
   rawTint?: number;
@@ -85,6 +90,7 @@ export interface NativeCropRect {x:number;y:number;width:number;height:number;}
 export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,sy:number)=>NativeCropRect;
 
 export const validateRecipe:(recipe:Recipe)=>boolean;
+export const sampleToneCurve:(curve:NativeToneCurve,channel:number,composedMaster:boolean,count:number)=>number[];
 
 export const supportsPrintHighlightExpansion:(film:string,paper:string,route?:number)=>boolean;
 export const deriveProjectManifest:(manifest:ArrayBuffer,recipe:Recipe,referenceWidth:number,referenceHeight:number)=>ArrayBuffer;

@@ -504,4 +504,47 @@ class CameraPortableProjectTest {
             .put("creativeWB",st.creativeWbTemp).put("film",st.filmProfile).toString(2))
     }
 
+    @Test fun actualNativeToneCurveDerivativesRoundTrip() {
+        val root=System.getenv("ARGENTROOM_TONE_PROJECT_ROOT")
+        org.junit.Assume.assumeTrue("real native tone curve proof not requested",root!=null)
+        val dir=File(checkNotNull(root))
+        val sha="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        val expected=org.json.JSONObject(File(dir,"tone-fixtures-evidence.json").readText())
+        val results=org.json.JSONArray();val ids=mutableSetOf<String>()
+        for(name in listOf("tone-mixed","tone-dormant","tone-neutral","tone-other","tone-mixed-parent")){
+            val input=File(dir,name+".argentroom");val fileSHA=digest(input.readBytes())
+            val e=expected.getJSONObject(name)
+            assertEquals(e.getString("sha"),fileSHA)
+            val (copy,uri)=destination(input.name);input.copyTo(copy,overwrite=true)
+            val source=CameraPortableProject.restore(app,uri);assertEquals(sha,digest(file(source).readBytes()))
+            val key=checkNotNull(Recipes.keyFor(source));assertTrue(ids.add(key))
+            val st=ParamsState();assertTrue(Recipes.load(app,key,st))
+            assertEquals(e.getBoolean("active"),st.toneCurveActive)
+            assertEquals(e.getDouble("contrast").toFloat(),st.contrast,0f)
+            assertEquals(e.getDouble("saturation").toFloat(),st.saturation,0f)
+            assertEquals(e.getDouble("shadows").toFloat(),st.cameraToneShadows,0f)
+            val points=e.getJSONObject("points")
+            fun actual(channel:String):List<Pair<Float,Float>> {
+                val a=points.getJSONArray(channel)
+                return (0 until a.length()).map{val point=a.getJSONArray(it);point.getDouble(0).toFloat() to point.getDouble(1).toFloat()}
+            }
+            assertEquals(actual("master"),st.toneCurveMaster)
+            assertEquals(actual("red"),st.toneCurveRed)
+            assertEquals(actual("green"),st.toneCurveGreen)
+            assertEquals(actual("blue"),st.toneCurveBlue)
+            val params=st.toParams()
+            assertEquals(st.toneCurveActive,params.toneCurve.active)
+            assertEquals(com.argentroom.app.look.ContrastCurve.composeMaster(st.toneCurveMaster,st.contrast),params.toneCurve.master.points)
+            assertEquals(st.toneCurveRed,params.toneCurve.red.points)
+            assertEquals(st.toneCurveGreen,params.toneCurve.green.points)
+            assertEquals(st.toneCurveBlue,params.toneCurve.blue.points)
+            assertEquals("kodak_portra_400",st.filmProfile);assertEquals("kodak_2383",st.printProfile)
+            assertTrue(params.printRender.extendedDynamicRange);assertEquals(4200f,st.rawTemperature,.00001f)
+            assertEquals(fileSHA,digest(input.readBytes()))
+            results.put(org.json.JSONObject().put("name",name).put("sha",fileSHA).put("sourceSHA",sha)
+                .put("active",st.toneCurveActive).put("contrast",st.contrast).put("channels",4))
+        }
+        File(dir,"android-tone-import-evidence.json").writeText(results.toString(2))
+    }
+
 }

@@ -4,7 +4,7 @@ import { image } from '@kit.ImageKit';
 import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/NativeStudio';
 import { filmCover } from '../model/FilmCovers';
 import native from 'libentry.so';
-import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
+import { Recipe, RenderResult, DisplayHistogram, NativeToneCurve } from 'libentry.so';
 import { NativeCameraPage } from './NativeCameraPage';
 import { ProofStock, proofDefaults, proofVariant, selectedPaper, selectedRoute } from '../model/ContactProofPolicy';
 
@@ -73,6 +73,14 @@ struct Index {
   @State private outputRoute:number=0;
   @State private digitalBlueCompensation:boolean=false;
   private diBlueExplicit:boolean=false;
+  @State private tone:NativeToneCurve={active:false,contrast:0,master:[],red:[],green:[],blue:[]};
+  @State private showTone:boolean=false;
+  @State private toneChannel:number=0;
+  @State private toneSelected:number=0;
+  private toneExplicit:boolean=false;
+  private toneCanvasReady:boolean=false;
+  private toneContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private toneLabels:SelectOption[]=[{value:'主曲线'},{value:'红'},{value:'绿'},{value:'蓝'}];
   @State private gradeSat:number=0;
   @State private gradeVib:number=0;
   @State private gradeGamut:number=0;
@@ -169,6 +177,7 @@ struct Index {
       printHighlightExpansion: this.printHighlightExplicit ? this.printHighlightExpansion : undefined,
       outputRoute:this.outputRoute===0?undefined:this.outputRoute,
       digitalBlueCompensation:this.diBlueExplicit?this.digitalBlueCompensation:undefined,
+      toneCurve:this.toneExplicit?this.copyTone(this.tone):undefined,
       gradeSaturation:this.gradeExplicit?this.gradeSat:undefined,
       gradeVibrance:this.gradeExplicit?this.gradeVib:undefined,
       gradeGamut:this.gradeExplicit?this.gradeGamut:undefined,
@@ -220,6 +229,9 @@ struct Index {
         this.printHighlightExpansion=r.printHighlightExpansion??false;
         this.outputRoute=r.outputRoute??0;this.diBlueExplicit=r.digitalBlueCompensation!==undefined;
         this.digitalBlueCompensation=r.digitalBlueCompensation??false;
+        this.toneExplicit=r.toneCurve!==undefined;
+        this.tone=r.toneCurve?this.copyTone(r.toneCurve):{active:false,contrast:0,master:[],red:[],green:[],blue:[]};
+        this.toneSelected=0;this.drawToneCurve();
         this.gradeExplicit=r.gradeSaturation!==undefined;
         this.gradeSat=r.gradeSaturation??0;this.gradeVib=r.gradeVibrance??0;this.gradeGamut=r.gradeGamut??0;
         this.creativeWBExplicit=r.creativeTemperature!==undefined;this.creativeTemp=r.creativeTemperature??0;this.creativeTint=r.creativeTint??0;
@@ -779,6 +791,170 @@ struct Index {
         })
     }
   }
+  @Builder
+  private ToneCoordinate(label:string,value:number,low:number,high:number,axis:number){
+    Column({space:4}){
+      Row(){
+        Text(label).fontSize(13).fontColor('#F4F0EA');Blank()
+        Text(value.toFixed(3)).fontSize(12).fontColor(this.accent)
+      }.width('100%')
+      Slider({value:value,min:low,max:high,step:Math.min(0.005,high-low),style:SliderStyle.OutSet})
+        .selectedColor(this.accent).trackColor('#49413A').accessibilityText(label).enabled(!this.exporting)
+        .onChange((v:number)=>{this.editTonePoint(axis,v);this.schedule();})
+    }
+  }
+  private copyTone(c:NativeToneCurve):NativeToneCurve{
+    const copy=(p:number[][]):number[][]=>p.map((point:number[])=>[point[0],point[1]]);
+    return {active:c.active,contrast:c.contrast,master:copy(c.master),red:copy(c.red),green:copy(c.green),blue:copy(c.blue)};
+  }
+  private rawTonePoints():number[][]{
+    if(this.toneChannel===1){return this.tone.red;}
+    if(this.toneChannel===2){return this.tone.green;}
+    if(this.toneChannel===3){return this.tone.blue;}
+    return this.tone.master;
+  }
+  private tonePoints():number[][]{
+    const raw=this.rawTonePoints();
+    return raw.length===0?[[0,0],[1,1]]:raw.map((p:number[])=>[p[0],p[1]]);
+  }
+  private toneIndex():number{return Math.max(0,Math.min(this.toneSelected,this.tonePoints().length-1));}
+  private toneHasSettings():boolean{
+    return this.tone.contrast!==0||this.tone.master.length>0||this.tone.red.length>0||this.tone.green.length>0||this.tone.blue.length>0;
+  }
+  private setTone(c:NativeToneCurve):void{
+    this.toneExplicit=true;this.tone=c;this.drawToneCurve();
+  }
+  private setTonePoints(p:number[][]):void{
+    const next=this.copyTone(this.tone);
+    if(this.toneChannel===1){next.red=p;}
+    else if(this.toneChannel===2){next.green=p;}
+    else if(this.toneChannel===3){next.blue=p;}
+    else{next.master=p;}
+    this.setTone(next);
+  }
+  private editTonePoint(axis:number,value:number):void{
+    const p=this.tonePoints(),i=this.toneIndex();p[i][axis]=value;this.setTonePoints(p);
+  }
+  private tonePointLow():number{
+    const p=this.tonePoints(),i=this.toneIndex();
+    return i===0?0:Math.min(p[i][0],p[i-1][0]+0.00002);
+  }
+  private tonePointHigh():number{
+    const p=this.tonePoints(),i=this.toneIndex();
+    return i===p.length-1?1:Math.max(p[i][0],p[i+1][0]-0.00002);
+  }
+  private addTonePoint():void{
+    const p=this.tonePoints();if(p.length>=16){return;}
+    if(p.length===1){
+      const i=p[0][0]<0.5?1:0;
+      p.splice(i,0,[i,i]);this.toneSelected=i;this.setTonePoints(p);this.schedule();return;
+    }
+    let gap=0;
+    for(let i=1;i<p.length-1;i++){if(p[i+1][0]-p[i][0]>p[gap+1][0]-p[gap][0]){gap=i;}}
+    if(p[gap+1][0]-p[gap][0]<0.00006){return;}
+    const x=(p[gap][0]+p[gap+1][0])/2;
+    const graph=native.sampleToneCurve(this.tone,this.toneChannel,false,256);
+    const v=x*255,lo=Math.floor(v),hi=Math.min(255,lo+1);
+    const y=graph.length===256?graph[lo]+(graph[hi]-graph[lo])*(v-lo):x;
+    p.splice(gap+1,0,[x,y]);this.toneSelected=gap+1;this.setTonePoints(p);this.schedule();
+  }
+  private removeTonePoint():void{
+    const p=this.tonePoints(),i=this.toneIndex();
+    if(this.rawTonePoints().length===0||p.length<=2||i===0||i===p.length-1){return;}
+    p.splice(i,1);this.toneSelected=i-1;this.setTonePoints(p);this.schedule();
+  }
+  private drawToneCurve():void{
+    if(!this.toneCanvasReady){return;}
+    const ctx=this.toneContext,w=ctx.width,h=ctx.height;
+    if(w<=24||h<=24){return;}
+    const xx=(x:number):number=>12+(w-24)*x;
+    const yy=(y:number):number=>12+(h-24)*(1-y);
+    ctx.clearRect(0,0,w,h);ctx.strokeStyle='#4A4640';ctx.lineWidth=0.65;
+    for(let i=0;i<=4;i++){
+      const v=i/4;
+      ctx.beginPath();ctx.moveTo(xx(v),yy(0));ctx.lineTo(xx(v),yy(1));
+      ctx.moveTo(xx(0),yy(v));ctx.lineTo(xx(1),yy(v));ctx.stroke();
+    }
+    ctx.strokeStyle='#79736B';ctx.beginPath();ctx.moveTo(xx(0),yy(0));ctx.lineTo(xx(1),yy(1));ctx.stroke();
+    const colors:string[]=[this.accent,'#EE7776','#80CC8D','#8BAEFF'];const color=colors[this.toneChannel];
+    const plot=(samples:number[],ink:string,width:number):void=>{
+      if(samples.length<2){return;}
+      ctx.strokeStyle=ink;ctx.lineWidth=width;ctx.beginPath();
+      for(let i=0;i<samples.length;i++){
+        if(i===0){ctx.moveTo(xx(0),yy(samples[i]));}
+        else{ctx.lineTo(xx(i/(samples.length-1)),yy(samples[i]));}
+      }
+      ctx.stroke();
+    }
+    if(this.toneChannel===0&&this.tone.active&&this.tone.contrast!==0){
+      plot(native.sampleToneCurve(this.tone,0,true,128),'#80746B',1);
+    }
+    plot(native.sampleToneCurve(this.tone,this.toneChannel,false,128),color,2);
+    const points=this.tonePoints();
+    for(let i=0;i<points.length;i++){
+      const radius=i===this.toneIndex()?5:3;ctx.fillStyle=color;ctx.beginPath();
+      ctx.arc(xx(points[i][0]),yy(points[i][1]),radius,0,Math.PI*2);ctx.fill();
+    }
+  }
+  @Builder
+  private TonePanel(){
+    Column({space:8}){
+      Row(){
+        Text('反差与曲线').fontSize(15).fontColor('#F4F0EA')
+        Blank()
+        Text(this.tone.active?'启用':this.toneHasSettings()?'休眠':'中性').fontSize(12).fontColor(this.accent)
+        Button(this.showTone?'收起':'展开').height(36).fontSize(12)
+          .backgroundColor('#35302B').accessibilityText('反差与曲线面板')
+          .onClick(()=>{this.showTone=!this.showTone;})
+      }.width('100%')
+      if(this.showTone){
+        Text('真实扫描曲线：对比度先于主曲线，再按RGB通道处理。灰色辅助线为有效主曲线。不改变原片。')
+          .fontSize(12).fontColor('#AAA49B')
+        Row(){
+          Text('启用扫描曲线').fontSize(14).fontColor('#F4F0EA');Blank()
+          Toggle({type:ToggleType.Switch,isOn:this.tone.active}).selectedColor(this.accent)
+            .accessibilityText('启用扫描曲线').onChange((v:boolean)=>{
+              const next=this.copyTone(this.tone);next.active=v;this.setTone(next);this.schedule();
+            })
+        }.width('100%')
+        this.Dial('对比度',this.tone.contrast,-100,100,(v:number)=>{
+          const next=this.copyTone(this.tone);next.contrast=v;if(v!==0){next.active=true;}this.setTone(next);
+        })
+        Select(this.toneLabels).selected(this.toneChannel).accessibilityText('曲线通道')
+          .onSelect((i:number)=>{this.toneChannel=i;this.toneSelected=0;this.drawToneCurve();})
+        Canvas(this.toneContext).width('100%').height(148).backgroundColor('#141312').borderRadius(8)
+          .onReady(()=>{this.toneCanvasReady=true;this.drawToneCurve();})
+          .onAreaChange(()=>{this.drawToneCurve();})
+          .onDisAppear(()=>{this.toneCanvasReady=false;}).accessibilityText('扫描曲线图，使用下方控制点调整')
+        Scroll(){
+          Row({space:5}){
+            ForEach(this.tonePoints(),(point:number[],i:number)=>{
+              Button(String(i+1)).height(44).width(44).fontSize(13)
+                .backgroundColor(i===this.toneIndex()?'#6B5650':'#35302B')
+                .accessibilityText('曲线控制点 '+String(i+1))
+                .onClick(()=>{this.toneSelected=i;this.drawToneCurve();})
+            },(point:number[],i:number)=>String(i))
+          }
+        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
+        if(this.tonePointLow()<this.tonePointHigh()){
+          this.ToneCoordinate('输入',this.tonePoints()[this.toneIndex()][0],this.tonePointLow(),this.tonePointHigh(),0)
+        }
+        this.ToneCoordinate('输出',this.tonePoints()[this.toneIndex()][1],0,1,1)
+        Row({space:6}){
+          Button('添加点').fontSize(12).height(42).enabled(this.tonePoints().length<16).backgroundColor('#35302B')
+            .onClick(()=>this.addTonePoint())
+          Button('移除点').fontSize(12).height(42)
+            .enabled(this.tonePoints().length>2&&this.toneIndex()>0&&this.toneIndex()<this.tonePoints().length-1)
+            .backgroundColor('#35302B').onClick(()=>this.removeTonePoint())
+        }
+        Button('重置当前通道').fontSize(12).height(42).backgroundColor('#35302B')
+          .onClick(()=>{this.toneSelected=0;this.setTonePoints([]);this.schedule();})
+        if(!this.tone.active&&this.toneHasSettings()){
+          Text('当前曲线休眠。所有数值与节点仍保存在配方中。').fontSize(12).fontColor('#AAA49B')
+        }
+      }
+    }.padding(10).width('100%').backgroundColor('#292724').borderRadius(12)
+  }
   private histogramPercent(count:number,samples:number):string{
     return (samples>0?count*100/samples:0).toFixed(1)+'%';
   }
@@ -976,6 +1152,7 @@ struct Index {
               .onClick(()=>{this.gradeExplicit=true;this.gradeSat=0;this.gradeVib=0;this.gradeGamut=0;this.schedule();})
           }
         }.padding(10).width('100%').backgroundColor('#292724').borderRadius(12)
+        this.TonePanel()
         this.Dial('高光', this.highlights, -100, 100, (v: number) => { this.highlights = v; })
         this.Dial('阴影', this.shadows, -100, 100, (v: number) => { this.shadows = v; })
         this.Dial('白场', this.whites, -100, 100, (v: number) => { this.whites = v; })

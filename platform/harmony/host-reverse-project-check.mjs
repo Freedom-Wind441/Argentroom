@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures,wbFixtures]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures,wbFixtures,toneFixtures]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -172,9 +172,16 @@ try{
      await checkGrade('grade-other',mixed,{...mixed.manifest.recipe,shadows:-12});
      await assert.rejects(store.prepareDerived(mixed.id,{...mixed.manifest.recipe,gradeSaturation:undefined,gradeVibrance:undefined,gradeGamut:undefined,shadows:-12},4032,3024));
      const curve=await store.importURI(path.join(gradeFixtures,'controlled-curve-parent.argentroom'));
-     assert.equal(curve.manifest.toneCurvePending,true);
-     await assert.rejects(store.prepareDerived(curve.id,{...curve.manifest.recipe,gradeSaturation:28},4032,3024));
-     console.log(JSON.stringify({actualNativeColorGradeWriters:proof,sourcePreserved:true,unmappedCurveRefused:true,oldNativeGradeMismatchRefused:true}));
+     assert.equal(curve.manifest.toneCurvePending,false);
+     assert.equal(curve.manifest.recipe.toneCurve.active,true);
+     await assert.rejects(store.prepareDerived(curve.id,{...curve.manifest.recipe,toneCurve:undefined,gradeSaturation:28},4032,3024));
+     const mapped=await store.prepareDerived(curve.id,{...curve.manifest.recipe,gradeSaturation:28},4032,3024);
+     const mappedPath=path.join(root,'grade-and-existing-curve.argentroom');fs.writeFileSync(mappedPath,'');
+     await store.exportPrepared(mapped,mappedPath);
+     const mappedBack=await restarted.importURI(mappedPath);
+     assert.deepEqual(mappedBack.manifest.recipe.toneCurve,curve.manifest.recipe.toneCurve);
+     assert.equal(mappedBack.manifest.recipe.gradeSaturation,28);
+     console.log(JSON.stringify({actualNativeColorGradeWriters:proof,sourcePreserved:true,legacyCurveRefused:true,representedCurvePreserved:true,oldNativeGradeMismatchRefused:true}));
    }
    if(wbFixtures){
      const proof=[];
@@ -204,6 +211,37 @@ try{
    }
    console.log(JSON.stringify({actualAndroidStandardParent:originalSHA,materialResults,
      androidImporterValidated:true,originalAndUnknownFieldsRetained:true,independentSourceCopies:true}));
+ }
+ if(toneFixtures){
+   const proof=[];
+   const fixture=JSON.parse(fs.readFileSync(path.join(toneFixtures,'tone-fixtures-evidence.json'),'utf8'));
+   const copyCurve=e=>({active:e.active,contrast:e.contrast,...e.points});
+   async function checkTone(name,source,recipe){
+     const transfer=await store.prepareDerived(source.id,recipe,4032,3024);
+     const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+     await store.exportPrepared(transfer,output);
+     const bytes=fs.readFileSync(output);
+     assert.deepEqual(bytes,fs.readFileSync(path.join(toneFixtures,name+'.argentroom')));
+     const fresh=await restarted.importURI(output);
+     assert.deepEqual(fresh.manifest.recipe.toneCurve,copyCurve(fixture[name]));
+     assert.equal(digest(fs.readFileSync(fresh.path)),sourceHash);
+     assert.equal(fresh.manifest.recipe.gradeSaturation,fixture[name].saturation);
+     proof.push({name,sha:digest(bytes)});
+     return fresh;
+   }
+   const a=project.manifest.recipe;
+   const mixed=await checkTone('tone-mixed',project,{...a,toneCurve:copyCurve(fixture['tone-mixed']),gradeSaturation:28});
+   await checkTone('tone-dormant',mixed,{...mixed.manifest.recipe,toneCurve:copyCurve(fixture['tone-dormant'])});
+   await checkTone('tone-neutral',mixed,{...mixed.manifest.recipe,toneCurve:copyCurve(fixture['tone-neutral'])});
+   await checkTone('tone-other',mixed,{...mixed.manifest.recipe,shadows:-12});
+   const unknown=await store.importURI(path.join(toneFixtures,'controlled-unknown-parent.argentroom'));
+   await checkTone('tone-mixed-parent',unknown,{...unknown.manifest.recipe,toneCurve:copyCurve(fixture['tone-mixed-parent']),gradeSaturation:28});
+   await assert.rejects(store.prepareDerived(mixed.id,{...mixed.manifest.recipe,toneCurve:undefined,shadows:-12},4032,3024));
+   const invalid=await store.importURI(path.join(toneFixtures,'controlled-invalid-parent.argentroom'));
+   assert.equal(invalid.manifest.toneCurvePending,true);
+   await assert.rejects(store.prepareDerived(invalid.id,{...invalid.manifest.recipe,toneCurve:copyCurve(fixture['tone-mixed']),shadows:-12},4032,3024));
+   await assert.rejects(store.prepareDerived(mixed.id,{...mixed.manifest.recipe,toneCurve:{...mixed.manifest.recipe.toneCurve,red:[[0.8,0.5],[0.3,0.9]]}},4032,3024));
+   console.log(JSON.stringify({actualNativeToneWriters:proof,sourcePreserved:true,legacyMismatchRefused:true,invalidCurveRefused:true}));
  }
  console.log(JSON.stringify({parentSHA,sourceSHA:sourceHash,derivedSHA:digest(actual),bytes:actual.length,
    exactToValidatedAndroidWriter:true,originalTransferBytePreserved:true,noOverwrite:true,unsupportedRejected:true,reimportedExactSourceAndRecipe:true}));

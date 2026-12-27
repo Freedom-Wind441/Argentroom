@@ -356,4 +356,55 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
     }
 
+    func testActualNativeToneCurveDerivativesAndNativeRender()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let original=try Data(contentsOf:fixture),parent=try CameraProjectTransfer.read(fixture)
+        XCTAssertEqual(parent.recipe.toneCurve,NativeToneCurve())
+        let legacy=try JSONDecoder().decode(Recipe.self,from:JSONEncoder().encode(Recipe()))
+        XCTAssertNil(legacy.toneCurve)
+        func sha(_ b:Data)->String{SHA256.hash(data:b).map{String(format:"%02x",$0)}.joined()}
+        func derive(_ source:CameraProjectTransfer,_ recipe:Recipe,_ hash:String)throws->CameraProjectTransfer{
+            let manifest=try CameraProjectTransfer.derivedManifest(source.manifest,current:recipe,uprightWidth:4032,uprightHeight:3024)
+            let pkg=try OriginalCameraPackage.make(manifest:manifest,source:source.source,derived:true)
+            XCTAssertEqual(sha(try Data(contentsOf:pkg.url)),hash)
+            let next=try CameraProjectTransfer.read(pkg.url)
+            XCTAssertEqual(parent.hash,next.hash);XCTAssertEqual(next.recipe.toneCurve,recipe.toneCurve)
+            XCTAssertEqual(next.recipe.rawSettings,parent.recipe.rawSettings)
+            return next
+        }
+        let x:[Double]=[0,0.3,0.7,1]
+        func points(_ y:[Double])->[NativeCurvePoint]{zip(x,y).map{NativeCurvePoint(x:$0.0,y:$0.1)}}
+        var raw=NativeToneCurve();raw.active=true;raw.contrast=35.5
+        raw.master=points([0.04,0.17,0.81,0.98]);raw.red=points([0,0.36,0.66,1])
+        raw.green=points([0.02,0.27,0.74,0.97]);raw.blue=points([0,0.2,0.8,1])
+        let c=try XCTUnwrap(NativeToneCurve(native:try XCTUnwrap(raw.native())))
+        var mixed=parent.recipe;mixed.toneCurve=c;mixed.displayGrade=NativeDisplayGrade(saturation:28)
+        let first=try derive(parent,mixed,"4e8dc30a3bc92adc14abaaf98a997ddff42432dd2d4610a395c3adbe3b3591ec")
+        var dormant=first.recipe;dormant.toneCurve?.active=false
+        let paused=try derive(first,dormant,"0944883fd3e1775a0d0560ec608ec062442a5f9d49d644230c5781dbc0812e06")
+        var neutral=first.recipe;neutral.toneCurve=NativeToneCurve()
+        let reset=try derive(first,neutral,"3a99f5ea758111bf4a5fba0d9990035d9bde4ee1592d23b42d98d68e9e88800c")
+        var other=first.recipe;other.shadows = -12
+        _=try derive(first,other,"e1344991d0fccbcffeacefa6ce5af0683db0f233bfcfaad84eaf91139c79770c")
+        var old=first.recipe;old.toneCurve=nil;old.shadows = -12
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(first.manifest,current:old,uprightWidth:4032,uprightHeight:3024))
+        var invalid=c;invalid.red=[NativeCurvePoint(x:0.7,y:0.4),NativeCurvePoint(x:0.3,y:0.8)]
+        XCTAssertFalse(invalid.valid);XCTAssertTrue(c.valid)
+        XCTAssertNotEqual(c.samples(.master),c.samples(.master,composed:true))
+        XCTAssertEqual(paused.recipe.resolvedToneCurve.samples(.master,composed:true),NativeToneCurve().samples(.master))
+        guard case .raw(let rawSource)=try parent.workingSource()else{return XCTFail("DNG became JPEG")}
+        let dir=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:dir)
+        let linear=try await renderer.decodeRaw(rawSource,preview:true,pixelCeiling:350_000,settings:parent.recipe.rawSettings)
+        let active=try await renderer.renderRaw(linear,recipe:first.recipe)
+        let inactive=try await renderer.renderRaw(linear,recipe:paused.recipe)
+        let zero=try await renderer.renderRaw(linear,recipe:reset.recipe)
+        XCTAssertNotEqual(active.pixels,inactive.pixels);XCTAssertEqual(inactive.pixels,zero.pixels)
+        var legacyEquivalent=reset.recipe;legacyEquivalent.toneCurve=nil
+        let prior=try await renderer.renderRaw(linear,recipe:legacyEquivalent)
+        XCTAssertEqual(prior.pixels,zero.pixels)
+        XCTAssertEqual(try Data(contentsOf:fixture),original)
+        XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
 }

@@ -9,7 +9,7 @@ binary=out/'edr-writer'
 subprocess.run([sys.executable,common/'generate-project-catalog.py',out/'ARProjectCatalog.inc'],check=True)
 subprocess.run([os.environ.get('CXX','c++'),'-std=c++17','-Wall','-Wextra','-Werror','-O2','-fno-fast-math',
  '-I',out,'-I',common/'include','-I',common.parents[1]/'engine/spektra-core/src/main/cpp',
- common/'ARCameraProject.cpp',common/'ARCameraProjectEdits.cpp',common/'ARCameraProjectWriter.cpp',
+ common/'ARCameraProject.cpp',common/'ARCameraProjectEdits.cpp',common/'ARToneCurve.cpp',common/'ARCameraProjectWriter.cpp',
  common/'tests/camera_writer_test.cpp','-o',binary]+([] if sys.platform=='darwin' else ['-lcrypto']),check=True)
 def sha(b):return hashlib.sha256(b).hexdigest()
 def read(path):

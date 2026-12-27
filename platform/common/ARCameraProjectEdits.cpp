@@ -168,6 +168,27 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
         check(knownRoute ? knownRoute==originalRoute : originalRoute==originalAuto,
               "native projection does not represent original output route");
     }
+    // Preserve every inactive field, and never use a historical native
+    // projection (which had no tone-curve model) to claim an active
+    // original curve was rendered equivalently.
+    auto effect=[](const ARToneCurve& tone){
+        if(!tone.active)return false;
+        if(tone.contrast!=0)return true;
+        for(int ch=0;ch<AR_TONE_CHANNELS;++ch)if(tone.count[ch]>=2)
+            for(int i=0;i<tone.count[ch];++i)if(tone.x[ch][i]!=tone.y[ch][i])return true;
+        return false;
+    };
+    check(!info.tone_curve_known||!effect(info.tone_curve)||c.nativeToneKnown,
+          "legacy native project did not represent the original active tone curve");
+    check(!info.has_unmapped_curve,"unmapped tone curve; preserve the original recipe");
+    const bool toneEdit=c.toneCurve.has_value();
+    if(toneEdit){
+        check(c.nativeToneKnown&&info.tone_curve_known&&!info.has_unmapped_curve,
+              "unmapped tone curve; preserve the original recipe");
+        check(!info.has_unmapped_display_look,"unmapped display look; preserve the original recipe");
+        check(ar_tone_curve_validate(&*c.toneCurve)==0,"invalid tone curve");
+    }
+    const bool contrastEdit=toneEdit&&c.toneCurve->contrast!=info.tone_curve.contrast;
     const bool gradeEdit=c.saturation.has_value()||c.vibrance.has_value()||c.gamut.has_value();
     const bool oldGrade=info.grade_saturation!=0||info.grade_vibrance!=0||info.grade_gamut!=0;
     check(!oldGrade||c.nativeGradeKnown,"legacy native project did not represent the original creative colour grade");
@@ -179,10 +200,13 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
             check(c.materials&&c.materials->film!=info.film_id&&stringValue(g,"displayLook")=="filmic.lc_standard.219e3035",
                   "unmapped display look cannot be represented as a creative grade");
         }
+    }
+    if(gradeEdit||contrastEdit){
         if(const auto* g=child(r,"grade")){
             if(c.saturation)put(*g,"saturation",number(*c.saturation,-100,100));
             if(c.vibrance)put(*g,"vibrance",number(*c.vibrance,-100,100));
             if(c.gamut)put(*g,"gamutCompress",number(*c.gamut,0,100));
+            if(contrastEdit)put(*g,"contrast",number(c.toneCurve->contrast,-100,100));
         }else{
             std::string grade="{";
             auto add=[&](const char* key,const std::optional<double>& v,double lo){
@@ -191,7 +215,41 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
                 grade+="\""+std::string(key)+"\":"+number(*v,lo,100);
             };
             add("saturation",c.saturation,-100);add("vibrance",c.vibrance,-100);add("gamutCompress",c.gamut,0);
+            if(contrastEdit)add("contrast",double(c.toneCurve->contrast),-100);
             grade+="}";put(r,"grade",grade);
+        }
+    }
+    if(toneEdit){
+        const auto& next=*c.toneCurve;const auto& old=info.tone_curve;
+        const bool activeChanged=next.active!=old.active;
+        const char* names[]={"master","red","green","blue"};
+        auto equalChannel=[&](int ch){
+            if(next.count[ch]!=old.count[ch])return false;
+            for(int i=0;i<next.count[ch];++i)
+                if(next.x[ch][i]!=old.x[ch][i]||next.y[ch][i]!=old.y[ch][i])return false;
+            return true;
+        };
+        auto channelJson=[&](int ch){
+            std::string text="[";
+            for(int i=0;i<next.count[ch];++i){
+                if(i)text+=",";
+                text+="["+number(next.x[ch][i],0,1)+","+number(next.y[ch][i],0,1)+"]";
+            }
+            return text+"]";
+        };
+        if(const auto* existing=child(r,"toneCurve")){
+            if(activeChanged)put(*existing,"active",next.active?"true":"false");
+            for(int ch=0;ch<AR_TONE_CHANNELS;++ch)
+                if(!equalChannel(ch))put(*existing,names[ch],channelJson(ch));
+        }else{
+            std::string obj="{";
+            auto append=[&](const char* name,const std::string& value){
+                if(obj.size()>1)obj+=",";
+                obj+="\""+std::string(name)+"\":"+value;
+            };
+            if(activeChanged)append("active",next.active?"true":"false");
+            for(int ch=0;ch<AR_TONE_CHANNELS;++ch)if(!equalChannel(ch))append(names[ch],channelJson(ch));
+            if(obj.size()>1)put(r,"toneCurve",obj+"}");
         }
     }
     const bool oldCreativeWB=std::abs(float(info.creative_temperature))>=1e-3f||
@@ -444,6 +502,8 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
         c.currentNativeRoute=e->output_route;
         c.nativeGradeKnown=flag(e->grade_known);
         c.nativeCreativeWBKnown=flag(e->creative_wb_known);
+        c.nativeToneKnown=flag(e->tone_curve_known);
+        if(e->mask&AR_PROJECT_EDIT_TONE_CURVE)c.toneCurve=e->tone_curve;
         if(e->mask&AR_PROJECT_EDIT_CREATIVE_TEMP)c.creativeTemperature=e->creative_temperature;
         if(e->mask&AR_PROJECT_EDIT_CREATIVE_TINT)c.creativeTint=e->creative_tint;
         if(e->mask&AR_PROJECT_EDIT_SATURATION)c.saturation=e->grade_saturation;

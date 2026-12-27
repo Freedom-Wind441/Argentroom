@@ -510,4 +510,38 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertTrue(saved.waitForExistence(timeout:180),"Actual full RAW decode/render and PhotoKit save must complete")
         let receiptAfter=XCTAttachment(screenshot:XCUIScreen.main.screenshot());receiptAfter.name="iPad-real-RAW-export-confirmed";receiptAfter.lifetime = .keepAlways;add(receiptAfter)
     }
+    @MainActor func testIPhoneScanCurveChannelAndDormantControls()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone scan curve")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let heading=app.staticTexts["反差与曲线"].firstMatch
+        for _ in 0..<6 where !heading.exists || !heading.isHittable{app.swipeUp()}
+        XCTAssertTrue(heading.isHittable);heading.tap()
+        let contrast=app.sliders["native-curve-contrast"].firstMatch
+        for _ in 0..<4 where !contrast.exists || !contrast.isHittable{app.swipeUp()}
+        XCTAssertTrue(contrast.isHittable);contrast.adjust(toNormalizedSliderPosition:0.76)
+        let enabled=app.switches["native-curve-enabled"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout:8));XCTAssertEqual(enabled.value as? String,"1")
+        let channel=app.buttons["native-curve-channel"].firstMatch
+        for _ in 0..<4 where !channel.exists || !channel.isHittable{app.swipeUp()}
+        XCTAssertTrue(channel.isHittable);channel.tap()
+        let red=app.buttons["红"].firstMatch;XCTAssertTrue(red.waitForExistence(timeout:8));red.tap()
+        XCTAssertEqual(enabled.value as? String,"1")
+        let addPoint=app.buttons["添加点"].firstMatch
+        for _ in 0..<5 where !addPoint.exists || !addPoint.isHittable{app.swipeUp()}
+        XCTAssertTrue(addPoint.isHittable);addPoint.tap()
+        XCTAssertTrue(app.buttons["曲线控制点 3"].exists)
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        proof.name="iPhone-native-scan-curve-points";proof.lifetime = .keepAlways;add(proof)
+        let reset=app.buttons["reset-native-curve-channel"].firstMatch
+        for _ in 0..<3 where !reset.exists || !reset.isHittable{app.swipeUp()}
+        XCTAssertTrue(reset.isHittable);reset.tap()
+        XCTAssertFalse(app.buttons["曲线控制点 3"].exists)
+        for _ in 0..<6 where !enabled.isHittable{app.swipeDown()}
+        XCTAssertTrue(enabled.isHittable);XCTAssertEqual(enabled.value as? String,"1")
+        enabled.tap();XCTAssertEqual(enabled.value as? String,"0")
+        XCTAssertTrue(app.staticTexts["当前曲线休眠。所有数值与节点仍保存在配方中。"].exists)
+    }
+
 }
