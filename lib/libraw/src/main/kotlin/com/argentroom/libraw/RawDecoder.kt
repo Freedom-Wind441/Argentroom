@@ -243,7 +243,7 @@ object RawDecoder {
         val halfSize: Boolean = false,
         /**
          * Hard cap on the decoded image's longest edge in pixels (0 = no cap). When >0,
-         * the native decoder box-downsamples the result to fit BEFORE handing back the
+         * the native decoder subsamples the result to fit BEFORE handing back the
          * direct buffer, so the allocation is bounded even if [halfSize] didn't reduce the
          * dimensions (some DNGs ignore LibRaw's half_size and decode full-resolution).
          */
@@ -258,6 +258,9 @@ object RawDecoder {
          * tiers; 0 keeps the tiers.
          */
         val admittedBytes: Long = 0L,
+        /** Optional interactive anti-aliasing at the existing bounded proxy size.
+         * Export/default calls keep this off. Spatial chroma cleanup keeps its legacy route. */
+        val areaPreview: Boolean = false,
     )
 
     /** Constructed by the native layer (raw_decoder_jni.cpp). */
@@ -312,7 +315,8 @@ object RawDecoder {
         cancellation: RawDecodeCancellation? = null,
     ): LinearResult {
         RawInputLimits.requireWithinLimit(bytes.size)
-        return nativeDecodeBytes(
+        val decode = if (settings.areaPreview) ::nativeDecodeBytesArea else ::nativeDecodeBytes
+        return decode(
             bytes, settings.whiteBalance.nativeMode, settings.temperatureK, settings.tint,
             settings.halfSize, settings.maxLongEdge,
             settings.hotPixelCorrection, settings.chromaNoiseReduction,
@@ -330,7 +334,8 @@ object RawDecoder {
         cancellation: RawDecodeCancellation? = null,
     ): LinearResult {
         val direct = RawInputWindow.directRemaining(input)
-        return nativeDecodeBuffer(
+        val decode = if (settings.areaPreview) ::nativeDecodeBufferArea else ::nativeDecodeBuffer
+        return decode(
             direct, direct.remaining(),
             settings.whiteBalance.nativeMode, settings.temperatureK, settings.tint,
             settings.halfSize, settings.maxLongEdge,
@@ -348,12 +353,17 @@ object RawDecoder {
         fd: Int,
         settings: Settings = Settings(),
         cancellation: RawDecodeCancellation? = null,
-    ): LinearResult = nativeDecodeFd(
-        fd, settings.whiteBalance.nativeMode, settings.temperatureK, settings.tint,
-        settings.halfSize, settings.maxLongEdge,
-        settings.hotPixelCorrection, settings.chromaNoiseReduction,
-        cancellation?.tokenForDecode() ?: NO_CANCELLATION, -1, settings.admittedBytes,
-    ).toLinear()
+    ): LinearResult = decodeFdWithSettings(fd, settings, cancellation, -1)
+
+    private fun decodeFdWithSettings(fd: Int, settings: Settings, cancellation: RawDecodeCancellation?, scratchFd: Int): LinearResult {
+        val decode = if (settings.areaPreview) ::nativeDecodeFdArea else ::nativeDecodeFd
+        return decode(
+            fd, settings.whiteBalance.nativeMode, settings.temperatureK, settings.tint,
+            settings.halfSize, settings.maxLongEdge,
+            settings.hotPixelCorrection, settings.chromaNoiseReduction,
+            cancellation?.tokenForDecode() ?: NO_CANCELLATION, scratchFd, settings.admittedBytes,
+        ).toLinear()
+    }
 
     /**
      * With [scratchDirectory] (the application's private cache directory), encoded
@@ -367,12 +377,7 @@ object RawDecoder {
         cancellation: RawDecodeCancellation? = null,
         scratchDirectory: File,
     ): LinearResult {
-        fun decode(scratchFd: Int) = nativeDecodeFd(
-            fd, settings.whiteBalance.nativeMode, settings.temperatureK, settings.tint,
-            settings.halfSize, settings.maxLongEdge,
-            settings.hotPixelCorrection, settings.chromaNoiseReduction,
-            cancellation?.tokenForDecode() ?: NO_CANCELLATION, scratchFd, settings.admittedBytes,
-        ).toLinear()
+        fun decode(scratchFd: Int) = decodeFdWithSettings(fd,settings,cancellation,scratchFd)
         cancellation?.throwIfCancellationRequested()
         val scratch = File.createTempFile("sfraw-input-", ".tmp", scratchDirectory)
         var result: LinearResult? = null
@@ -516,13 +521,31 @@ object RawDecoder {
         cancellationToken: Long,
     ): NativeResult
 
+    private external fun nativeDecodeBytesArea(
+        bytes: ByteArray, wbMode: Int, temperatureK: Double, tint: Double,
+        halfSize: Boolean, maxLongEdge: Int, hotPixels: Boolean, chromaNoise: Float,
+        cancellationToken: Long,
+    ): NativeResult
+
     private external fun nativeDecodeBuffer(
         buffer: ByteBuffer, len: Int, wbMode: Int, temperatureK: Double, tint: Double,
         halfSize: Boolean, maxLongEdge: Int, hotPixels: Boolean, chromaNoise: Float,
         cancellationToken: Long,
     ): NativeResult
 
+    private external fun nativeDecodeBufferArea(
+        buffer: ByteBuffer, len: Int, wbMode: Int, temperatureK: Double, tint: Double,
+        halfSize: Boolean, maxLongEdge: Int, hotPixels: Boolean, chromaNoise: Float,
+        cancellationToken: Long,
+    ): NativeResult
+
     private external fun nativeDecodeFd(
+        fd: Int, wbMode: Int, temperatureK: Double, tint: Double,
+        halfSize: Boolean, maxLongEdge: Int, hotPixels: Boolean, chromaNoise: Float,
+        cancellationToken: Long, scratchFd: Int, admittedBytes: Long,
+    ): NativeResult
+
+    private external fun nativeDecodeFdArea(
         fd: Int, wbMode: Int, temperatureK: Double, tint: Double,
         halfSize: Boolean, maxLongEdge: Int, hotPixels: Boolean, chromaNoise: Float,
         cancellationToken: Long, scratchFd: Int, admittedBytes: Long,

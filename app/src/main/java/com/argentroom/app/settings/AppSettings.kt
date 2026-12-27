@@ -333,6 +333,11 @@ class AppSettings private constructor(
     /** The device's auto edges (cached per process). */
     internal fun autoPreviewEdges(): AutoPreviewEdges = AdaptivePreview.edges(appContext)
 
+    /** True area RAW anti-aliasing in the editor; never changes the export. */
+    var rawAreaPreview: Boolean
+        get() = store[KEY_RAW_AREA_PREVIEW] ?: false
+        set(v) { store.edit { it[KEY_RAW_AREA_PREVIEW] = v } }
+
     /** Preview edge a new editor session starts with. */
     fun effectivePreviewMaxSize(): Int =
         if (previewMaxSizeAuto) autoPreviewEdges().previewEdge else previewMaxSize
@@ -422,6 +427,7 @@ class AppSettings private constructor(
         defaultColourIntent.applyTo(state)
         state.outputColorSpace = defaultOutputColorSpace
         state.previewMaxSize = effectivePreviewMaxSize()
+        state.rawAreaPreview = rawAreaPreview
         state.gpuEngine = gpuEngine
         state.gpuExport = gpuExportEngine
         // The interactive preview always takes the Fast route (ParamsState.fastRender
@@ -479,6 +485,7 @@ class AppSettings private constructor(
         private val KEY_OUTPUT_CS = stringPreferencesKey("output_color_space")
         private val KEY_PREVIEW_MAX = intPreferencesKey("preview_max_size")
         private val KEY_PREVIEW_AUTO = booleanPreferencesKey("preview_max_size_auto")
+        private val KEY_RAW_AREA_PREVIEW = booleanPreferencesKey("raw_area_preview")
         private val KEY_FILM = stringPreferencesKey("default_film_profile")
         private val KEY_PRINT = stringPreferencesKey("default_print_profile")
         private val KEY_EXPORT_FMT = stringPreferencesKey("export_format")

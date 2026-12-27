@@ -82,8 +82,8 @@ struct DecodeOptions {
     float chromaNoiseReduction = 0.0f;
 
     // Hard cap on the output's longest edge (pixels). 0 = no cap. When > 0 and the
-    // decoded image's longest edge exceeds it, the result is box-downsampled (integer
-    // step) to fit BEFORE result.rgb is returned — so the caller's direct-buffer
+    // decoded image's longest edge exceeds it, the legacy result is nearest-step
+    // subsampled (integer step) to fit BEFORE result.rgb is returned — so the caller's direct-buffer
     // allocation is bounded regardless of whether `halfSize` actually reduced the
     // dimensions. Some DNGs ignore LibRaw's half_size and decode full-resolution; a
     // 4080×3060 result is a ~150 MB float buffer that OOMs the managed heap when wrapped
@@ -110,6 +110,11 @@ struct DecodeOptions {
     // decoded-pixel limit is these bytes over the decode's measured peak per pixel
     // (raw_decode_budget.h) instead of the fixed MemAvailable tiers. 0 = the tiers.
     std::uint64_t admittedBytes = 0;
+    // Explicit interactive RAW anti-aliasing. Retain the existing output
+    // geometry and RAW half-size decision, but average the full processed
+    // source footprint after per-source-pixel color conversion instead of
+    // selecting one pixel per integer step. Off by default; no export use.
+    bool areaPreview = false;
 };
 
 // Stable decode status codes. These cross to Kotlin (RawDecoder.DecodeStatus)
@@ -381,6 +386,9 @@ struct DecodeResult {
     // Underlying LibRaw error code (LIBRAW_*), for diagnostics. 0 if N/A.
     int librawCode = 0;
     RawPrecisionDescriptor descriptor;
+    // Actual algorithm evidence (not a requested setting). The ordinary
+    // descriptor's subsample step remains the nominal output grid factor.
+    bool previewAreaApplied = false;
 };
 
 // Decode from an in-memory RAW/DNG buffer (e.g. a SAF InputStream read fully).

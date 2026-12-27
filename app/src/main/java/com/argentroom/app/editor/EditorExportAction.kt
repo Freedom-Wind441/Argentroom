@@ -210,7 +210,8 @@ internal fun startEditorExport(
         val exportAdjustments = state.localAdjustments.toList()
         val exportJpegQuality = exportOptions.jpegQuality
         val exportSourceUri = sourceUri
-        val exportDecodeRequest = currentSourceDecodeRequest()
+        // Preview sampling is never part of a saved or pre-rendered export.
+        val exportDecodeRequest = currentSourceDecodeRequest().copy(rawAreaPreview = false)
         // Freeze one immutable VERSION of the camera recipe at export
         // admission. Preserve the actual selected paper/frame and manual
         // rotation without mutating the live editor recipe.

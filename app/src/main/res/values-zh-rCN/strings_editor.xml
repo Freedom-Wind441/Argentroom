@@ -257,6 +257,9 @@
     <string name="editor_wb_temperature_tooltip">自定义白平衡的开尔文色温（1000 K – 12000 K）。</string>
     <string name="editor_wb_tint_multiplier">色调倍数</string>
     <string name="editor_wb_tint_multiplier_tooltip">自定义白平衡的绿/品红色调倍数（1.0 = 中性）。</string>
+    <string name="editor_raw_area_preview">RAW 抗混叠预览（实验）</string>
+    <string name="editor_raw_area_preview_note">使用真实线性 RAW 像素面积平均，在相同预览尺寸下减少近邻采样造成的伪细节。只影响预览，不改变原片及导出。</string>
+    <string name="editor_raw_area_preview_cleanup_note">色度降噪使用标准预览。关闭色度降噪后此预览偏好重新生效。</string>
     <string name="editor_raw_cleanup_heading">RAW 清理</string>
     <string name="editor_raw_hot_pixels">去除热像素</string>
     <string name="editor_raw_hot_pixels_tooltip">在去马赛克之前，用相邻像素替换孤立的坏点或热像素。真实的高光不受影响。</string>

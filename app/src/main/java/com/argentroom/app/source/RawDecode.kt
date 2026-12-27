@@ -34,7 +34,8 @@ import kotlin.math.max
  * (it edits a ~2560px proxy and only reaches for the original on export / deep zoom).
  * Concretely, when [maxEdge] is at or below [HALF_DECODE_EDGE_THRESHOLD] we ask LibRaw
  * for a half-size decode (averages each Bayer 2x2 -> 1/4 the pixels and memory), then
- * box-downsample the rest of the way to [maxEdge]. Export-scale targets decode full-res.
+ * legacy nearest-step proxy reduction unless the explicit areaPreview option is on.
+ * Export-scale targets decode full-res.
  *
  * [wb]/[temperatureK]/[tint] mirror the GUI "Import Raw" white-balance controls.
  */
@@ -52,11 +53,12 @@ fun decodeRawToLinear(
     admittedBytes: Long = 0L,
     allowReducedFallback: Boolean = true,
     preferFullResolutionPreview: Boolean = false,
+    areaPreview: Boolean = false,
 ): LinearImage {
     return decodeRawWithMemoryFallback(maxEdge, memoryDegraded, allowReducedFallback, preferFullResolutionPreview) { edge, halfSize ->
         decodeRawAtEdge(
             ctx, uri, wb, temperatureK, tint, edge, halfSize, cancellation,
-            hotPixels, chromaNoise, admittedBytes,
+            hotPixels, chromaNoise, admittedBytes, areaPreview,
         )
     }
 }
@@ -164,7 +166,7 @@ private const val MIN_RAW_FALLBACK_EDGE = 512
  */
 internal const val HALF_DECODE_EDGE_THRESHOLD = 4096
 
-/** Single RAW decode + box-downsample attempt at a specific [maxEdge] (see [decodeRawToLinear]). */
+/** Single RAW decode at a bounded edge, with the optional exact area preview kernel. */
 private fun decodeRawAtEdge(
     ctx: Context,
     uri: Uri,
@@ -177,6 +179,7 @@ private fun decodeRawAtEdge(
     hotPixels: Boolean,
     chromaNoise: Float,
     admittedBytes: Long,
+    areaPreview: Boolean,
 ): LinearImage {
     val settings = RawDecoder.Settings(
         whiteBalance = wb, temperatureK = temperatureK, tint = tint, halfSize = halfSize,
@@ -189,6 +192,7 @@ private fun decodeRawAtEdge(
         hotPixelCorrection = hotPixels,
         chromaNoiseReduction = chromaNoise,
         admittedBytes = admittedBytes,
+        areaPreview = areaPreview && rawAreaPreviewAllowed(SourceKind.RAW, true, chromaNoise, maxEdge),
     )
     // Decode straight from the file descriptor: LibRaw reads through the fd, so we never
     // copy the whole RAW file into a single contiguous Java byte[] first. That byte[]

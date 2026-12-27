@@ -241,6 +241,15 @@ internal fun ImportRawSection(s: ParamsState, isRaw: Boolean, onPickNeutral: () 
 internal fun RawCleanupSection(s: ParamsState) {
     var expanded by remember { mutableStateOf(true) }
     SectionCard(stringResource(R.string.editor_raw_cleanup_heading), expanded, { expanded = it }) {
+        val app = AppSettings.from(LocalContext.current)
+        SwitchRow(
+            stringResource(R.string.editor_raw_area_preview),
+            s.rawAreaPreview,
+            { s.rawAreaPreview = it; app.rawAreaPreview = it },
+            stringResource(if (s.rawChromaNoise > 0f) R.string.editor_raw_area_preview_cleanup_note
+                else R.string.editor_raw_area_preview_note),
+        )
+        Divider()
         SwitchRow(
             stringResource(R.string.editor_raw_hot_pixels),
             s.rawHotPixels,

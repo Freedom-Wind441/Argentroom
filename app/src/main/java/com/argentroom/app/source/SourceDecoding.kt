@@ -54,6 +54,7 @@ internal data class SourceDecodeRequest(
     val cameraJpegPixelLimit: Long? = null,
     val cameraJpegSquare: Boolean = false,
     val cameraJpegGateRatio: Double? = null,
+    val rawAreaPreview: Boolean = false,
 )
 
 internal data class SourceDecodeResult(
@@ -80,6 +81,12 @@ internal class ExportSourceDegradedException(val previewOnly: Boolean, val width
 
 /** True for an export decode request; previews and the editor may use reduced decodes. */
 internal fun isExportDecodeEdge(maxEdge: Int): Boolean = maxEdge >= EXPORT_MAX_EDGE_PX
+
+/** Independent strict preview-only gate; spatial chroma cleanup preserves its old geometry.
+ * Match the bounded native path even for a deep crop preview, never the export. */
+internal fun rawAreaPreviewAllowed(kind: SourceKind, requested: Boolean, chromaNoise: Float, maxEdge: Int): Boolean =
+    requested && kind == SourceKind.RAW && chromaNoise == 0f &&
+        maxEdge in 1..8192 && !isExportDecodeEdge(maxEdge)
 
 /**
  * Whether a finished decode must be refused because it is an export of a RAW that was not read
@@ -207,6 +214,7 @@ internal suspend fun decodeSourceRequest(
                         // An export refuses a reduced decode, so it never takes that ladder.
                         allowReducedFallback = !export,
                         preferFullResolutionPreview = !export && maxEdge > MAX_EDGE_PX,
+                        areaPreview = rawAreaPreviewAllowed(request.kind,request.rawAreaPreview,request.rawChromaNoise,maxEdge),
                     )
                 }
             if (!export) {

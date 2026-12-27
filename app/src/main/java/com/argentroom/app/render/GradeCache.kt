@@ -114,6 +114,7 @@ internal class GradeCache(
         val chromaNoise: Float = 0f,
         val straightenDegrees: Float = 0f,
         val jpegBaseOnly: Boolean = false,
+        val rawAreaPreview: Boolean = false,
     )
 
     /**

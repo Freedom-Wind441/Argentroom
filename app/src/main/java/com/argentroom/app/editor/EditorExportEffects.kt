@@ -335,7 +335,7 @@ internal suspend fun CoroutineScope.runSpeculativePrerender(
     val renderParams = state.toParams().forAppExport(AppSettings.from(app), exportVm.current.options.renderMode)
     val params = if (descriptor.engineColorSpace == null) renderParams
         else descriptor.applyTo(renderParams)
-    val request = runCatching { currentSourceDecodeRequest() }.getOrNull()
+    val request = runCatching { currentSourceDecodeRequest().copy(rawAreaPreview = false) }.getOrNull()
         ?: return
     if (request.uri != activeUri) return
     // Gate before hashing: a weak provider may need a complete source read. A

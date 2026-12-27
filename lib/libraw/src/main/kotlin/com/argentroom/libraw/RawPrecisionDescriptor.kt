@@ -183,6 +183,7 @@ class RawPrecisionDescriptor private constructor(
     val linearResponseLimit: Float?,
     val containerCompression: Int?,
     val requestedMaxLongEdge: Int?,
+    /** Nominal output-grid reduction factor, regardless of preview sampling filter. */
     val outputSubsampleStep: Int,
     val displayColorSpace: String?,
 ) {

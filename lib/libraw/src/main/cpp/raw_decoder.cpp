@@ -26,6 +26,7 @@
 #include "raw_cleanup.h"
 #include "raw_inset_crop.h"
 #include "dng_illuminant_profile.h"
+#include "raw_exact_area_rows.h"
 
 #include <algorithm>
 #include <array>
@@ -2917,62 +2918,103 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
     result.height = oh;
     result.rgb.allocateUninitialized(static_cast<size_t>(ow) * oh * 3U);
     mAllocate = phaseMs();
-    for (int oy = 0; oy < oh; ++oy) {
-        if (cancellationRequested(options)) return cancellationFailure();
-        const size_t srow =
-            (static_cast<size_t>(cropY) + static_cast<size_t>(oy) * step) * bitmapW +
-            static_cast<size_t>(cropX);
-        for (int ox = 0; ox < ow; ++ox) {
-            const size_t si = (srow + static_cast<size_t>(ox) * step) * 3;
-            const size_t di = (static_cast<size_t>(oy) * ow + ox) * 3;
-            if (image->bits == 16) {
-                result.rgb[di] = static_cast<float>(src16[si]) * processedScale;
-                result.rgb[di + 1] =
-                    static_cast<float>(src16[si + 1]) * processedScale;
-                result.rgb[di + 2] =
-                    static_cast<float>(src16[si + 2]) * processedScale;
-            } else {
-                result.rgb[di] = static_cast<float>(src8[si]) * processedScale;
-                result.rgb[di + 1] =
-                    static_cast<float>(src8[si + 1]) * processedScale;
-                result.rgb[di + 2] =
-                    static_cast<float>(src8[si + 2]) * processedScale;
+    const bool area = options.areaPreview && options.maxLongEdge > 0 &&
+        options.maxLongEdge <= 8192 && step > 1 &&
+        options.chromaNoiseReduction == 0.0f && fullW <= 32768 && fullH <= 32768;
+    if (area) {
+        // The actual usable, precision-validated processed bitmap is the
+        // source. Do not select spaced pixels first: all contributing pixels
+        // undergo the same normalized FP32 -> CAT/tint FP32 -> ProPhoto FP32
+        // sequence as a full decode. Accumulate exact footprint area in FP64
+        // with only one source row and one output-row accumulator resident.
+        const auto loadRow = [&](int iy, float* row, size_t count) {
+            if (count != static_cast<size_t>(fullW)*3U || cancellationRequested(options)) return false;
+            const size_t srow = (static_cast<size_t>(cropY)+static_cast<size_t>(iy))*bitmapW+
+                static_cast<size_t>(cropX);
+            for(int x=0;x<fullW;++x) {
+                const size_t si=(srow+static_cast<size_t>(x))*3U, di=static_cast<size_t>(x)*3U;
+                if(image->bits==16) {
+                    row[di]=static_cast<float>(src16[si])*processedScale;
+                    row[di+1]=static_cast<float>(src16[si+1])*processedScale;
+                    row[di+2]=static_cast<float>(src16[si+2])*processedScale;
+                } else {
+                    row[di]=static_cast<float>(src8[si])*processedScale;
+                    row[di+1]=static_cast<float>(src8[si+1])*processedScale;
+                    row[di+2]=static_cast<float>(src8[si+2])*processedScale;
+                }
+            }
+            return applyAcesWhiteBalance(row,static_cast<size_t>(fullW),options) &&
+                aces2065ToProPhotoRGBImpl(row,static_cast<size_t>(fullW),options.cancelFlag);
+        };
+        const auto reduced = exact_area_rows::reduce(result.rgb.data(),result.rgb.size(),fullW,fullH,ow,oh,
+            loadRow,[&](){return cancellationRequested(options);});
+        if(reduced==exact_area_rows::Result::cancelled) return cancellationFailure();
+        if(reduced!=exact_area_rows::Result::ok) {
+            DecodeResult failed;failed.status=SFRAW_ERR_FORMAT;
+            failed.error="invalid exact RAW preview area geometry";return failed;
+        }
+        result.previewAreaApplied = true;
+        image.reset();
+        mCopy = phaseMs(); // includes the row-based WB/color/area work
+    } else {
+        for (int oy = 0; oy < oh; ++oy) {
+            if (cancellationRequested(options)) return cancellationFailure();
+            const size_t srow =
+                (static_cast<size_t>(cropY) + static_cast<size_t>(oy) * step) * bitmapW +
+                static_cast<size_t>(cropX);
+            for (int ox = 0; ox < ow; ++ox) {
+                const size_t si = (srow + static_cast<size_t>(ox) * step) * 3;
+                const size_t di = (static_cast<size_t>(oy) * ow + ox) * 3;
+                if (image->bits == 16) {
+                    result.rgb[di] = static_cast<float>(src16[si]) * processedScale;
+                    result.rgb[di + 1] =
+                        static_cast<float>(src16[si + 1]) * processedScale;
+                    result.rgb[di + 2] =
+                        static_cast<float>(src16[si + 2]) * processedScale;
+                } else {
+                    result.rgb[di] = static_cast<float>(src8[si]) * processedScale;
+                    result.rgb[di + 1] =
+                        static_cast<float>(src8[si + 1]) * processedScale;
+                    result.rgb[di + 2] =
+                        static_cast<float>(src8[si + 2]) * processedScale;
+                }
             }
         }
-    }
-    mCopy = phaseMs();
-    image.reset();
+        mCopy = phaseMs();
+        image.reset();
 
-    if (!applyAcesWhiteBalance(result.rgb.data(), static_cast<size_t>(ow) * oh,
-                               options)) {
-        return cancellationFailure();
-    }
-    mAdapt = phaseMs();
+        if (!applyAcesWhiteBalance(result.rgb.data(), static_cast<size_t>(ow) * oh,
+                                   options)) {
+            return cancellationFailure();
+        }
+        mAdapt = phaseMs();
 
-    // Final colourspace conversion: linear ACES2065-1 -> linear ProPhoto RGB, the
-    // engine's input space (raw_file_processor.py's output_colorspace step). Done
-    // AFTER the ACES-space white-balance adaptation, matching the oracle order.
-    // Without this the buffer was tagged ACES but read as ProPhoto downstream
-    // (spektra_jni hardcodes the engine input to ProPhoto), so every native RAW
-    // decode ran through the wrong primaries.
-    if (!aces2065ToProPhotoRGBImpl(result.rgb.data(),
-                                   static_cast<size_t>(ow) * oh,
-                                   options.cancelFlag)) {
-        return cancellationFailure();
-    }
-    mColour = phaseMs();
-    if (cancellationRequested(options)) return cancellationFailure();
-    if (options.chromaNoiseReduction > 0.0f &&
-        !cleanup::reduceChromaNoise(result.rgb.data(), ow, oh,
-                                    options.chromaNoiseReduction,
-                                    options.cancelFlag)) {
-        return cancellationFailure();
-    }
+        // Final colourspace conversion: linear ACES2065-1 -> linear ProPhoto RGB, the
+        // engine's input space (raw_file_processor.py's output_colorspace step). Done
+        // AFTER the ACES-space white-balance adaptation, matching the oracle order.
+        // Without this the buffer was tagged ACES but read as ProPhoto downstream
+        // (spektra_jni hardcodes the engine input to ProPhoto), so every native RAW
+        // decode ran through the wrong primaries.
+        if (!aces2065ToProPhotoRGBImpl(result.rgb.data(),
+                                       static_cast<size_t>(ow) * oh,
+                                       options.cancelFlag)) {
+            return cancellationFailure();
+        }
+        mColour = phaseMs();
+        if (cancellationRequested(options)) return cancellationFailure();
+        if (options.chromaNoiseReduction > 0.0f &&
+            !cleanup::reduceChromaNoise(result.rgb.data(), ow, oh,
+                                        options.chromaNoiseReduction,
+                                        options.cancelFlag)) {
+            return cancellationFailure();
+        }
+    } // legacy nearest/full path, including spatial chroma cleanup
 
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "sfraw",
-        "decoded %dx%d (halfSize=%d) -> %dx%d (maxLongEdge=%d, step=%d)",
-        fullW, fullH, options.halfSize ? 1 : 0, ow, oh, options.maxLongEdge, step);
+        "decoded %dx%d (halfSize=%d) -> %dx%d (maxLongEdge=%d, step=%d, sampling=%s)",
+        fullW, fullH, options.halfSize ? 1 : 0, ow, oh, options.maxLongEdge, step,
+        result.previewAreaApplied ? "exact-area" : (step>1 ? "nearest-step" : "full-grid"));
     __android_log_print(ANDROID_LOG_INFO, "sfraw",
         "decode phases ms: io=%.3f open=%.3f unpack=%.3f process=%.3f "
         "memimg=%.3f output_alloc=%.3f copy=%.3f adapt=%.3f colour=%.3f "

@@ -35,6 +35,18 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
+private class PreviewSamplingChanged : CancellationException("RAW preview sampling changed")
+
+/** On the UI thread, ensure an already finishing old kernel cannot publish
+ * after the preference changed but before Compose launches the next revision. */
+private fun ParamsState.matchesRawSampling(key: GradeCache.DecodeKey): Boolean {
+    val expected = rawAreaPreviewAllowed(
+        if (key.kind == SourceKind.RAW.name) SourceKind.RAW else SourceKind.PHOTO,
+        rawAreaPreview,rawChromaNoise,key.maxEdge,
+    )
+    return key.rawAreaPreview == expected
+}
+
 /** Live DRAFT pass; see the comment at its LaunchedEffect in EditorScreen. */
 internal suspend fun CoroutineScope.runDraftPreviewPass(
     dispatchers: AppDispatchers,
@@ -102,7 +114,7 @@ internal suspend fun CoroutineScope.runDraftPreviewPass(
         }
         gradeResult.onSuccess { bmp ->
             withContext(dispatchers.main) {
-                if (publicationGate.tryClaim(publicationTicket)) {
+                if (state.matchesRawSampling(key.decode) && publicationGate.tryClaim(publicationTicket)) {
                     preview = bmp
                 } else if (!bmp.isRecycled) {
                     bmp.recycle()
@@ -123,6 +135,7 @@ internal suspend fun CoroutineScope.runDraftPreviewPass(
     // mix one film's decode with another film's parameters on the render thread.
     val draftParams = key.engineParams.interactiveProof(draftEdge, editingHalation)
     val proxyRequest = cachedSourceDecodeRequest(sourceCache, key.decode.maxEdge)
+    if (proxyRequest.ticket.request.rawAreaPreview != key.decode.rawAreaPreview) return
     val proxyLease = sourceCache.acquire(
         proxyRequest.ticket,
     ) ?: return                      // proxy not cached yet — settle owns the decode
@@ -161,7 +174,7 @@ internal suspend fun CoroutineScope.runDraftPreviewPass(
             }
         }
     }
-    if (!isActive || !publicationGate.tryClaim(publicationTicket)) {
+    if (!isActive || !state.matchesRawSampling(key.decode) || !publicationGate.tryClaim(publicationTicket)) {
         SimResult.reportOutcome(renderId, AppRenderOutcome.SUPERSEDED)
         draftResult.getOrNull()?.let { if (!it.isRecycled) it.recycle() }
         return
@@ -291,6 +304,7 @@ internal suspend fun CoroutineScope.runFinalPreviewPass(
                         var completionProbeHeld = false
                         try {
                             val submission = loadSourceCachedForPreview(cacheKey.decode.maxEdge).use { lease ->
+                                if (lease.rawAreaPreview != cacheKey.decode.rawAreaPreview) throw PreviewSamplingChanged()
                                 decoding = false
                                 // Compare/peek uses the same immutable source and engine crop
                                 // (#254). A look change should not rematrix the original.
@@ -378,7 +392,8 @@ internal suspend fun CoroutineScope.runFinalPreviewPass(
         }
         decoding = false
         if (completionProbeHandled) return
-        val publicationClaimed = publicationGate.tryClaim(publicationTicket)
+        if (result.exceptionOrNull() is PreviewSamplingChanged) return
+        val publicationClaimed = state.matchesRawSampling(cacheKey.decode) && publicationGate.tryClaim(publicationTicket)
         editorProbe.publishPreviewDecision(
             previewProbeLabel,
             publicationClaimed && isActive,
@@ -435,6 +450,7 @@ internal suspend fun CoroutineScope.runFinalPreviewPass(
 internal suspend fun CoroutineScope.runGpuPreviewFeed(
     dispatchers: AppDispatchers,
     state: ParamsState,
+    sourceKind: SourceKind,
     sourceRenderAllowed: Boolean,
     gpuEnabled: Boolean,
     revision: Long,
@@ -505,9 +521,13 @@ internal suspend fun CoroutineScope.runGpuPreviewFeed(
             }
         }
     }
-    if (!isActive) {
+    val completedLease = bakeResult.getOrNull()?.first
+    val expectedSampling = rawAreaPreviewAllowed(
+        sourceKind, state.rawAreaPreview, state.rawChromaNoise, gpuMaxEdge,
+    )
+    if (!isActive || (completedLease != null && completedLease.rawAreaPreview != expectedSampling)) {
         SimResult.reportOutcome(lutRenderId, AppRenderOutcome.SUPERSEDED)
-        bakeResult.getOrNull()?.first?.close()
+        completedLease?.close()
         return
     }
     bakeResult.onSuccess { (lease, lut, gain) ->

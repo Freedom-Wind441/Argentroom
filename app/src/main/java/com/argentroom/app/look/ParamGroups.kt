@@ -333,6 +333,8 @@ data class DisplayUiParams(
     val gpuExport: Boolean = false,
     /** R6 Fast render route for preview renders; always ON in the app (exports: forAppExport). */
     val fastRender: Boolean = true,
+    /** Viewport-only RAW resampling, never serialized as a film recipe. */
+    val rawAreaPreview: Boolean = false,
 )
 
 @Immutable

@@ -176,6 +176,16 @@ target_compile_definitions(sfraw_raw_precision_contract_test PRIVATE
 target_link_libraries(sfraw_raw_precision_contract_test
                       PRIVATE sfraw_public_api_test_support)
 
+# Genuine RAW preview A/B using two explicitly supplied CC0 specimens.
+add_executable(sfraw_raw_area_preview_test
+               test_raw_area_preview.cpp
+               "${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/raw_decoder.cpp")
+target_include_directories(sfraw_raw_area_preview_test PRIVATE
+                           "${CMAKE_CURRENT_LIST_DIR}/../../main/cpp")
+target_compile_definitions(sfraw_raw_area_preview_test PRIVATE USE_ZLIB=1 USE_JPEG=1)
+target_compile_options(sfraw_raw_area_preview_test PRIVATE -fno-fast-math -ffp-contract=off)
+target_link_libraries(sfraw_raw_area_preview_test PRIVATE sfraw_public_api_test_support)
+
 # Lossy-JPEG DNG (Compression 0x884C) through the production wrapper and the
 # pinned libjpeg-turbo, including LibRaw patch 0026's hostile-tile gates.
 add_executable(sfraw_lossy_dng_test

@@ -131,7 +131,7 @@ bool isCancelled(const CancellationLease& lease) {
 argentroom::DecodeOptions readOptions(
     jint wbMode, jdouble temperatureK, jdouble tint, jboolean halfSize,
     jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise,
-    const CancellationLease& cancellation) {
+    const CancellationLease& cancellation, bool areaPreview = false) {
     argentroom::DecodeOptions options;
     switch (wbMode) {
         case 0: options.whiteBalance = argentroom::WhiteBalanceMode::AsShot; break;
@@ -146,6 +146,7 @@ argentroom::DecodeOptions readOptions(
     options.halfSize = halfSize != JNI_FALSE;
     options.maxLongEdge = maxLongEdge > 0 ? maxLongEdge : 0;
     options.hotPixelCorrection = hotPixels != JNI_FALSE;
+    options.areaPreview = areaPreview;
     // NaN and negatives are off; above 100 is clamped by the filter itself.
     options.chromaNoiseReduction =
         std::isfinite(chromaNoise) && chromaNoise > 0.0f ? chromaNoise : 0.0f;
@@ -621,11 +622,8 @@ JNI(jboolean, nativeReleaseCancellation)(JNIEnv*, jobject, jlong token) {
     }
 }
 
-JNI(jobject, nativeDecodeBytes)(JNIEnv* env, jobject, jbyteArray bytes,
-                                jint wbMode, jdouble temperatureK, jdouble tint,
-                                jboolean halfSize, jint maxLongEdge,
-                                jboolean hotPixels, jfloat chromaNoise,
-                                jlong cancellationToken) {
+static jobject decodeBytesImpl(JNIEnv* env, jbyteArray bytes, jint wbMode, jdouble temperatureK, jdouble tint,
+    jboolean halfSize, jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise, jlong cancellationToken, bool areaPreview) {
     try {
         if (bytes == nullptr) {
             throwRawDecodeException(env, "null RAW byte array",
@@ -659,7 +657,7 @@ JNI(jobject, nativeDecodeBytes)(JNIEnv* env, jobject, jbyteArray bytes,
             reinterpret_cast<const std::uint8_t*>(input.get()),
             static_cast<std::size_t>(length),
             readOptions(wbMode, temperatureK, tint, halfSize, maxLongEdge,
-                        hotPixels, chromaNoise, cancellation));
+                        hotPixels, chromaNoise, cancellation, areaPreview));
         if (isCancelled(cancellation) && result.ok) {
             throwCancelled(env);
             return nullptr;
@@ -675,12 +673,20 @@ JNI(jobject, nativeDecodeBytes)(JNIEnv* env, jobject, jbyteArray bytes,
     return nullptr;
 }
 
-JNI(jobject, nativeDecodeBuffer)(JNIEnv* env, jobject, jobject directBuffer,
-                                 jint length, jint wbMode,
-                                 jdouble temperatureK, jdouble tint,
-                                 jboolean halfSize, jint maxLongEdge,
-                                 jboolean hotPixels, jfloat chromaNoise,
-                                 jlong cancellationToken) {
+// Preserve the legacy JNI entry/argument layout (including existing tests).
+JNI(jobject, nativeDecodeBytes)(JNIEnv* env, jobject, jbyteArray bytes, jint wbMode, jdouble temperatureK, jdouble tint,
+    jboolean halfSize, jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise, jlong cancellationToken) {
+    return decodeBytesImpl(env, bytes, wbMode, temperatureK, tint, halfSize, maxLongEdge, hotPixels, chromaNoise, cancellationToken, false);
+}
+
+JNI(jobject, nativeDecodeBytesArea)(JNIEnv* env, jobject, jbyteArray bytes, jint wbMode, jdouble temperatureK, jdouble tint,
+    jboolean halfSize, jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise, jlong cancellationToken) {
+    return decodeBytesImpl(env, bytes, wbMode, temperatureK, tint, halfSize, maxLongEdge, hotPixels, chromaNoise, cancellationToken, true);
+}
+
+static jobject decodeBufferImpl(JNIEnv* env, jobject directBuffer, jint length, jint wbMode,
+    jdouble temperatureK, jdouble tint, jboolean halfSize, jint maxLongEdge,
+    jboolean hotPixels, jfloat chromaNoise, jlong cancellationToken, bool areaPreview) {
     try {
         void* address = nullptr;
         if (!validateDirectInput(env, directBuffer, length, &address)) return nullptr;
@@ -695,7 +701,7 @@ JNI(jobject, nativeDecodeBuffer)(JNIEnv* env, jobject, jobject directBuffer,
             reinterpret_cast<const std::uint8_t*>(address),
             static_cast<std::size_t>(length),
             readOptions(wbMode, temperatureK, tint, halfSize, maxLongEdge,
-                        hotPixels, chromaNoise, cancellation));
+                        hotPixels, chromaNoise, cancellation, areaPreview));
         if (isCancelled(cancellation) && result.ok) {
             throwCancelled(env);
             return nullptr;
@@ -711,12 +717,22 @@ JNI(jobject, nativeDecodeBuffer)(JNIEnv* env, jobject, jobject directBuffer,
     return nullptr;
 }
 
-JNI(jobject, nativeDecodeFd)(JNIEnv* env, jobject, jint fd, jint wbMode,
-                             jdouble temperatureK, jdouble tint,
-                             jboolean halfSize, jint maxLongEdge,
-                             jboolean hotPixels, jfloat chromaNoise,
-                             jlong cancellationToken, jint scratchFd,
-                             jlong admittedBytes) {
+// Preserve the legacy JNI entry/argument layout (including existing tests).
+JNI(jobject, nativeDecodeBuffer)(JNIEnv* env, jobject, jobject directBuffer, jint length, jint wbMode,
+    jdouble temperatureK, jdouble tint, jboolean halfSize, jint maxLongEdge,
+    jboolean hotPixels, jfloat chromaNoise, jlong cancellationToken) {
+    return decodeBufferImpl(env, directBuffer, length, wbMode, temperatureK, tint, halfSize, maxLongEdge, hotPixels, chromaNoise, cancellationToken, false);
+}
+
+JNI(jobject, nativeDecodeBufferArea)(JNIEnv* env, jobject, jobject directBuffer, jint length, jint wbMode,
+    jdouble temperatureK, jdouble tint, jboolean halfSize, jint maxLongEdge,
+    jboolean hotPixels, jfloat chromaNoise, jlong cancellationToken) {
+    return decodeBufferImpl(env, directBuffer, length, wbMode, temperatureK, tint, halfSize, maxLongEdge, hotPixels, chromaNoise, cancellationToken, true);
+}
+
+static jobject decodeFdImpl(JNIEnv* env, jint fd, jint wbMode, jdouble temperatureK, jdouble tint,
+    jboolean halfSize, jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise,
+    jlong cancellationToken, jint scratchFd, jlong admittedBytes, bool areaPreview) {
     try {
         CancellationLease cancellation =
             acquireCancellation(env, cancellationToken);
@@ -726,7 +742,7 @@ JNI(jobject, nativeDecodeFd)(JNIEnv* env, jobject, jint fd, jint wbMode,
             return nullptr;
         }
         auto options = readOptions(wbMode, temperatureK, tint, halfSize, maxLongEdge,
-                                   hotPixels, chromaNoise, cancellation);
+                                   hotPixels, chromaNoise, cancellation, areaPreview);
         options.inputScratchFd = scratchFd;
         options.admittedBytes = admittedBytes > 0 ? static_cast<std::uint64_t>(admittedBytes) : 0U;
         argentroom::DecodeResult result = argentroom::decodeFromFd(fd, options);
@@ -743,6 +759,19 @@ JNI(jobject, nativeDecodeFd)(JNIEnv* env, jobject, jint fd, jint wbMode,
         throwCaught(env, false);
     }
     return nullptr;
+}
+
+// Preserve the legacy JNI entry/argument layout (including existing tests).
+JNI(jobject, nativeDecodeFd)(JNIEnv* env, jobject, jint fd, jint wbMode, jdouble temperatureK, jdouble tint,
+    jboolean halfSize, jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise,
+    jlong cancellationToken, jint scratchFd, jlong admittedBytes) {
+    return decodeFdImpl(env, fd, wbMode, temperatureK, tint, halfSize, maxLongEdge, hotPixels, chromaNoise, cancellationToken, scratchFd, admittedBytes, false);
+}
+
+JNI(jobject, nativeDecodeFdArea)(JNIEnv* env, jobject, jint fd, jint wbMode, jdouble temperatureK, jdouble tint,
+    jboolean halfSize, jint maxLongEdge, jboolean hotPixels, jfloat chromaNoise,
+    jlong cancellationToken, jint scratchFd, jlong admittedBytes) {
+    return decodeFdImpl(env, fd, wbMode, temperatureK, tint, halfSize, maxLongEdge, hotPixels, chromaNoise, cancellationToken, scratchFd, admittedBytes, true);
 }
 
 // Embedded camera JPEG for thumbnails/placeholders (raw_preview.h). Never

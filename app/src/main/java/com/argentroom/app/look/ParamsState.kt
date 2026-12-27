@@ -418,6 +418,9 @@ class ParamsState {
      */
     var previewMaxSize by displayGroup.field({ it.previewMaxSize }) { copy(previewMaxSize = it) }
 
+    /** Device/app preview preference. Not a film look, history entry, or export setting. */
+    var rawAreaPreview by displayGroup.field({ it.rawAreaPreview }) { copy(rawAreaPreview = it) }
+
     /**
      * GPU engine preview (Vulkan, #146). Device/app-level setting seeded from
      * AppSettings.gpuEngine (NOT preset/recipe state — loadFrom leaves it

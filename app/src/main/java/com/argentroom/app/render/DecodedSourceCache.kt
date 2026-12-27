@@ -229,6 +229,7 @@ internal class DecodedSourceCache(
         val chromaNoise: Float = 0f,
         val straightenDegrees: Float = 0f,
         val jpegBaseOnly: Boolean = false,
+        val rawAreaPreview: Boolean = false,
     )
 
     /** Publication authority for one immutable logical decode request. */
@@ -261,7 +262,7 @@ internal class DecodedSourceCache(
             leases++
             return try {
                 constructionHooks.beforeLeaseConstruction()
-                Lease(image, identity, ::release)
+                Lease(image, identity, request.rawAreaPreview, ::release)
             } catch (failure: Throwable) {
                 // Lease construction owns the increment. Roll it back before the exception can
                 // escape, otherwise retirement permanently believes a phantom reader is active.
@@ -289,6 +290,7 @@ internal class DecodedSourceCache(
     class Lease internal constructor(
         val image: LinearImage,
         internal val identity: FrameIdentity,
+        internal val rawAreaPreview: Boolean,
         private val release: () -> Unit,
     ) : AutoCloseable {
         private val closed = AtomicBoolean(false)

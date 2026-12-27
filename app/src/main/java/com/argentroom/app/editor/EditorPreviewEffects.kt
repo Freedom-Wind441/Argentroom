@@ -116,6 +116,7 @@ internal fun EditorPreviewEffects(
                 hotPixels = state.rawHotPixels, chromaNoise = state.rawChromaNoise,
                 straightenDegrees = state.straightenDegrees,
                 jpegBaseOnly = state.cameraJpegBaseOnly,
+                rawAreaPreview = rawAreaPreviewAllowed(sourceKind,state.rawAreaPreview,state.rawChromaNoise,decodeEdge),
             ),
         )
     }
@@ -205,11 +206,13 @@ internal fun EditorPreviewEffects(
     // bake a 33³ .cube of the current look and keep it + the linear proxy for the GPU
     // path. The proxy decode is a cache hit (the main effect already loaded it), so this
     // adds only the LUT bake. Cancelled/replaced cleanly when previewTick advances.
-    LaunchedEffect(previewTick, gpuEnabled, sourceRenderAllowed, engine, interacting.value) {
+    LaunchedEffect(previewTick, gpuEnabled, sourceRenderAllowed, engine, interacting.value,
+        state.rawAreaPreview, state.rawChromaNoise) {
         if (interacting.value && gpuEnabled && sourceRenderAllowed) return@LaunchedEffect
         runGpuPreviewFeed(
             dispatchers,
             state = state,
+            sourceKind = sourceKind,
             sourceRenderAllowed = sourceRenderAllowed,
             gpuEnabled = gpuEnabled,
             revision = previewRevision,
@@ -256,7 +259,7 @@ internal fun EditorPreviewEffects(
     val draftDeadline = remember { longArrayOf(0L) }
     LaunchedEffect(snapshot.value, sourceUri, sourceKind, rotation, interacting.value,
         state.rawWhiteBalance, state.rawTemperature, state.rawTint,
-        state.rawHotPixels, state.rawChromaNoise, state.straightenDegrees,
+        state.rawHotPixels, state.rawChromaNoise, state.straightenDegrees, state.rawAreaPreview,
         state.creativeWbTemp, state.creativeWbTint, state.balanceToFilmStock,
         state.localAdjustments,
         state.saturation, state.vibrance, state.gamutCompress, state.filmicLc) {

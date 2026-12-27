@@ -324,6 +324,9 @@
     <string name="editor_wb_temperature_tooltip">Colour temperature in Kelvin for Custom white balance (1000 K – 12000 K).</string>
     <string name="editor_wb_tint_multiplier">Tint multiplier</string>
     <string name="editor_wb_tint_multiplier_tooltip">Green/magenta tint multiplier for Custom white balance (1.0 = neutral).</string>
+    <string name="editor_raw_area_preview">Anti-aliased RAW preview (experimental)</string>
+    <string name="editor_raw_area_preview_note">Average the actual linear RAW footprint at the same proxy size, reducing false details from nearest sampling. Preview only; original files and export quality unchanged.</string>
+    <string name="editor_raw_area_preview_cleanup_note">Chroma noise reduction uses the standard preview path. This preference will take effect again when chroma noise reduction is off.</string>
     <string name="editor_raw_cleanup_heading">RAW clean-up</string>
     <string name="editor_raw_hot_pixels">Hot pixel removal</string>
     <string name="editor_raw_hot_pixels_tooltip">Replaces isolated stuck or hot photosites with their neighbours before demosaicing. Leaves real highlights alone.</string>

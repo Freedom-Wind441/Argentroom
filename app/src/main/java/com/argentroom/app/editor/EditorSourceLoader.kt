@@ -70,6 +70,7 @@ internal class EditorSourceLoader(
             rawChromaNoise = state.rawChromaNoise,
             straightenDegrees = state.straightenDegrees,
             jpegBaseOnly = state.cameraJpegBaseOnly,
+            rawAreaPreview = sourceKind == SourceKind.RAW && state.rawAreaPreview,
         )
     }
 
@@ -78,7 +79,10 @@ internal class EditorSourceLoader(
         maxEdge: Int,
     ): CachedSourceDecodeRequest =
         withContext(dispatchers.mainImmediate) {
-            val decode = currentSourceDecodeRequest()
+            val current = currentSourceDecodeRequest()
+            val decode = current.copy(rawAreaPreview = rawAreaPreviewAllowed(
+                current.kind,current.rawAreaPreview,current.rawChromaNoise,maxEdge,
+            ))
             val filmBalance = if (
                 decode.balanceToFilmStock &&
                 FilmStockBalance.isMeaningful(decode.context, decode.filmProfile)
@@ -103,6 +107,7 @@ internal class EditorSourceLoader(
                 chromaNoise = decode.rawChromaNoise,
                 straightenDegrees = decode.straightenDegrees,
                 jpegBaseOnly = decode.jpegBaseOnly,
+                rawAreaPreview = decode.rawAreaPreview,
             )
             // Begin publication authority in the same main-thread turn as the snapshot. An
             // older caller cannot resume later and reorder itself ahead of a newer UI state.
