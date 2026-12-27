@@ -24,6 +24,10 @@ export interface Recipe {
   cropSizeX?: number;
   cropSizeY?: number;
 }
+export interface DisplayHistogram {
+  red:number[];green:number[];blue:number[];luma:number[];
+  samples:number;nearBlack:number;nearWhite:number;anyHighChannel:number;
+}
 export interface RenderResult {
   rgba: ArrayBuffer;
   width: number;
@@ -40,13 +44,14 @@ export interface RenderResult {
   linearizationValues:number;
   linearizedMaximum:number;
   proxy: boolean;
+  histogram?: DisplayHistogram;
 }
 export const configure: (assetDir: string) => boolean;
 export const cancel: () => void;
 export const releasePreview: () => boolean;
-export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number, includeReference?: boolean) => Promise<RenderResult>;
+export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number, includeReference?: boolean, analyzeDisplay?:boolean) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
-  admittedBytes: number, recipe: Recipe, includeReference?: boolean) => Promise<RenderResult>;
+  admittedBytes: number, recipe: Recipe, includeReference?: boolean, analyzeDisplay?:boolean) => Promise<RenderResult>;
 
 export interface CameraProjectProjection {
   sourceName: string;

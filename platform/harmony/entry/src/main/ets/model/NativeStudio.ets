@@ -470,7 +470,7 @@ export class NativeStudio {
   async render(document: Document, cached: Raster | undefined, preview: boolean, cap: number, recipe: Recipe, includeReference: boolean = true): Promise<RenderResult> {
     if (!this.prepared) { throw new Error('光谱数据尚未准备'); }
     if (document.raw) {
-      return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference);
+      return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference, preview);
     }
     let raster:Raster;
     if (preview && recipe.cropActive) {
@@ -482,7 +482,7 @@ export class NativeStudio {
       }
     } else if (preview && cached) { raster=cached;this.cropRaster=undefined;this.cropRasterKey=''; }
     else { raster=await this.decodeSDR(document,cap,preview?1400:9000,recipe,preview); }
-    return await native.renderRgba(raster.rgba,raster.width,raster.height,recipe,raster.encoding??0,preview&&includeReference);
+    return await native.renderRgba(raster.rgba,raster.width,raster.height,recipe,raster.encoding??0,preview&&includeReference,preview);
   }
   cancel(): void { native.cancel(); }
   async saveToGallery(result: RenderResult, onStage: (stage: string) => void): Promise<void> {

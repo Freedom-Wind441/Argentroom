@@ -191,6 +191,29 @@ ARContext* ar_create(const char* dir) {
     catch(...){fail(SPK_ERR_INTERNAL,"engine initialization failed");return nullptr;}
 }
 void ar_destroy(ARContext* c){delete c;}
+int32_t ar_display_histogram(const uint8_t* rgba,size_t byte_count,int32_t width,int32_t height,
+                            uint32_t max_samples,ARDisplayHistogram* histogram){
+    if(!histogram)return SPK_ERR_BAD_ARGS;
+    *histogram={};
+    if(!rgba||width<1||height<1||max_samples<1)return SPK_ERR_BAD_ARGS;
+    const uint64_t count=uint64_t(width)*uint64_t(height);
+    if(count>max_pixels||byte_count!=count*4)return SPK_ERR_BAD_ARGS;
+    // Exact preview when admitted; on larger displayed canvases use a
+    // deterministic evenly-spaced sample with a bounded iteration count.
+    const uint64_t n=std::min<uint64_t>(count,max_samples);
+    for(uint64_t k=0;k<n;++k){
+        const auto* px=rgba+4*((k*count+count/2)/n);
+        const uint32_t r=px[0],g=px[1],b=px[2];
+        const uint32_t y=(54*r+183*g+19*b+128)>>8;
+        ++histogram->red[r>>2];++histogram->green[g>>2];
+        ++histogram->blue[b>>2];++histogram->luma[y>>2];
+        ++histogram->samples;
+        if(std::max({r,g,b})<=5)++histogram->near_black;
+        if(std::min({r,g,b})>=250)++histogram->near_white;
+        if(std::max({r,g,b})>=250)++histogram->any_high_channel;
+    }
+    return 0;
+}
 void ar_default_options(AROptions* o){
     if(o)*o=AROptions{"fujifilm_velvia_100",nullptr,0.f,0.f,1.f,4.f,1,0,1,0.f,0.f,0.f,0.f,nullptr,0.f,0.f};
 }

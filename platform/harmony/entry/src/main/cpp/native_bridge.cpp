@@ -53,12 +53,13 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0;
-    bool raw=false,proxy=false,includeReference=true,success=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
     ARImage output{},reference{};
     ARRawInfo info{};
+    ARDisplayHistogram histogram{};
     std::string error;
     ~Task(){ar_image_free(&output);ar_image_free(&reference);}
 };
@@ -194,6 +195,9 @@ void execute(napi_env,void* data){
             if(!rc&&t.proxy&&t.includeReference)rc=ar_linear_raw_reference_crop(decoded.get(),&t.options,t.cancel.get(),&t.reference);
         }
         if(rc){t.error=ar_last_error();return;}
+        if(t.analyzeDisplay)
+            (void)ar_display_histogram(t.output.rgba,t.output.byte_count,t.output.width,t.output.height,
+                2'000'000,&t.histogram);
         t.success=true;
     }catch(const std::bad_alloc&){t.error="insufficient native memory";}
     catch(const std::exception& e){t.error=e.what();}
@@ -201,6 +205,19 @@ void execute(napi_env,void* data){
 }
 void setInt(napi_env e,napi_value o,const char*k,int x){napi_value v;AR_NAPI(napi_create_int32(e,x,&v));AR_NAPI(napi_set_named_property(e,o,k,v));}
 void setBool(napi_env e,napi_value o,const char*k,bool x){napi_value v;AR_NAPI(napi_get_boolean(e,x,&v));AR_NAPI(napi_set_named_property(e,o,k,v));}
+void setHistogram(napi_env e,napi_value o,const ARDisplayHistogram& h){
+    if(!h.samples)return;
+    napi_value out;AR_NAPI(napi_create_object(e,&out));
+    auto channel=[&](const char* key,const uint32_t* values){
+        napi_value a;AR_NAPI(napi_create_array_with_length(e,64,&a));
+        for(uint32_t j=0;j<64;j++){napi_value v;AR_NAPI(napi_create_uint32(e,values[j],&v));AR_NAPI(napi_set_element(e,a,j,v));}
+        AR_NAPI(napi_set_named_property(e,out,key,a));
+    };
+    channel("red",h.red);channel("green",h.green);channel("blue",h.blue);channel("luma",h.luma);
+    setInt(e,out,"samples",h.samples);setInt(e,out,"nearBlack",h.near_black);
+    setInt(e,out,"nearWhite",h.near_white);setInt(e,out,"anyHighChannel",h.any_high_channel);
+    AR_NAPI(napi_set_named_property(e,o,"histogram",out));
+}
 void setBytes(napi_env e,napi_value o,const char*k,const ARImage& image){
     napi_value b;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,image.byte_count,&dst,&b));
     if(image.byte_count)std::memcpy(dst,image.rgba,image.byte_count);
@@ -229,6 +246,7 @@ void complete(napi_env e,napi_status status,void* data){
             setInt(e,result,"effectiveBits",t->info.effective_bits);setInt(e,result,"processedBits",t->info.processed_bits);
             setInt(e,result,"storedBits",t->info.stored_bits);setInt(e,result,"linearizationValues",t->info.linearization_distinct_values);
             setInt(e,result,"linearizedMaximum",t->info.linearized_maximum);
+            setHistogram(e,result,t->histogram);
             setBool(e,result,"proxy",t->proxy);AR_NAPI(napi_resolve_deferred(e,t->deferred,result));
         }
     }catch(const std::exception& err){reject(e,t->deferred,err.what());}
@@ -280,26 +298,28 @@ napi_value releasePreview(napi_env e,napi_callback_info){
 }
 napi_value rgba(napi_env e,napi_callback_info info){
     try{
-        size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
-        if(n<4||n>6)throw std::runtime_error("expected RGBA, width, height, recipe, colour encoding and optional reference flag");
+        size_t n=7;napi_value a[7];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n<4||n>7)throw std::runtime_error("expected RGBA, width, height, recipe, colour encoding and optional reference flag");
         auto t=std::make_unique<Task>();t->w=integer(e,a[1],1,16000);t->h=integer(e,a[2],1,16000);
         size_t length=0;void* buffer=nullptr;AR_NAPI(napi_get_arraybuffer_info(e,a[0],&buffer,&length));
         if(uint64_t(t->w)*t->h>24'000'000||uint64_t(t->w)*t->h*4!=length)throw std::runtime_error("invalid RGBA geometry");
         const auto* p=static_cast<const uint8_t*>(buffer);t->rgba.assign(p,p+length);
         if(n>=5)t->encoding=integer(e,a[4],0,3);
-        t->includeReference=n==6?boolean(e,a[5]):false;
+        t->includeReference=n>=6?boolean(e,a[5]):false;
+        if(n==7)t->analyzeDisplay=boolean(e,a[6]);
         recipe(e,a[3],*t);return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }
 napi_value raw(napi_env e,napi_callback_info info){
     try{
-        size_t n=7;napi_value a[7];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
-        if(n!=6&&n!=7)throw std::runtime_error("expected RAW path, scratch directory, proxy, pixel cap, memory budget, recipe and optional reference flag");
+        size_t n=8;napi_value a[8];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n<6||n>8)throw std::runtime_error("expected RAW path, scratch directory, proxy, pixel cap, memory budget, recipe and optional reference flag");
         auto t=std::make_unique<Task>();t->raw=true;t->path=str(e,a[0]);t->scratch=str(e,a[1]);
         t->proxy=boolean(e,a[2]);t->cap=integer(e,a[3],1,24'000'000);
         double budget=num(e,a[4]);if(budget<0||budget>2ull*1024*1024*1024)throw std::runtime_error("invalid RAW admission budget");
         t->budget=uint64_t(budget);recipe(e,a[5],*t);
-        if(n==7)t->includeReference=boolean(e,a[6]);
+        if(n>=7)t->includeReference=boolean(e,a[6]);
+        if(n==8)t->analyzeDisplay=boolean(e,a[7]);
         return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }

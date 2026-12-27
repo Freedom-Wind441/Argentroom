@@ -60,6 +60,8 @@ final class StudioModel: ObservableObject {
     private var historyRestoring=false
     @Published private(set) var original: UIImage?
     @Published private(set) var developed: UIImage?
+    @Published private(set) var displayHistogram:DisplayHistogram?
+    @Published private(set) var histogramIncludesFrame=false
     @Published private(set) var dimensions=""
     @Published private(set) var status="准备暗房"
     @Published private(set) var busy=false
@@ -226,7 +228,7 @@ final class StudioModel: ObservableObject {
             rawProxyBalance=linear == nil ? nil:.standard
             rawProxyShape=nil;jpegProxyShape=nil
             sample=nil;proxy=raster;isRaw=project.isRaw
-            original=raster.image.map{UIImage(cgImage:$0)};uncroppedReference=original;developed=nil
+            original=raster.image.map{UIImage(cgImage:$0)};uncroppedReference=original;developed=nil;displayHistogram=nil
             if let linear{
                 dimensions="RAW 代理 \(raster.width) × \(raster.height) · 线性 ProPhoto"
                 sourceReceipt=rawReceipt(name:project.originalName,sha:project.sourceHash,info:linear.info)
@@ -316,7 +318,7 @@ final class StudioModel: ObservableObject {
         let token=UUID();revision=token;photoIdentity=token
         status="正在读取 · 系统色彩解码";busy=true
         activeProject=nil;sourceName=name;clearSourceCalibration()
-        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil;displayHistogram=nil
         loadTask=Task {
             do {
                 let r=try await cancellableWork{
@@ -344,7 +346,7 @@ final class StudioModel: ObservableObject {
         let token=UUID();revision=token;photoIdentity=token
         status="验证原始文件";busy=true
         activeProject=nil;sourceName=url.lastPathComponent
-        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil;displayHistogram=nil
         loadTask=Task{
             defer{access.close()}
             do {
@@ -445,7 +447,7 @@ final class StudioModel: ObservableObject {
                 let document=try await PhotoLibraryRaw.copySelectedAsset(identifier)
                 try Task.checkCancellation();guard token==revision else{return}
                 importingRaw=false
-                sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+                sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil;displayHistogram=nil
                 try await publishRaw(document,renderer:renderer,token:token)
             }catch is CancellationError {}catch{
                 guard token==revision else{return}
@@ -460,7 +462,7 @@ final class StudioModel: ObservableObject {
         activeProject=nil;sourceName="色彩测试图"
         clearSourceCalibration();clearHistory()
         let r=Raster.sampleChart()
-        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil;displayHistogram=nil
         if let cg=r.image{original=UIImage(cgImage:cg);uncroppedReference=original}
         dimensions="色彩测试图 · \(r.width) × \(r.height)"
         schedulePreview()
@@ -511,6 +513,7 @@ final class StudioModel: ObservableObject {
                     fullReference=source.image
                     r=try await renderer.render(source,recipe:target)
                 }
+                let stats=try await cancellableWork{r.displayHistogram()}
                 try Task.checkCancellation()
                 guard token==revision,target==recipe else{return}
                 if let fullReference{
@@ -522,7 +525,7 @@ final class StudioModel: ObservableObject {
                         original=UIImage(cgImage:visible)
                     }else{original=uncroppedReference}
                 }
-                if let cg=r.image{developed=UIImage(cgImage:cg)}
+                if let cg=r.image{developed=UIImage(cgImage:cg);displayHistogram=stats;histogramIncludesFrame=target.frame != nil}
                 busy=false;status="显影完成 · \(r.width) × \(r.height)"
             } catch is CancellationError {} catch {
                 guard token==revision,target==recipe else{return}
@@ -533,30 +536,39 @@ final class StudioModel: ObservableObject {
     func export(maxPixels:Int) {
         guard canExport,let renderer else{return}
         previewTask?.cancel()
+        // A retained linear RAW proxy is unnecessary for a full-source
+        // print. Keep the visible comparison image and the original file,
+        // but release the extra linear array before large native allocation.
+        rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil
         let data=sourceData;let demo=sample;let target=recipe;let raw=rawDocument
         exporting=true;exportCommitting=false;busy=true;status="读取出片尺寸"
         exportTask=Task {
             do {
-                let result:Raster
-                if let raw{
-                    status="LibRaw · 完整解码（非代理）"
-                    let linear=try await renderer.decodeRaw(raw,preview:false,pixelCeiling:maxPixels,settings:target.rawSettings,crop:target.crop)
-                    try Task.checkCancellation()
-                    status="原始解码 \(linear.info.width) × \(linear.info.height) · 光谱显影"
-                    result=try await renderer.renderRaw(linear,recipe:target)
-                }else{
-                    let r=try await cancellableWork{() throws -> Raster in
-                        if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000,crop:target.crop)}
-                        if let demo{return demo}
-                        throw StudioError.invalidImage
+                let encoded:EncodedJPEG
+                do{
+                    let result:Raster
+                    if let raw{
+                        status="LibRaw · 完整解码（非代理）"
+                        let linear=try await renderer.decodeRaw(raw,preview:false,pixelCeiling:maxPixels,settings:target.rawSettings,crop:target.crop)
+                        try Task.checkCancellation()
+                        status="原始解码 \(linear.info.width) × \(linear.info.height) · 光谱显影"
+                        result=try await renderer.renderRaw(linear,recipe:target)
+                    }else{
+                        let r=try await cancellableWork{() throws -> Raster in
+                            if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000,crop:target.crop)}
+                            if let demo{return demo}
+                            throw StudioError.invalidImage
+                        }
+                        try Task.checkCancellation()
+                        status="光谱显影 · \(r.width) × \(r.height) · \(target.fast ? "Fast":"Exact")"
+                        result=try await renderer.render(r,recipe:target)
                     }
                     try Task.checkCancellation()
-                    status="光谱显影 · \(r.width) × \(r.height) · \(target.fast ? "Fast":"Exact")"
-                    result=try await renderer.render(r,recipe:target)
+                    status="系统 JPEG 编码 · \(result.width) × \(result.height)"
+                    encoded=try await cancellableWork{try result.encodePrivateJPEG()}
                 }
-                try Task.checkCancellation()
-                status="系统 JPEG 编码 · \(result.width) × \(result.height)"
-                let jpeg=try await cancellableWork{try result.jpeg()}
+                // Full-resolution RGBA ends its scope before permission
+                // prompts or asynchronous system-library upload.
                 try Task.checkCancellation()
                 status="等待系统相册授权"
                 let access=await PHPhotoLibrary.requestAuthorization(for:.addOnly)
@@ -567,9 +579,9 @@ final class StudioModel: ObservableObject {
                 exportCommitting=true
                 status="写入系统相册"
                 try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetCreationRequest.forAsset().addResource(with:.photo,data:jpeg,options:nil)
+                    PHAssetCreationRequest.forAsset().addResource(with:.photo,fileURL:encoded.url,options:nil)
                 }
-                exporting=false;exportCommitting=false;busy=false;status="已保存 \(result.width) × \(result.height) 到相册"
+                exporting=false;exportCommitting=false;busy=false;status="已保存 \(encoded.width) × \(encoded.height) 到相册"
             } catch is CancellationError {
                 exporting=false;exportCommitting=false;busy=false;status="已取消出片"
             } catch {

@@ -3,7 +3,7 @@ import { common, appManager } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/NativeStudio';
 import { filmCover } from '../model/FilmCovers';
-import { Recipe, RenderResult } from 'libentry.so';
+import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
 
 @Entry
 @Component
@@ -18,6 +18,10 @@ struct Index {
   @State private viewportHeight: number = 800;
   @State private original: image.PixelMap | undefined = undefined;
   @State private developed: image.PixelMap | undefined = undefined;
+  @State private histogram:DisplayHistogram|undefined=undefined;
+  @State private histogramIncludesFrame:boolean=false;
+  private histogramCanvasReady:boolean=false;
+  private histogramContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
   @State private sourceName: string = '';
   @State private receipt: string = '';
   @State private status: string = '正在核验本地光谱数据';
@@ -87,7 +91,7 @@ struct Index {
     this.document = undefined; this.pixels = undefined;
     // ArkUI Image manages its displayed PixelMap. Do not manually release
     // an object still referenced by the native renderer; clear the UI state.
-    this.original = undefined; this.developed = undefined;
+    this.original = undefined; this.developed = undefined;this.histogram=undefined;
   }
   private async start(): Promise<void> {
     const lifetime = ++this.lifecycle;
@@ -144,7 +148,7 @@ struct Index {
       if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
       service.discard(this.document);
       this.document = doc; this.pixels = undefined; this.showCaptures = false;
-      this.original = undefined; this.developed = undefined; this.comparing = false;
+      this.original = undefined; this.developed = undefined;this.histogram=undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
       this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';
@@ -301,7 +305,8 @@ struct Index {
       const refKey=this.cropActive?'crop:'+this.cropCenterX+':'+this.cropCenterY+':'+this.cropSizeX+':'+this.cropSizeY+
         ':'+this.rawWhiteBalance+':'+this.rawTemperature+':'+this.rawTint:'full';
       const needReference=this.original===undefined||this.referenceKey!==refKey;
-      const r = await service.render(doc, this.pixels, true, 2_000_000, this.recipe(), needReference);
+      const target=this.recipe();
+      const r = await service.render(doc, this.pixels, true, 2_000_000, target, needReference);
       if (!this.active || token !== this.revision) { return; }
       output = await service.toPixel({ rgba: r.rgba, width: r.width, height: r.height });
       if (!this.active || token !== this.revision) { return; }
@@ -310,6 +315,8 @@ struct Index {
       }
       if (!this.active || token !== this.revision) { return; }
       this.developed = output; output = undefined;
+      this.histogram=r.histogram;this.histogramIncludesFrame=(target.frameFormat??'').length>0;
+      this.drawHistogram();
       if (reference) { this.original = reference;reference=undefined;this.referenceKey=refKey; }
       if (doc.raw) {
         this.receipt = (r.linearizationValues>0?'RAW '+r.storedBits+'bit 压扩码 / '+r.linearizationValues+' 种重建值':'RAW '+r.effectiveBits+'bit')
@@ -525,6 +532,61 @@ struct Index {
         })
     }
   }
+  private histogramPercent(count:number,samples:number):string{
+    return (samples>0?count*100/samples:0).toFixed(1)+'%';
+  }
+  private drawHistogram():void{
+    if(!this.histogramCanvasReady){return;}
+    const h=this.histogram;const ctx=this.histogramContext;
+    const w=ctx.width,height=ctx.height;
+    if(!h||w<=0||height<=0){return;}
+    let peak=1;
+    for(let channel of [h.red,h.green,h.blue,h.luma]){
+      for(let value of channel){peak=Math.max(peak,value);}
+    }
+    ctx.clearRect(0,0,w,height);
+    ctx.strokeStyle='#3D3A35';ctx.lineWidth=0.5;
+    for(let i=1;i<4;i++){
+      ctx.beginPath();ctx.moveTo(w*i/4,0);ctx.lineTo(w*i/4,height);ctx.stroke();
+    }
+    const draw=(values:number[],color:string,fill:boolean):void=>{
+      if(values.length!==64){return;}
+      ctx.beginPath();
+      for(let i=0;i<64;i++){
+        const x=w*i/63,y=height*(1-values[i]/peak);
+        if(i===0){ctx.moveTo(x,y);}else{ctx.lineTo(x,y);}
+      }
+      if(fill){
+        ctx.lineTo(w,height);ctx.lineTo(0,height);ctx.closePath();
+        ctx.fillStyle=color;ctx.fill();
+      }else{ctx.strokeStyle=color;ctx.lineWidth=1;ctx.stroke();}
+    };
+    draw(h.luma,'rgba(255,255,255,0.2)',true);
+    draw(h.red,'#F06A69',false);draw(h.green,'#59D88A',false);draw(h.blue,'#659BFF',false);
+  }
+  @Builder
+  private HistogramPanel(){
+    if(this.histogram){
+      Column({space:7}){
+        Row(){
+          Text('成片直方图').fontSize(15).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
+          Blank()
+          Text('RGB / LUMA').fontSize(10).fontColor('#AAA49B')
+        }.width('100%')
+        Canvas(this.histogramContext).width('100%').height(82).backgroundColor('#121110').borderRadius(8)
+          .onReady(()=>{this.histogramCanvasReady=true;this.drawHistogram();})
+          .onDisAppear(()=>{this.histogramCanvasReady=false;}).accessibilityText('真实成片显影预览的RGB和亮度分布')
+        Row(){
+          Text('近黑 '+this.histogramPercent(this.histogram.nearBlack,this.histogram.samples)).fontSize(11).fontColor('#AAA49B')
+          Blank()
+          Text('近白 '+this.histogramPercent(this.histogram.nearWhite,this.histogram.samples)).fontSize(11).fontColor('#AAA49B')
+        }.width('100%')
+        Text('任一高值通道 '+this.histogramPercent(this.histogram.anyHighChannel,this.histogram.samples)+
+          ' · 显影SDR预览'+(this.histogramIncludesFrame?'含片边':'')+' · 非RAW传感器警示')
+          .fontSize(11).fontColor('#AAA49B').width('100%')
+      }.width('100%').padding(10).backgroundColor('#2B2723').borderRadius(12)
+    }
+  }
   @Builder
   private Inspector() {
     Scroll() {
@@ -534,6 +596,7 @@ struct Index {
           Blank()
           Text('DEVELOP').fontSize(10).fontColor(this.accent).letterSpacing(2)
         }
+        this.HistogramPanel()
         Row() {
           Text('非破坏式裁切').fontSize(15).fontColor('#F4F0EA')
           Blank()
