@@ -1,0 +1,12 @@
+<resources>
+    <string name="camera_output_setups_title">我的出片组合</string>
+    <string name="camera_output_setups_note">将片边、拍摄数据、像素上限和光晕保存为本地组合。只有点击应用，才会更改下一次快门。</string>
+    <string name="camera_output_save_setup">保存组合</string>
+    <string name="camera_output_delete_setup">移除组合</string>
+    <string name="camera_output_setup_name">组合名称</string>
+    <string name="camera_output_save_named">保存命名组合</string>
+    <string name="camera_output_replace_named">替换已保存组合</string>
+    <string name="camera_output_reported_ceiling">预计上限 %1$s MP*</string>
+    <string name="camera_output_ceiling_unknown">等待可用的拍摄流</string>
+    <string name="camera_output_receipt_note">*依据当前路径声明的容量估算，不含物理片边。实际拍摄与裁切决定尺寸。框形仅是设置示意，并非显影预览。</string>
+</resources>

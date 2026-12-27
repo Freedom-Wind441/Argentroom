@@ -2,6 +2,19 @@
 package com.argentroom.app.camera
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
+import com.argentroom.app.silverphase.spSwapTransition
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,6 +22,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -51,10 +65,15 @@ private val cameraFormats = listOf(
 internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: CameraPixelLimit, availablePixels: Long,
     separatelyAdvertisedRawPixels: Long? = null,
     boundResolution: android.util.Size? = null,
+    savedSetups: List<CameraSavedSetup> = emptyList(),
+    onSavedSetupsChange: ((List<CameraSavedSetup>) -> Unit)? = null,
     onDismiss: () -> Unit, onApply: (CameraOutputPreset?, CameraPixelLimit) -> Unit) {
     var draft by remember(current) { mutableStateOf(current ?: CameraOutputPreset()) }
     var limit by remember(pixelLimit) { mutableStateOf(pixelLimit) }
     val reduce = LocalSpReduceMotion.current
+    var naming by rememberSaveable { mutableStateOf(false) }
+    var setupName by rememberSaveable { mutableStateOf("") }
+    var chosenSetup by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun edgeChange(value: CameraOutputPreset) {
         draft = if (value.canStamp) value else value.copy(stamp = CameraStamp.NONE)
@@ -63,14 +82,56 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.camera_output_title)) },
         text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(stringResource(R.string.camera_output_next_shot), fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.camera_output_description), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                CameraOutputReceipt(draft, limit, availablePixels)
+                if (onSavedSetupsChange != null) {
+                    Text(stringResource(R.string.camera_output_setups_title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.camera_output_setups_note), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (savedSetups.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (setup in savedSetups) {
+                            FilterChip(
+                                selected = setup.name == chosenSetup && setup.matches(draft, limit),
+                                onClick = {
+                                    chosenSetup = setup.name; draft = setup.preset; limit = setup.pixelLimit
+                                    naming = false
+                                },
+                                label = { Text(setup.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioQuietButton(onClick = {
+                            setupName = chosenSetup.orEmpty(); naming = !naming
+                        }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.camera_output_save_setup)) }
+                        val existing = chosenSetup?.let { CameraOutputBank.named(savedSetups, it) }
+                        if (existing != null) StudioQuietButton(onClick = {
+                            onSavedSetupsChange(CameraOutputBank.remove(savedSetups, existing.name))
+                            chosenSetup = null; naming = false
+                        }) { Text(stringResource(R.string.camera_output_delete_setup)) }
+                    }
+                    AnimatedVisibility(naming, enter = SpMotion.revealPanel(reduce), exit = SpMotion.hidePanel(reduce)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val existing = CameraOutputBank.named(savedSetups, setupName)
+                            OutlinedTextField(
+                                value = setupName,
+                                onValueChange = { if (it.length <= CameraOutputBank.MAX_NAME_CHARS) setupName = it },
+                                label = { Text(stringResource(R.string.camera_output_setup_name)) },
+                                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            )
+                            StudioButton(onClick = {
+                                CameraOutputBank.save(savedSetups, setupName, draft, limit, replace = existing != null)
+                                    ?.let { next ->
+                                        onSavedSetupsChange(next)
+                                        chosenSetup = CameraOutputBank.normalizeName(setupName)
+                                        naming = false
+                                    }
+                            }, enabled = CameraOutputBank.canSave(savedSetups, setupName, draft)) {
+                                Text(stringResource(if (existing == null) R.string.camera_output_save_named
+                                    else R.string.camera_output_replace_named))
+                            }
+                        }
                     }
                 }
                 Text(stringResource(R.string.camera_output_pixels), style = MaterialTheme.typography.titleSmall)
@@ -161,6 +222,63 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
         } },
         dismissButton = { StudioQuietButton(onClick = onDismiss) { Text(stringResource(R.string.editor_cancel)) } },
     )
+}
+
+/**
+ * A settings-only receipt, not a fake rendered preview. The schematic shows the
+ * selected edge treatment; the independent estimate is a route upper bound.
+ */
+@Composable
+private fun CameraOutputReceipt(draft: CameraOutputPreset, limit: CameraPixelLimit, reportedPixels: Long) {
+    val colors = MaterialTheme.colorScheme
+    val reduce = LocalSpReduceMotion.current
+    val edge by animateFloatAsState(if (draft.filmEdge) 1f else 0f,
+        animationSpec = if (reduce) SpMotion.snap() else SpMotion.smooth028(.001f), label = "captureReceiptEdge")
+    val cap = estimatedCapturePixelCeiling(reportedPixels, limit)
+    val locale = LocalConfiguration.current.locales[0]
+    val formatted = cap?.let {
+        java.text.NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = 1
+        }.format(it.toDouble() / 1_000_000)
+    }
+    Surface(shape = RoundedCornerShape(18.dp), color = colors.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Canvas(Modifier.size(width = 64.dp, height = 56.dp)) {
+                    // This is an abstract contact-frame symbol. The inner frame is
+                    // simply inset when there is a physical film edge; no scene pixels.
+                    val inset = 3.dp.toPx() + 5.dp.toPx() * edge.coerceIn(0f, 1f)
+                    val radius = CornerRadius(5.dp.toPx())
+                    drawRoundRect(colors.outlineVariant, size = size, cornerRadius = radius,
+                        style = Stroke(1.5.dp.toPx()))
+                    drawRoundRect(colors.primaryContainer, topLeft = Offset(inset, inset),
+                        size = Size((size.width - inset*2).coerceAtLeast(0f), (size.height - inset*2).coerceAtLeast(0f)),
+                        cornerRadius = CornerRadius(3.dp.toPx()))
+                    if (edge > 0f) {
+                        val r = 1.3.dp.toPx()
+                        for (i in 1..5) {
+                            val x = size.width * i / 6f
+                            drawCircle(colors.onSurfaceVariant.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, inset/2))
+                            drawCircle(colors.onSurfaceVariant.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, size.height-inset/2))
+                        }
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(stringResource(R.string.camera_output_next_shot), fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleSmall)
+                    AnimatedContent(formatted, transitionSpec = spSwapTransition(reduce), label = "capturePixelCeiling") { value ->
+                        Text(if (value != null) stringResource(R.string.camera_output_reported_ceiling, value)
+                            else stringResource(R.string.camera_output_ceiling_unknown),
+                            style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                    }
+                }
+            }
+            Text(stringResource(R.string.camera_output_description), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
+            Text(stringResource(R.string.camera_output_receipt_note), style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable

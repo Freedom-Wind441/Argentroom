@@ -52,10 +52,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -119,19 +117,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
-/** One line of the Library's list: a date header, or a row of frames. */
-private sealed interface LibraryLine {
-    val key: String
-
-    data class Header(val section: LibrarySection) : LibraryLine {
-        override val key: String get() = "day:" + (section.epochDay ?: "none") + ":" + section.entries.first().documentUri
-    }
-
-    data class Frames(val row: LibraryRow) : LibraryLine {
-        override val key: String get() = row.key
-    }
-}
-
 private val GRID_GAP = 2.dp
 private val GRID_SIDE = 6.dp
 private val JUSTIFIED_ROW_HEIGHT = 128.dp
@@ -159,7 +144,7 @@ internal fun LibraryGrid(
     val listState = rememberLazyListState()
     val currentSelection by rememberUpdatedState(selection)
     val currentRange by rememberUpdatedState(onSelectRange)
-    val haptics = LocalHapticFeedback.current
+    val haptics by rememberUpdatedState(rememberSpHaptics())
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val widthPx = with(density) { (maxWidth - GRID_SIDE * 2).toPx() }
@@ -167,28 +152,9 @@ internal fun LibraryGrid(
         val rowPx = with(density) { JUSTIFIED_ROW_HEIGHT.toPx() }
         val minCellPx = with(density) { SQUARE_MIN_CELL.toPx() }
         val zone = remember { java.util.TimeZone.getDefault() }
-        val lines = remember(entries, query.sort, query.view, aspects, widthPx) {
-            val out = ArrayList<LibraryLine>()
-            for (section in librarySections(entries, query.sort, zone)) {
-                if (query.sort == LibrarySort.DATE) out += LibraryLine.Header(section)
-                val rows = when (query.view) {
-                    LibraryView.JUSTIFIED -> justifyRows(
-                        section.entries,
-                        { aspects[it.documentUri] ?: DEFAULT_FRAME_ASPECT },
-                        widthPx,
-                        rowPx,
-                        gapPx,
-                    )
-                    LibraryView.SQUARE -> squareRows(
-                        section.entries,
-                        squareColumns(widthPx, minCellPx, gapPx),
-                        widthPx,
-                        gapPx,
-                    )
-                }
-                rows.mapTo(out) { LibraryLine.Frames(it) }
-            }
-            out
+        val layoutAspects = gridAspects(query.view, aspects)
+        val lines = remember(entries, query.sort, query.view, layoutAspects, widthPx, gapPx, rowPx, minCellPx, zone) {
+            libraryLines(entries, query.sort, query.view, layoutAspects, zone, widthPx, gapPx, rowPx, minCellPx)
         }
         // Find the user's place in the shoot: scroll to the frame open in the editor, once per
         // visit, so a Refresh or a reflow does not yank the list back.
@@ -210,12 +176,11 @@ internal fun LibraryGrid(
         // Rows lay out from the right in RTL, so the hit test reads x from that edge there.
         val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         val listWidthPx = with(density) { maxWidth.toPx() }
-        val frameAt: (Offset) -> String? = { raw ->
+        val frameAt by rememberUpdatedState<(Offset) -> String?> { raw ->
             val pos = if (rtl) Offset(listWidthPx - raw.x, raw.y) else raw
             listState.layoutInfo.visibleItemsInfo
                 .firstOrNull { pos.y >= it.offset && pos.y < it.offset + it.size }
-                ?.let { item -> currentLines.firstOrNull { it.key == item.key } as? LibraryLine.Frames }
-                ?.row
+                ?.let { item -> visibleLibraryRow(currentLines, item.index, item.key) }
                 ?.let { row ->
                     var x = sidePx
                     row.entries.indices.firstOrNull { i ->
@@ -234,7 +199,7 @@ internal fun LibraryGrid(
         var dragAnchor by remember { mutableStateOf<String?>(null) }
         var dragBase by remember { mutableStateOf<Set<String>?>(null) }
         var dragLast by remember { mutableStateOf<String?>(null) }
-        val dragTo: (Offset) -> Unit = { pos ->
+        val dragTo by rememberUpdatedState<(Offset) -> Unit> { pos ->
             val anchor = dragAnchor
             val target = frameAt(pos)
             if (anchor != null && target != null && target != dragLast) {
@@ -243,7 +208,7 @@ internal fun LibraryGrid(
                 currentRange(anchor, target, dragBase ?: emptySet())
             }
         }
-        LaunchedEffect(dragPointer != null) {
+        LaunchedEffect(dragPointer != null, edgePx, heightPx) {
             while (dragPointer != null) {
                 val y = dragPointer?.y ?: break
                 val step = when {
@@ -306,7 +271,7 @@ internal fun LibraryGrid(
                         dragPointer = change.position
                         val before = dragLast
                         dragTo(change.position)
-                        if (dragLast != before) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        if (dragLast != before) haptics.tick(major = true)
                     }
                 } finally {
                     dragPointer = null

@@ -7,7 +7,7 @@ package com.argentroom.app.render
 import android.content.Context
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
-import org.json.JSONObject
+import com.argentroom.app.look.SharedFilmProfileMetadata
 
 /**
  * Use the film's resolved backing, not the editable Gaussian fields. Only
@@ -57,10 +57,8 @@ internal class FilmHalationPreset private constructor(
         fun forProfile(ctx: Context, profileId: String): FilmHalationPreset? =
             cache.getOrPut(profileId) {
                 runCatching {
-                    val info = ctx.assets.open("spektra/profiles/$profileId.json").use {
-                        JSONObject(it.readBytes().decodeToString())
-                    }.optJSONObject("info")
-                    of(info?.optString("use").orEmpty(), info?.optString("antihalation").orEmpty())
+                    val info = SharedFilmProfileMetadata.forProfile(ctx, profileId)
+                    of(info.use, info.antihalation)
                 }
             }.getOrNull()
     }

@@ -1,0 +1,12 @@
+<resources>
+    <string name="camera_output_setups_title">我的出片組合</string>
+    <string name="camera_output_setups_note">將片邊、拍攝資料、像素上限和光暈儲存為本機組合。只有點選套用，才會變更下一次快門。</string>
+    <string name="camera_output_save_setup">儲存組合</string>
+    <string name="camera_output_delete_setup">移除組合</string>
+    <string name="camera_output_setup_name">組合名稱</string>
+    <string name="camera_output_save_named">儲存命名組合</string>
+    <string name="camera_output_replace_named">取代已儲存組合</string>
+    <string name="camera_output_reported_ceiling">預計上限 %1$s MP*</string>
+    <string name="camera_output_ceiling_unknown">等待可用的拍攝串流</string>
+    <string name="camera_output_receipt_note">*依據目前路徑宣告的容量估算，不含物理片邊。實際拍攝與裁切決定尺寸。框形僅為設定示意，並非顯影預覽。</string>
+</resources>

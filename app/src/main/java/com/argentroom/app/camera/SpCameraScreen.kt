@@ -1009,10 +1009,13 @@ private fun SpCameraContent(
         )
 
         if (presetOpen) {
+            var outputSetups by remember { mutableStateOf(prefs.outputSetups) }
             CameraOutputDialog(outputPreset, outputPixels, advertisedPixels,
                 selectedHardware?.maximumModeRaw?.let { it.width.toLong() * it.height }
                     ?.takeIf { it > (selectedHardware?.largestRaw ?: 0L) },
                 boundResolution = imageCapture?.resolutionInfo?.resolution,
+                savedSetups = outputSetups,
+                onSavedSetupsChange = { next -> prefs.outputSetups = next; outputSetups = next; studioTouch.select() },
                 onDismiss = { presetOpen = false }) { chosen, pixels ->
                 prefs.outputPreset = chosen
                 outputPreset = chosen

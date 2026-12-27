@@ -1,5 +1,12 @@
 # Changelog
 
+## Argentroom v1.4.7 (versionCode 46) — unreleased
+
+- Reusable camera output recipes and a truthful setting-only output receipt.
+- Lower large-folder aspect publication/layout work and indexed, preference-aware drag selection.
+- Stable-default/Beta-opt-in GitHub update discovery, ARM64 defaults and shared film metadata.
+- [Development notes / 中文说明](docs/releases/v1.4.7.md).
+
 ## Argentroom v1.4.6 (versionCode 45)
 
 - Unified Edge in Simple/Pro; honest format-specific framing, named resets and restored cursor.

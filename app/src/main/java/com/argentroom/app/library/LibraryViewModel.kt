@@ -72,7 +72,8 @@ internal class LibraryViewModel(
      */
     val aspects: StateFlow<Map<String, Float>> = aspectTracker.aspects
 
-    private fun measureAspects(entries: List<LibraryEntry>) = aspectTracker.measure(entries)
+    private fun measureAspects(entries: List<LibraryEntry>) =
+        aspectTracker.measure(if (_query.value.view == LibraryView.JUSTIFIED) entries else emptyList())
 
     private val _query = MutableStateFlow(runCatching { queryStore.load() }.getOrDefault(LibraryQuery()))
 
@@ -84,6 +85,7 @@ internal class LibraryViewModel(
         val before = _query.value
         if (query == before) return
         _query.value = query
+        if (query.view != before.view) measureAspects(_state.value.entries)
         if (query.encode() != before.encode()) {
             runCatching { queryStore.save(query) }.onFailure { Diag.w("library query save failed: ${it.message}") }
         }

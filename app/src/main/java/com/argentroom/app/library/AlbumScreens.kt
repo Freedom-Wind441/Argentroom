@@ -325,10 +325,19 @@ internal fun AlbumDetail(
     val res = LocalResources.current
     val selection by vm.selection.collectAsStateWithLifecycle()
     val aspects by vm.aspects.collectAsStateWithLifecycle()
-    val entries by produceState<List<LibraryEntry>?>(null, album.items) { value = vm.entriesOf(album) }
+    val entries by produceState<List<LibraryEntry>?>(null, album.items) {
+        value = null
+        value = vm.entriesOf(album)
+    }
+    LaunchedEffect(entries, query.view) {
+        vm.measureAspects(if (query.view == LibraryView.JUSTIFIED) entries.orEmpty() else emptyList())
+    }
+    androidx.compose.runtime.DisposableEffect(vm) {
+        onDispose { vm.measureAspects(emptyList()) }
+    }
     // The album keeps the Library's view and order; filter and search belong to the folder.
     val albumQuery = query.copy(filter = null, text = "")
-    val shown = remember(entries, albumQuery) { entries?.let { applyLibraryQuery(it, albumQuery) } }
+    val shown = remember(entries, albumQuery.sort, albumQuery.descending) { entries?.let { applyLibraryQuery(it, albumQuery) } }
     val selecting = selection.isNotEmpty()
     val requestOriginalShare = rememberOriginalShareRequest { frames -> onExport(frames, vm::clearSelection) }
     var renaming by rememberSaveable { mutableStateOf(false) }

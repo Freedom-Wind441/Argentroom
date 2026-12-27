@@ -68,4 +68,63 @@ class LibraryLayoutTest {
         assertEquals(118f, rows[0].height, 0.01f)
         assertTrue(justifyRows(emptyList(), { 1f }, 100f, 10f, 0f).isEmpty())
     }
+    @Test fun squareLayoutIgnoresAspectUpdatesAndVisibleLookupValidatesIndexAndKey() {
+        val entries = List(10) { e("f$it", 3*day+it) }
+        val before = gridAspects(LibraryView.SQUARE, mapOf(entries.first().documentUri to 1.5f))
+        val after = gridAspects(LibraryView.SQUARE, mapOf(entries.first().documentUri to .5f))
+        assertTrue(before === after)
+        val square = libraryLines(entries, LibrarySort.DATE, LibraryView.SQUARE, before, utc, 360f, 3f, 120f, 104f)
+        assertEquals(square, libraryLines(entries, LibrarySort.DATE, LibraryView.SQUARE, after, utc, 360f, 3f, 120f, 104f))
+        val row = (square[1] as LibraryLine.Frames).row
+        assertEquals(row, visibleLibraryRow(square, 1, square[1].key))
+        assertNull(visibleLibraryRow(square, 1, square[2].key)) // layout snapshot stale after reflow
+        assertNull(visibleLibraryRow(square, 0, square[0].key)) // sticky header is not a photo
+        assertNull(visibleLibraryRow(square, 99, "invalid"))
+    }
+
+    @Test fun cumulativeAspectSumPreservesHistoricalLayoutExactly() {
+        val rng = java.util.Random(147L)
+        val entries = List(1000) { e("f$it") }
+        val aspects = entries.associateWith { rng.nextFloat()*3f }
+        // Original implementation re-summed all row aspects after adding each frame.
+        fun historical(width: Float, target: Float, gap: Float): List<LibraryRow> {
+            val result = ArrayList<LibraryRow>()
+            var run = ArrayList<LibraryEntry>()
+            var widths = ArrayList<Float>()
+            for (entry in entries) {
+                run.add(entry)
+                widths.add(aspects.getValue(entry).coerceIn(MIN_ROW_ASPECT,MAX_ROW_ASPECT))
+                val height=(width-gap*(run.size-1))/widths.sum()
+                if(height<=target) {
+                    result+=LibraryRow(run,widths.map{it*height},height)
+                    run=ArrayList();widths=ArrayList()
+                }
+            }
+            if(run.isNotEmpty()){
+                val height=minOf(target,(width-gap*(run.size-1))/widths.sum())
+                result+=LibraryRow(run,widths.map{it*height},height)
+            }
+            return result
+        }
+        for (width in listOf(320f, 360f, 800f, 2500f))
+            for(target in listOf(72f,128f,200f))
+                assertEquals(historical(width,target,2f),justifyRows(entries,aspects::getValue,width,target,2f))
+    }
+
+    @Test fun aspectSnapshotsAreResponsiveAndBoundedEvenForHugeFolders() {
+        val total = 10000
+        val schedule = AspectPublicationSchedule(total,0)
+        val increments = (24..total step 24).toList() + total
+        val published = increments.filter { schedule.shouldPublish(it,0,true) }
+        assertEquals(24,published.first())
+        assertEquals(total,published.last())
+        assertTrue("geometric checkpoints replace hundreds of full-map copies", published.size<=12)
+        val slow=AspectPublicationSchedule(1000,0)
+        assertTrue(slow.shouldPublish(24,10,true))
+        assertTrue(!slow.shouldPublish(25,200,true))
+        assertTrue(slow.shouldPublish(25,411,true)) // elapsed bound, even before next count milestone
+        assertTrue(!slow.shouldPublish(48,412,false))
+        assertTrue(slow.shouldPublish(1000,420,true)) // final pending update
+    }
+
 }

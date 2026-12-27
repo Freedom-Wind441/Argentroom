@@ -1,0 +1,85 @@
+/* Argentroom — the real output dialog's saved-recipe action. GPL-3.0-or-later. */
+package com.argentroom.app.camera
+
+import android.graphics.Bitmap
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.unit.Density
+import com.argentroom.app.silverphase.LocalSpReduceMotion
+import java.io.File
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.argentroom.app.ComposeHostActivityRule
+import com.argentroom.app.R
+import com.argentroom.app.ui.SpektraTheme
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk=[35],qualifiers="zh-rCN-w360dp-h680dp-port-mdpi")
+class CameraOutputRecipesUiTest {
+    @get:Rule(order=0) val host=ComposeHostActivityRule()
+    @get:Rule(order=1) val compose=createComposeRule()
+
+    @Test fun choosingSavedSetupDoesNotApplyUntilExplicitNextShutterAction() {
+        val app=RuntimeEnvironment.getApplication()
+        val preset=CameraOutputPreset(true,"120_645",stamp=CameraStamp.BOTH)
+        var bank by mutableStateOf(CameraOutputBank.save(emptyList(),"夜间",preset,CameraPixelLimit.MP24)!!)
+        var applied:Pair<CameraOutputPreset?,CameraPixelLimit>?=null
+        compose.setContent {
+            SpektraTheme(dark=true,dynamicColor=false) {
+                CameraOutputDialog(null,CameraPixelLimit.MP12,48_000_000,
+                    savedSetups=bank,onSavedSetupsChange={bank=it},onDismiss={}) { p,l->applied=p to l }
+            }
+        }
+        proof("camera-output-recipes")
+        compose.onNodeWithText("夜间").performScrollTo().performClick()
+        compose.runOnIdle { assertNull(applied) }
+        proof("camera-output-recipe-selected")
+        compose.onNodeWithText(app.getString(R.string.camera_output_apply)).performClick()
+        compose.runOnIdle { assertEquals(preset to CameraPixelLimit.MP24,applied) }
+    }
+    private fun proof(name:String) {
+        if (System.getenv("ARGENTROOM_STUDIO_PROOFS") != "1") return
+        compose.waitForIdle()
+        val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+        File("build/reports/studio").apply{mkdirs()}.resolve("$name.png")
+            .outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG,100,it)) }
+    }
+
+    @Test fun largeTypeReducedMotionStillAllowsSelectingAndApplyingSavedRecipe() {
+        val app=RuntimeEnvironment.getApplication()
+        val preset=CameraOutputPreset(stamp=CameraStamp.DATA)
+        val bank=CameraOutputBank.save(emptyList(),"纪实",preset,CameraPixelLimit.MP12)!!
+        var applied=false
+        compose.setContent {
+            SpektraTheme(dark=true,dynamicColor=false) {
+                CompositionLocalProvider(LocalDensity provides Density(1f,2f), LocalSpReduceMotion provides true) {
+                    CameraOutputDialog(null,CameraPixelLimit.MAX,8_000_000,
+                        savedSetups=bank,onSavedSetupsChange={},onDismiss={}) { p,l ->
+                        applied=p==preset && l==CameraPixelLimit.MP12
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("纪实").performScrollTo().assertIsDisplayed().performClick()
+        proof("camera-output-recipes-large")
+        compose.onNodeWithText(app.getString(R.string.camera_output_apply)).assertIsDisplayed().performClick()
+        compose.runOnIdle { assertTrue(applied) }
+    }
+}
