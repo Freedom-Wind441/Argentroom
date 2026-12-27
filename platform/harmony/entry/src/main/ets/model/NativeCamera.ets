@@ -6,13 +6,13 @@ import { image } from '@kit.ImageKit';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Document } from './NativeStudio';
-import { NativeProfile, NativeExposure, nativeCapturePlan, selectPhotoProfile, JPEG_FORMAT, DNG_FORMAT, exposureRange, exposureRequest } from './NativeCapturePolicy';
+import { NativeProfile, NativeExposure, NativeZoom, NativeZoomUpdate, nativeCapturePlan, selectPhotoProfile, JPEG_FORMAT, DNG_FORMAT, exposureRange, exposureRequest, zoomRange, zoomRequest, zoomMatches } from './NativeCapturePolicy';
 export interface NativeLens {
   label:string; device:camera.CameraDevice;
   preview:camera.Profile[];photos:camera.Profile[];
   hasJPEG:boolean;hasDNG:boolean;
 }
-export interface NativeConfiguration {width:number;height:number;format:number;previewWidth:number;previewHeight:number;rotation:number;generation:number;exposure?:NativeExposure}
+export interface NativeConfiguration {width:number;height:number;format:number;previewWidth:number;previewHeight:number;rotation:number;generation:number;exposure?:NativeExposure;zoom?:NativeZoom}
 function profiles(incoming:camera.Profile[]):NativeProfile[]{
   return incoming.map((p:camera.Profile):NativeProfile=>({format:Number(p.format),width:p.size.width,height:p.size.height}));
 }
@@ -71,6 +71,7 @@ class SessionResources {
   generation:number=0;
   lastExposureRequest?:number;
   lastExposureValue?:number;
+  zoomPending:boolean=false;
 }
 export class NativeCamera {
   private current?:SessionResources;
@@ -160,7 +161,7 @@ export class NativeCamera {
       await r.session.start();r.started=true;
       if(epoch!==this.generation){throw new Error('相机窗口已关闭');}
       return {width:photo.size.width,height:photo.size.height,format:format,
-        previewWidth:preview.size.width,previewHeight:preview.size.height,rotation:Number(rotation),generation:epoch,exposure:this.readExposure(r)};
+        previewWidth:preview.size.width,previewHeight:preview.size.height,rotation:Number(rotation),generation:epoch,exposure:this.readExposure(r),zoom:this.readZoom(r)};
     }catch(e){await this.releaseCurrent();throw new Error('设备未能建立所选拍照会话：'+String(e));}
   }
   private readExposure(r:SessionResources):NativeExposure|undefined{
@@ -176,7 +177,7 @@ export class NativeCamera {
    * Return the provider's effective quantized value, not the slider request. */
   setExposure(value:number,generation:number):NativeExposure{
     const r=this.current;
-    if(!r||!r.started||r.closed||r.needsRestart||r.shot||!r.session||
+    if(!r||!r.started||r.closed||r.needsRestart||r.shot||r.zoomPending||!r.session||
         generation!==this.generation||generation!==r.generation){throw new Error('相机测光会话已改变');}
     const range=this.readExposure(r);
     if(!range){throw new Error('设备未公开可用的曝光补偿范围');}
@@ -195,6 +196,44 @@ export class NativeCamera {
       return readback;
     }catch(e){r.lastExposureRequest=undefined;r.lastExposureValue=undefined;throw new Error('拍摄测光补偿设置未确认：'+String(e));}
   }
+  private readZoom(r:SessionResources):NativeZoom|undefined{
+    // Do not ask the vendor to alter the RAW field of view or pretend a
+    // cropped JPEG is full sensor DNG. RAW cropping stays in the darkroom.
+    if(r.format!==JPEG_FORMAT||!r.session||!r.started||r.closed){return undefined;}
+    try{return zoomRange(r.session.getZoomRatioRange(),r.session.getZoomRatio());}
+    catch(_e){return undefined;}
+  }
+  /** CameraKit's Zoom contract (API11+) requires waiting one or two frames
+   * before getZoomRatio reflects a new target. Bounded asynchronous polling,
+   * with no capture while the bounded update is in flight or using an obsolete session.
+   * Readback proves a provider value, never physical lens/sensor identity. */
+  async setZoom(value:number,generation:number):Promise<NativeZoomUpdate>{
+    const r=this.current;
+    if(!r||!r.started||r.closed||r.needsRestart||r.shot||r.zoomPending||!r.session||
+      generation!==this.generation||generation!==r.generation){throw new Error('相机变焦会话已改变');}
+    const range=this.readZoom(r);
+    if(!range){throw new Error('设备未公开此 JPEG 会话的可用变焦范围');}
+    const target=zoomRequest(range,value);
+    if(target===undefined){throw new Error('变焦倍率无效');}
+    if(zoomMatches(range.actual,target)){return {range:range,confirmed:true};}
+    r.zoomPending=true;
+    try{
+      r.session.setZoomRatio(target);
+      let actual:NativeZoom|undefined=undefined;
+      for(let i=0;i<5;i++){
+        // Never busy-loop the application or confuse camera preview start/end
+        // events with individual frame arrival events.
+        await new Promise<void>((resolve)=>{setTimeout(()=>{resolve();},110);});
+        if(this.current!==r||generation!==this.generation||r.closed||!r.started){
+          throw new Error('相机变焦会话已改变');
+        }
+        actual=this.readZoom(r);
+        if(actual&&zoomMatches(actual.actual,target)){return {range:actual,confirmed:true};}
+      }
+      if(!actual){throw new Error('未获得系统变焦回读');}
+      return {range:actual,confirmed:false};
+    }finally{r.zoomPending=false;}
+  }
   rotate():number|undefined{
     const r=this.current;
     if(!r||!r.started||r.closed||!r.preview){return undefined;}
@@ -203,7 +242,7 @@ export class NativeCamera {
   }
   async capture():Promise<Document>{
     const r=this.current;
-    if(!r||!r.started||r.closed||r.needsRestart||r.shot||!r.output){throw new Error('相机尚未就绪');}
+    if(!r||!r.started||r.closed||r.needsRestart||r.shot||r.zoomPending||!r.output){throw new Error('相机尚未就绪');}
     const output=r.output;
     // One explicitly requested shutter per configured session. The caller
     // leaves the viewfinder after success. Never attribute a late duplicate

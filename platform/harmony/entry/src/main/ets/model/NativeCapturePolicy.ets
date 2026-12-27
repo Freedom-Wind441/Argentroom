@@ -76,3 +76,24 @@ export function exposureLabel(value:number):string{
   const v=Math.abs(value)<0.05?0:value;
   return (v>=0?'+':'')+v.toFixed(1)+' EV';
 }
+
+
+// This is the ratio exposed by the configured CameraKit session, not a
+// fabricated equivalent focal length or a promise of optical magnification.
+export interface NativeZoom {minimum:number;maximum:number;actual:number}
+export interface NativeZoomUpdate {range:NativeZoom;confirmed:boolean}
+export function zoomRange(range:number[]|undefined,value:number):NativeZoom|undefined{
+  if(!range||range.length<2||!Number.isFinite(range[0])||!Number.isFinite(range[1])||
+    !Number.isFinite(value)||range[0]<=0||range[1]<=range[0]||value<range[0]-0.005||value>range[1]+0.005){
+    return undefined;
+  }
+  return {minimum:range[0],maximum:range[1],actual:Math.max(range[0],Math.min(range[1],value))};
+}
+export function zoomRequest(range:NativeZoom,value:number):number|undefined{
+  if(!Number.isFinite(value)||value<=0){return undefined;}
+  return Math.max(range.minimum,Math.min(range.maximum,Math.round(value*100)/100));
+}
+export function zoomMatches(actual:number,target:number):boolean{
+  return Number.isFinite(actual)&&Number.isFinite(target)&&Math.abs(actual-target)<=0.0051;
+}
+export function zoomLabel(value:number):string{return value.toFixed(2)+'×';}

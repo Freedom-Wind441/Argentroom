@@ -4,7 +4,7 @@ import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { NativeCamera, NativeLens, NativeConfiguration } from '../model/NativeCamera';
 import { Document } from '../model/NativeStudio';
-import { DNG_FORMAT, JPEG_FORMAT, SurfaceFit, NativeExposure, fitSurface, exposureLabel } from '../model/NativeCapturePolicy';
+import { DNG_FORMAT, JPEG_FORMAT, SurfaceFit, NativeExposure, NativeZoom, fitSurface, exposureLabel, zoomLabel } from '../model/NativeCapturePolicy';
 class CameraSurface extends XComponentController {
   created:(id:string)=>void=(_id:string):void=>{};
   destroyed:(id:string)=>void=(_id:string):void=>{};
@@ -27,6 +27,9 @@ export struct NativeCameraPage {
   @State private configuration:NativeConfiguration|undefined=undefined;
   @State private exposure:NativeExposure|undefined=undefined;
   @State private exposureDraft:number=0;
+  @State private zoom:NativeZoom|undefined=undefined;
+  @State private zoomDraft:number=1;
+  @State private zooming:boolean=false;
   @State private status:string='正在准备真实相机';
   @State private fit:SurfaceFit={width:1,height:1};
   @State private areaWidth:number=390;
@@ -50,7 +53,7 @@ export struct NativeCameraPage {
     };
     this.surface.destroyed=(id:string):void=>{
       if(id!==this.surfaceID){return;}
-      this.surfaceID='';this.generation++;this.started=false;this.configuration=undefined;this.exposure=undefined;
+      this.surfaceID='';this.generation++;this.started=false;this.zooming=false;this.configuration=undefined;this.exposure=undefined;this.zoom=undefined;
       this.service?.close(false);
     };
     try{display.on('change',this.displayListener);}catch(_e){}
@@ -86,13 +89,14 @@ export struct NativeCameraPage {
   }
   private async configure():Promise<void>{
     const lens=this.lenses[this.selected],service=this.service;
-    if(!this.alive||!lens||!service||!this.surfaceID||this.closing||this.shooting){return;}
+    if(!this.alive||!lens||!service||!this.surfaceID||this.closing||this.shooting||this.zooming){return;}
     const generation=++this.generation;
-    this.configuring=true;this.configuration=undefined;this.exposure=undefined;this.status='正在绑定实际镜头和输出流';
+    this.configuring=true;this.configuration=undefined;this.exposure=undefined;this.zoom=undefined;this.status='正在绑定实际镜头和输出流';
     try{
       const c=await service.configure(lens,this.format,this.full,this.surfaceID);
       if(!this.alive||generation!==this.generation||this.closing){return;}
       this.configuration=c;this.exposure=c.exposure;this.exposureDraft=c.exposure?.actual??0;
+      this.zoom=c.zoom;this.zoomDraft=c.zoom?.actual??1;
       this.updateFit();this.status='真实取景 · 无实时胶片渲染';
     }catch(e){if(this.alive&&generation===this.generation&&!this.closing){
       this.status=String(e)+'。请选择其他已列出的格式或返回系统相机。';
@@ -107,12 +111,12 @@ export struct NativeCameraPage {
     const old=this.configuration;const rotation=this.service?.rotate();
     if(rotation!==undefined&&rotation!==old.rotation){
       this.configuration={width:old.width,height:old.height,format:old.format,previewWidth:old.previewWidth,
-        previewHeight:old.previewHeight,rotation:rotation,generation:old.generation,exposure:this.exposure};this.updateFit();
+        previewHeight:old.previewHeight,rotation:rotation,generation:old.generation,exposure:this.exposure,zoom:this.zoom};this.updateFit();
     }
   }
   private commitExposure(value:number):void{
     const config=this.configuration,service=this.service;
-    if(!this.alive||this.closing||this.configuring||this.shooting||!config||!service||!this.exposure){return;}
+    if(!this.alive||this.closing||this.configuring||this.shooting||this.zooming||!config||!service||!this.exposure){return;}
     try{
       const measured=service.setExposure(value,config.generation);
       this.exposure=measured;this.exposureDraft=measured.actual;
@@ -121,9 +125,24 @@ export struct NativeCameraPage {
       this.exposureDraft=this.exposure.actual;this.status=String(e);
     }
   }
+  private async commitZoom(value:number):Promise<void>{
+    const config=this.configuration,service=this.service;
+    if(!this.alive||this.closing||this.configuring||this.shooting||this.zooming||!config||!service||!this.zoom){return;}
+    const epoch=this.generation;this.zooming=true;
+    this.status='等待系统变焦回读';
+    try{
+      const result=await service.setZoom(value,config.generation);
+      if(!this.alive||this.closing||epoch!==this.generation){return;}
+      this.zoom=result.range;this.zoomDraft=result.range.actual;
+      this.status='系统会话变焦 '+zoomLabel(result.range.actual)+(result.confirmed?'':' · 请求未确认')+
+        ' · 非光学倍率保证';
+    }catch(e){
+      if(this.alive&&!this.closing&&epoch===this.generation){this.zoom=undefined;this.zoomDraft=1;this.status='当前会话倍率未确认。切换镜头或像素请求可重新建立会话。 '+String(e);}
+    }finally{if(this.alive&&epoch===this.generation){this.zooming=false;}}
+  }
   private async shutter():Promise<void>{
     const service=this.service;
-    if(!this.alive||!service||!this.configuration||this.configuring||this.shooting||this.closing){return;}
+    if(!this.alive||!service||!this.configuration||this.configuring||this.shooting||this.zooming||this.closing){return;}
     const requested=this.format;
     this.shooting=true;this.status='等待真实快门回调并封存原片';
     try{
@@ -136,7 +155,7 @@ export struct NativeCameraPage {
     }catch(e){if(this.alive&&!this.closing){
       this.status=String(e)+' 原片库中已收到的文件不会被自动清除。';
       // A timed-out or failed session is never reused for another shutter.
-      this.configuration=undefined;this.exposure=undefined;await service.close();
+      this.configuration=undefined;this.exposure=undefined;this.zoom=undefined;await service.close();
     }}finally{if(this.alive&&!this.closing){this.shooting=false;}}
   }
   private async leave(doc:Document|undefined=undefined,note:string=''):Promise<void>{
@@ -151,7 +170,7 @@ export struct NativeCameraPage {
         Select(this.lenses.map((lens:NativeLens):SelectOption=>({value:lens.label})))
           .selected(this.selected).value(this.lenses[this.selected]?.label??'镜头')
           .layoutWeight(1).height(48).fontColor('#F4F0EA').backgroundColor('#2F2924')
-          .enabled(this.lenses.length>0&&!this.closing&&!this.configuring&&!this.shooting)
+          .enabled(this.lenses.length>0&&!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
           .onSelect((index:number)=>{
             if(index===this.selected){return;}
             this.selected=index;const lens=this.lenses[index];
@@ -161,17 +180,17 @@ export struct NativeCameraPage {
           })
         Button('JPEG').height(48).fontColor(this.format===JPEG_FORMAT?'#211A13':'#F4F0EA')
           .backgroundColor(this.format===JPEG_FORMAT?this.accent:'#2F2924')
-          .enabled((this.lenses[this.selected]?.hasJPEG??false)&&!this.closing&&!this.configuring&&!this.shooting)
+          .enabled((this.lenses[this.selected]?.hasJPEG??false)&&!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
           .onClick(()=>{if(this.format!==JPEG_FORMAT){this.format=JPEG_FORMAT;this.configure();}})
         Button('尝试 DNG').height(48).fontColor(this.format===DNG_FORMAT?'#211A13':'#F4F0EA')
           .backgroundColor(this.format===DNG_FORMAT?this.accent:'#2F2924')
-          .enabled((this.lenses[this.selected]?.hasDNG??false)&&!this.closing&&!this.configuring&&!this.shooting)
+          .enabled((this.lenses[this.selected]?.hasDNG??false)&&!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
           .onClick(()=>{if(this.format!==DNG_FORMAT){this.format=DNG_FORMAT;this.configure();}})
       }.width('100%')
       Row({space:8}){
         Button(this.full?'已选最高可用请求':'标准像素请求').fontSize(12).height(44)
           .fontColor('#F4F0EA').backgroundColor('#2F2924')
-          .enabled(this.lenses.length>0&&!this.closing&&!this.configuring&&!this.shooting)
+          .enabled(this.lenses.length>0&&!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
           .onClick(()=>{this.full=!this.full;this.configure();})
         Column({space:3}){
           Text(this.configuration?('请求 '+this.configuration.width+'×'+this.configuration.height):'未确认输出流')
@@ -186,13 +205,13 @@ export struct NativeCameraPage {
             Blank()
             Text('系统 '+exposureLabel(this.exposure.actual)).fontSize(12).fontColor(this.accent)
             Button('归零').height(40).fontSize(12).fontColor('#F4F0EA').backgroundColor('#2F2924')
-              .enabled(!this.closing&&!this.configuring&&!this.shooting&&this.exposure.minimum<=0&&this.exposure.maximum>=0)
+              .enabled(!this.closing&&!this.configuring&&!this.shooting&&!this.zooming&&this.exposure.minimum<=0&&this.exposure.maximum>=0)
               .onClick(()=>this.commitExposure(0))
           }.width('100%')
           Slider({value:this.exposureDraft,min:this.exposure.minimum,max:this.exposure.maximum,
             step:Math.min(0.1,this.exposure.maximum-this.exposure.minimum),style:SliderStyle.OutSet})
             .selectedColor(this.accent).trackColor('#49413A').accessibilityText('拍摄测光补偿请求')
-            .enabled(!this.closing&&!this.configuring&&!this.shooting)
+            .enabled(!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
             .onChange((v:number,mode:SliderChangeMode)=>{
               this.exposureDraft=v;
               if(mode===SliderChangeMode.End||mode===SliderChangeMode.Click){this.commitExposure(v);}
@@ -201,13 +220,38 @@ export struct NativeCameraPage {
             .fontSize(11).fontColor('#B6ACA0').width('100%')
         }.width('100%')
       }
+      if(this.zoom){
+        Row({space:8}){
+          Column({space:2}){
+            Text('JPEG 会话变焦').fontSize(11).fontColor('#C9BCAF')
+            Text(zoomLabel(this.zoom.actual)).fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.accent)
+          }.width(92).alignItems(HorizontalAlign.Start)
+          Slider({value:this.zoomDraft,min:this.zoom.minimum,max:this.zoom.maximum,
+            step:Math.min(0.01,this.zoom.maximum-this.zoom.minimum),style:SliderStyle.OutSet})
+            .layoutWeight(1).selectedColor(this.accent).trackColor('#49413A')
+            .accessibilityText('JPEG 会话变焦请求')
+            .enabled(!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
+            .onChange((v:number,mode:SliderChangeMode)=>{
+              this.zoomDraft=v;
+              if(mode===SliderChangeMode.End||mode===SliderChangeMode.Click){this.commitZoom(v);}
+            })
+          if(this.zoom.minimum<=1&&this.zoom.maximum>=1){
+            Button('1×').height(40).fontSize(12).fontColor('#F4F0EA').backgroundColor('#2F2924')
+              .enabled(!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
+              .onClick(()=>this.commitZoom(1))
+          }
+        }.width('100%')
+      }else if(this.format===DNG_FORMAT&&this.configuration){
+        Text('DNG 保留该镜头的系统默认视角；可在暗房裁切。')
+          .fontSize(11).fontColor('#B6ACA0').width('100%')
+      }
       Row({space:8}){
         Text(this.status).fontSize(12).fontColor('#E6DDD2').layoutWeight(1).maxLines(4)
-        if(this.configuring||this.shooting||this.closing){LoadingProgress().width(24).height(24).color(this.accent);}
+        if(this.configuring||this.shooting||this.zooming||this.closing){LoadingProgress().width(24).height(24).color(this.accent);}
         Button('●').width(64).height(64).borderRadius(32).border({width:3,color:'#EEE7DE'})
           .backgroundColor('#FFF9EF').fontColor('#241C15').fontSize(30)
           .accessibilityText('拍摄并保留本次原片')
-          .enabled(this.configuration!==undefined&&!this.closing&&!this.configuring&&!this.shooting)
+          .enabled(this.configuration!==undefined&&!this.closing&&!this.configuring&&!this.shooting&&!this.zooming)
           .onClick(()=>this.shutter())
       }.width('100%')
     }.width('100%').padding(12).backgroundColor('#24201C').borderRadius(22)

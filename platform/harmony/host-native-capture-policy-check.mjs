@@ -5,7 +5,7 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ar-camera-policy-'));
 try {
  const src=new URL('./entry/src/main/ets/model/NativeCapturePolicy.ets',import.meta.url);
  const file=path.join(dir,'policy.ts');fs.copyFileSync(src,file);
- const {selectPhotoProfile,selectPreviewProfile,nativeCapturePlan,fitSurface,exposureRange,exposureRequest,exposureLabel}=await import(pathToFileURL(file).href);
+ const {selectPhotoProfile,selectPreviewProfile,nativeCapturePlan,fitSurface,exposureRange,exposureRequest,exposureLabel,zoomRange,zoomRequest,zoomMatches,zoomLabel}=await import(pathToFileURL(file).href);
  const p=(format,width,height)=>({format,width,height});
  const photo=[p(2000,4000,3000),p(2000,8000,6000),p(4,4000,3000),p(4,8192,6144),p(4,10000,10000),p(5,8000,6000),p(4,0,6000)];
  const preview=[p(1003,1920,1080),p(1003,1600,1200),p(1003,4000,3000),p(2002,1600,1200)];
@@ -25,5 +25,12 @@ try {
  const range=exposureRange([-2,2],0.5);assert.deepEqual(range,{minimum:-2,maximum:2,actual:0.5});
  assert.equal(exposureRange([],0),undefined);assert.equal(exposureRange([2,-2],0),undefined);assert.equal(exposureRange([-2,2],3),undefined);assert.equal(exposureRange([-2,2],NaN),undefined);
  assert.equal(exposureRequest(range,5),2);assert.equal(exposureRequest(range,-5),-2);assert.equal(exposureRequest(range,NaN),undefined);assert.equal(exposureLabel(-0.001),'+0.0 EV');
- console.log('PASS 26 policy assertions: actual enumerated format and pixel ceiling, no automatic RAW fallthrough/XDRAW, preview allocation cap, rotation-aware aspect fit. Synthetic capability fixtures only.');
+ const zoom=zoomRange([.6,5],1);assert.deepEqual(zoom,{minimum:.6,maximum:5,actual:1});
+ assert.equal(zoomRange(undefined,1),undefined);assert.equal(zoomRange([0,5],1),undefined);
+ assert.equal(zoomRange([1,1],1),undefined);assert.equal(zoomRange([.6,5],6),undefined);
+ assert.equal(zoomRange([.6,5],NaN),undefined);assert.equal(zoomRequest(zoom,2.345),2.35);
+ assert.equal(zoomRequest(zoom,9),5);assert.equal(zoomRequest(zoom,.1),.6);
+ assert.equal(zoomRequest(zoom,NaN),undefined);assert.equal(zoomRequest(zoom,-1),undefined);
+ assert(zoomMatches(2.004,2));assert(!zoomMatches(1.98,2));assert.equal(zoomLabel(1.25),'1.25×');
+ console.log('PASS 40 policy assertions: actual enumerated format and pixel ceiling, no automatic RAW fallthrough/XDRAW, preview allocation cap, rotation-aware aspect fit. Synthetic capability fixtures only.');
 } finally {fs.rmSync(dir,{recursive:true,force:true});}
