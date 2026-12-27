@@ -43,7 +43,8 @@ final class JPEGColorTests: XCTestCase {
                         XCTFail("P3 profile lost or silently clipped")
                         return
                     }
-                    try frame.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,prepared in
+                    try frame.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,prepared,preparedTurn in
+                        XCTAssertEqual(preparedTurn,0)
                         XCTAssertFalse(prepared)
                         let red = 3*((raster.height/4)*raster.width + raster.width/2)
                         let gray = 3*((3*raster.height/4)*raster.width + raster.width/2)
@@ -89,8 +90,8 @@ final class JPEGColorTests: XCTestCase {
         XCTAssertNotNil(visible.image);XCTAssertTrue(renderOnly.pixels.isEmpty);XCTAssertNil(renderOnly.image)
         XCTAssertThrowsError(try renderOnly.jpeg()) // never publish an absent reference
         guard case .linear(let a)?=visible.jpegInput,case .linear(let b)?=renderOnly.jpegInput else{XCTFail("wide input lost");return}
-        let x=try a.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,_ in Data(bytes:rgb.baseAddress!,count:rgb.count*MemoryLayout<Float>.size)}
-        let y=try b.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,_ in Data(bytes:rgb.baseAddress!,count:rgb.count*MemoryLayout<Float>.size)}
+        let x=try a.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,_,_ in Data(bytes:rgb.baseAddress!,count:rgb.count*MemoryLayout<Float>.size)}
+        let y=try b.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,_,_ in Data(bytes:rgb.baseAddress!,count:rgb.count*MemoryLayout<Float>.size)}
         XCTAssertEqual(x,y) // actual FP32 bits, including out-of-sRGB red
         for fast in [true,false]{
             var recipe=Recipe();recipe.fast=fast;recipe.autoExposure=false

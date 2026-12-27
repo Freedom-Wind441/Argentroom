@@ -70,7 +70,8 @@ enum {
     AR_PROJECT_EDIT_SATURATION=1u<<17, AR_PROJECT_EDIT_VIBRANCE=1u<<18,
     AR_PROJECT_EDIT_GAMUT=1u<<19,
     AR_PROJECT_EDIT_CREATIVE_TEMP=1u<<20, AR_PROJECT_EDIT_CREATIVE_TINT=1u<<21,
-    AR_PROJECT_EDIT_ALL=(1u<<22)-1
+    AR_PROJECT_EDIT_ROTATION=1u<<22,
+    AR_PROJECT_EDIT_ALL=(1u<<23)-1
 };
 typedef struct {
     uint32_t mask;
@@ -96,6 +97,7 @@ typedef struct {
     double grade_saturation,grade_vibrance,grade_gamut;
     int32_t creative_wb_known;
     double creative_temperature,creative_tint;
+    int32_t manual_rotation;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

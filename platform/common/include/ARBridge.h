@@ -53,6 +53,9 @@ typedef struct {
     /* Relative creative WB in actual linear ProPhoto, before exposure
      * metering and optical simulation. 0/0 leaves all old paths unchanged. */
     float creative_temperature,creative_tint;
+    /* Clockwise manual turn after EXIF/LibRaw upright decode and before
+     * metering/crop/film. 0,90,180,270 only; default 0 is the old path. */
+    int32_t manual_rotation;
 } AROptions;
 
 typedef struct {
@@ -110,6 +113,12 @@ int32_t ar_render_linear_romm_disposable(ARContext* context,float* rgb,size_t co
  * sharing the same creative WB. Render the prepared buffer with zero
  * creative WB to avoid a second application; discard on error. */
 int32_t ar_prepare_linear_romm_creative(float* rgb,size_t count,float temperature,float tint,ARCancel* cancel);
+/* Exclusive dedicated proof source, not a retained editor/reference
+ * buffer. Reorders coordinates once; the caller must remember the new
+ * dimensions, pass zero rotation on subsequent borrows and discard on
+ * cancellation or failure. No pixel resampling. */
+int32_t ar_prepare_linear_romm_rotation(float* rgb,size_t count,int32_t width,int32_t height,
+                                        int32_t degrees,ARCancel* cancel);
 /* Colour-managed sRGB8 JPEG fallback. Same ownership as ar_render. */
 int32_t ar_render_jpeg_srgb(ARContext* context, const uint8_t* rgba, size_t byte_count,
                             int32_t width, int32_t height, const AROptions* options,
@@ -155,6 +164,10 @@ uint64_t ar_linear_raw_pixel_count(const ARLinearRaw* raw);
  * prepared proxy is read-only afterward and may only develop a matching
  * creative WB. It cannot serve as an unaltered original comparison. */
 int32_t ar_prepare_linear_raw_creative(ARLinearRaw* raw,const AROptions* options,ARCancel* cancel);
+/* Exclusive dedicated proof source, retained in the requested upright
+ * rotation. Matching recipe borrows only; it cannot act as original
+ * reference or be turned a second time. */
+int32_t ar_prepare_linear_raw_rotation(ARLinearRaw* raw,int32_t degrees,ARCancel* cancel);
 /* Consume decoded disposable storage, even on cancellation/error. The
  * owning shell remains the caller's and must be destroyed once. */
 int32_t ar_render_linear_raw_consuming(ARContext* context,ARLinearRaw* raw,const AROptions* options,
@@ -178,6 +191,10 @@ void ar_default_raw_options(ARRawOptions* options);
 int32_t ar_render_raw_fd(ARContext* context, int32_t source_fd, int32_t scratch_fd,
                         const ARRawOptions* raw_options, const AROptions* options,
                         ARCancel* cancel, ARRawInfo* info, ARImage* output);
+/* Native SDR source reference: same upright manual turn and selected crop
+ * as development, copied directly from the real input pixels. */
+int32_t ar_reference_rgba(const uint8_t* rgba,size_t bytes,int32_t width,int32_t height,
+                          const AROptions* geometry,ARCancel* cancel,ARImage* output);
 void ar_image_free(ARImage* image);
 const char* ar_last_error(void);
 #ifdef __cplusplus

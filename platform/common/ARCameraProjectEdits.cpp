@@ -132,6 +132,17 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
         set(raw.at("temperature"),number(c.customWB->kelvin,1000,12000));
         set(raw.at("tint"),number(c.customWB->tint,.2,1.8));
     }
+    if(c.rotation){
+        check(!info.has_unmapped_geometry&&!info.has_unmapped_masks&&!info.has_unmapped_stamp,
+              "unsupported rotation space");
+        check(*c.rotation==0||*c.rotation==90||*c.rotation==180||*c.rotation==270,
+              "unsupported manual rotation");
+        // An existing crop's coordinates must be explicitly represented
+        // in the new upright space, even when the numeric crop is symmetric.
+        check(*c.rotation==info.rotation||!info.crop_active||c.crop.has_value(),
+              "missing rotated crop coordinates");
+        set(root->at("rotation"),std::to_string(*c.rotation));
+    }
     if (c.crop) {
         check(!info.has_unmapped_geometry && !info.has_unmapped_masks && !info.has_unmapped_stamp,
               "unsupported crop space");
@@ -422,6 +433,7 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
         if(e->mask&AR_PROJECT_EDIT_GRAIN)c.grain=flag(e->grain);
         if(e->mask&AR_PROJECT_EDIT_AUTO_EXPOSURE)c.autoExposure=flag(e->auto_exposure);
         if(e->mask&AR_PROJECT_EDIT_RAW_WB)c.customWB=ar::portable::CustomWB{e->raw_temperature,e->raw_tint};
+        if(e->mask&AR_PROJECT_EDIT_ROTATION)c.rotation=e->manual_rotation;
         if(e->mask&AR_PROJECT_EDIT_CROP)c.crop=ar::portable::Crop{flag(e->crop_active),e->crop_center_x,e->crop_center_y,e->crop_size_x,e->crop_size_y};
         if(e->mask&AR_PROJECT_EDIT_MATERIALS){
             if(!e->film_id||!e->print_id)return 1;

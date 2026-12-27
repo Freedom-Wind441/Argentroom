@@ -56,7 +56,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0,retainedPixels=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false,rotationSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -110,6 +110,11 @@ void recipe(napi_env e,napi_value v,Task& t){
         napi_value value=prop(e,v,key);napi_valuetype type;AR_NAPI(napi_typeof(e,value,&type));
         return type==napi_undefined?nullptr:value;
     };
+    if(auto value=optional("manualRotation")){
+        const int rotation=integer(e,value,0,270);
+        if(rotation%90)throw std::runtime_error("invalid manual rotation");
+        t.rotationSpecified=true;t.options.manual_rotation=rotation;
+    }
     if(auto value=optional("outputRoute"))
         t.options.output_route=integer(e,value,AR_ROUTE_PRINT,AR_ROUTE_DI);
     if(auto value=optional("digitalBlueCompensation")){
@@ -195,23 +200,15 @@ void execute(napi_env,void* data){
                     &t.options,t.cancel.get(),&t.output)
                 : ar_render(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.output);
             t.info.width=t.w;t.info.height=t.h;t.retainedPixels=uint64_t(t.w)*t.h;
-            if(!rc&&t.includeReference){
-                int x=0,y=0,w=t.w,h=t.h;
-                if(t.options.crop_active&&ar_crop_rect(t.w,t.h,t.options.crop_center_x,t.options.crop_center_y,
-                        t.options.crop_size_x,t.options.crop_size_y,&x,&y,&w,&h)){
-                    t.error="invalid reference crop";return;
-                }
-                size_t n=size_t(w)*h*4;
-                auto* data=static_cast<uint8_t*>(std::malloc(n));
-                if(!data){t.error="reference allocation failed";return;}
-                t.reference=ARImage{data,w,h,n};
-                for(int row=0;row<h;++row)std::memcpy(data+size_t(row)*w*4,
-                   t.rgba.data()+(size_t(row+y)*t.w+x)*4,size_t(w)*4);
-            }
+            if(!rc&&t.includeReference)
+                rc=ar_reference_rgba(t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.reference);
         }else{
             Raw decoded;
+            const bool swapped=t.options.manual_rotation==90||t.options.manual_rotation==270;
+            const float cropX=swapped?t.options.crop_size_y:t.options.crop_size_x;
+            const float cropY=swapped?t.options.crop_size_x:t.options.crop_size_y;
             if(t.proxy&&state.preview&&state.cachedPath==t.path&&state.cachedCap==t.cap&&state.cachedBalance==t.balance&&
-                state.cachedCrop==(t.options.crop_active!=0)&&state.cachedCropX==t.options.crop_size_x&&state.cachedCropY==t.options.crop_size_y){
+                state.cachedCrop==(t.options.crop_active!=0)&&state.cachedCropX==cropX&&state.cachedCropY==cropY){
                 decoded=state.preview;t.info=state.previewInfo;
             }else{
                 if(t.proxy){state.preview.reset();state.cachedPath.clear();}
@@ -224,13 +221,13 @@ void execute(napi_env,void* data){
                 options.preview=t.proxy;options.pixel_ceiling=t.cap;
                 options.edge_ceiling=t.proxy?1700:9000;options.admitted_bytes=t.budget;
                 options.white_balance=t.balance.mode;options.temperature_k=t.balance.kelvin;options.tint=t.balance.tint;
-                options.crop_active=t.options.crop_active;options.crop_size_x=t.options.crop_size_x;options.crop_size_y=t.options.crop_size_y;
+                options.crop_active=t.options.crop_active;options.crop_size_x=cropX;options.crop_size_y=cropY;
                 ARLinearRaw* p=nullptr;
                 rc=ar_decode_raw_fd(source.fd,scratch.fd,&options,t.cancel.get(),&t.info,&p);
                 if(rc){t.error=ar_last_error();return;}
                 decoded=Raw(p,ar_linear_raw_destroy);
                 if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.cachedBalance=t.balance;state.cachedCrop=t.options.crop_active!=0;
-                    state.cachedCropX=t.options.crop_size_x;state.cachedCropY=t.options.crop_size_y;state.previewInfo=t.info;}
+                    state.cachedCropX=cropX;state.cachedCropY=cropY;state.previewInfo=t.info;}
             }
             const bool creative=std::abs(t.options.creative_temperature)>=0.001f||
                 std::abs(t.options.creative_tint)>=0.001f;
@@ -238,7 +235,7 @@ void execute(napi_env,void* data){
             // to this render. Preserve original comparison before consuming;
             // remove the cache alias before ownership is changed.
             t.retainedPixels=ar_linear_raw_pixel_count(decoded.get());
-            const bool consume=creative&&(!t.proxy||t.retainedPixels>2'000'000);
+            const bool consume=(creative||t.options.manual_rotation!=0)&&(!t.proxy||t.retainedPixels>2'000'000);
             if(consume){
                 if(t.proxy&&t.includeReference)
                     rc=ar_linear_raw_reference_crop(decoded.get(),&t.options,t.cancel.get(),&t.reference);
@@ -497,6 +494,7 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
             setNumber(look,"gradeGamut",info.grade_gamut);
             setNumber(look,"creativeTemperature",info.creative_temperature);
             setNumber(look,"creativeTint",info.creative_tint);
+            setInt(e,look,"manualRotation",info.rotation);
         }
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
@@ -616,8 +614,14 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
                 edits.mask|=AR_PROJECT_EDIT_RAW_WB;edits.raw_temperature=temp;edits.raw_tint=tint;
             }
         }
+        if(!t.rotationSpecified&&info.rotation!=0)
+            throw std::runtime_error("old native project has an unrepresented original rotation; reimport the original project first");
+        const bool rotationChanged=t.rotationSpecified&&t.options.manual_rotation!=info.rotation;
+        if(rotationChanged){
+            edits.mask|=AR_PROJECT_EDIT_ROTATION;edits.manual_rotation=t.options.manual_rotation;
+        }
         const bool crop=boolean(e,prop(e,target,"cropActive"));
-        bool cropChanged=crop!=(info.crop_active!=0);
+        bool cropChanged=crop!=(info.crop_active!=0)||(rotationChanged&&(crop||info.crop_active));
         if(crop){
             edits.crop_center_x=num(e,prop(e,target,"cropCenterX"));edits.crop_center_y=num(e,prop(e,target,"cropCenterY"));
             edits.crop_size_x=num(e,prop(e,target,"cropSizeX"));edits.crop_size_y=num(e,prop(e,target,"cropSizeY"));

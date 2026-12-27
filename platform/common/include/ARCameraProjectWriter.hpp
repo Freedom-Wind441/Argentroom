@@ -34,6 +34,7 @@ struct Changes {
     std::optional<double> creativeTemperature,creativeTint;
     std::optional<CustomWB> customWB;  // DNG only
     std::optional<Crop> crop;
+    std::optional<int> rotation;
     std::optional<Materials> materials;
     std::optional<FilmRebate> frame;
 };

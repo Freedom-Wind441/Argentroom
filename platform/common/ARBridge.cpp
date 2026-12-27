@@ -3,6 +3,7 @@
 #include "DisplayPacking.h"
 #include "CreativeGradeParallel.h"
 #include "CreativeWhiteBalance.h"
+#include "OrthogonalRotation.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -44,6 +45,7 @@ struct ARLinearRaw {
     enum class State { Original, CreativePrepared, Consumed };
     State state=State::Original;
     float preparedTemperature=0,preparedTint=0;
+    int preparedRotation=0;
     mutable std::mutex ownership;
 #endif
     int width=0,height=0;
@@ -98,7 +100,7 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         o.output_route<AR_ROUTE_LEGACY_AUTO||o.output_route>AR_ROUTE_DI||
         (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1)||
         !ar_grade::valid(o.grade_saturation,o.grade_vibrance,o.grade_gamut)||o.grade_worker_limit<0||o.grade_worker_limit>3||
-        !ar_wb::valid(o.creative_temperature,o.creative_tint))
+        !ar_wb::valid(o.creative_temperature,o.creative_tint)||!ar_turn::valid(o.manual_rotation))
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
@@ -284,8 +286,8 @@ static int32_t validate_linear_input(ARContext* context,const float* rgb,size_t 
                                      const AROptions* options,ARCancel* cancel){
     if(!context||!rgb||!options||w<1||h<1||count>3*max_pixels||uint64_t(w)*h*3!=count)
         return fail(SPK_ERR_BAD_ARGS,"invalid linear RGB buffer");
-    if(!ar_wb::valid(options->creative_temperature,options->creative_tint))
-        return fail(SPK_ERR_BAD_ARGS,"invalid creative white balance");
+    if(!ar_wb::valid(options->creative_temperature,options->creative_tint)||!ar_turn::valid(options->manual_rotation))
+        return fail(SPK_ERR_BAD_ARGS,"invalid creative white balance or manual rotation");
     for(size_t i=0;i<count;++i){
         if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
         if(!std::isfinite(rgb[i]))return fail(SPK_ERR_BAD_ARGS,"nonfinite linear sample");
@@ -299,16 +301,20 @@ int32_t ar_render_linear_romm(ARContext* context,const float* rgb,size_t count,i
     try {
         const auto rc=validate_linear_input(context,rgb,count,w,h,options,cancel);
         if(rc!=SPK_OK)return rc;
-        if(ar_wb::neutral(options->creative_temperature,options->creative_tint)){
+        const int turn=options->manual_rotation;
+        if(turn==0&&ar_wb::neutral(options->creative_temperature,options->creative_tint)){
             // The legacy engine descriptor has a mutable pointer but reads the input only.
             return render_rgb(context,spk_image{const_cast<float*>(rgb),w,h,SPK_CS_PROPHOTO},
                               *options,false,cancel,out);
         }
         if(count/3>ar_wb::max_borrowed_pixels)
-            return fail(SPK_ERR_OOM,"creative white balance requires disposable storage for a large source");
+            return fail(SPK_ERR_OOM,"rotation or creative white balance requires disposable storage for a large source");
         std::unique_ptr<float,decltype(&std::free)> scratch(static_cast<float*>(std::malloc(count*sizeof(float))),&std::free);
         if(!scratch)return fail(SPK_ERR_OOM,"creative white balance proxy allocation failed");
-        std::memcpy(scratch.get(),rgb,count*sizeof(float));
+        if(turn==0)std::memcpy(scratch.get(),rgb,count*sizeof(float));
+        else if(!ar_turn::copy<float,3>(rgb,scratch.get(),w,h,count/3,turn,[&]{return cancelled(cancel);}))
+            return fail(SPK_ERR_CANCELLED,"rotation cancelled");
+        if(ar_turn::swaps_axes(turn))std::swap(w,h);
         if(!ar_wb::apply(scratch.get(),count/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
             return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
         return render_rgb(context,spk_image{scratch.get(),w,h,SPK_CS_PROPHOTO},*options,false,cancel,out);
@@ -323,6 +329,10 @@ int32_t ar_render_linear_romm_disposable(ARContext* context,float* rgb,size_t co
     try{
         const auto rc=validate_linear_input(context,rgb,count,w,h,options,cancel);
         if(rc!=SPK_OK)return rc;
+        const int turn=options->manual_rotation;
+        if(turn!=0&&!ar_turn::in_place<float,3>(rgb,w,h,count/3,turn,[&]{return cancelled(cancel);}))
+            return fail(SPK_ERR_CANCELLED,"disposable rotation cancelled");
+        if(ar_turn::swaps_axes(turn))std::swap(w,h);
         if(!ar_wb::apply(rgb,count/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
             return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
         return render_rgb(context,spk_image{rgb,w,h,SPK_CS_PROPHOTO},*options,false,cancel,out);
@@ -336,6 +346,16 @@ int32_t ar_prepare_linear_romm_creative(float* rgb,size_t count,float temperatur
     if(!ar_wb::apply(rgb,count/3,temperature,tint,cancelled,cancel))
         return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
     last_error.clear();return SPK_OK;
+}
+int32_t ar_prepare_linear_romm_rotation(float* rgb,size_t count,int32_t w,int32_t h,int32_t degrees,ARCancel* cancel){
+    if(!rgb||w<1||h<1||uint64_t(w)*h*3!=count||count/3>max_pixels||!ar_turn::valid(degrees))
+        return fail(SPK_ERR_BAD_ARGS,"invalid exclusive linear rotation");
+    try{
+        if(!ar_turn::in_place<float,3>(rgb,w,h,count/3,degrees,[&]{return cancelled(cancel);}))
+            return fail(SPK_ERR_CANCELLED,"proof rotation cancelled");
+        last_error.clear();return SPK_OK;
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"proof rotation allocation failed");}
+    catch(...){return fail(SPK_ERR_INTERNAL,"proof rotation failed");}
 }
 // Source primaries composed into extended-linear sRGB D65, following the
 // primary chromaticities and transfer functions in W3C CSS Color 4 §19.
@@ -357,8 +377,8 @@ static int32_t render_bytes(int encoding,ARContext* context,const uint8_t* rgba,
     if(!context||!rgba||!options||w<1||h<1||encoding<0||encoding>3)
         return fail(SPK_ERR_BAD_ARGS,"invalid input image or encoding");
     const bool jpeg=encoding!=0;
-    if(!ar_wb::valid(options->creative_temperature,options->creative_tint))
-        return fail(SPK_ERR_BAD_ARGS,"invalid creative white balance");
+    if(!ar_wb::valid(options->creative_temperature,options->creative_tint)||!ar_turn::valid(options->manual_rotation))
+        return fail(SPK_ERR_BAD_ARGS,"invalid creative white balance or manual rotation");
     if(!jpeg&&!ar_wb::neutral(options->creative_temperature,options->creative_tint))
         return fail(SPK_ERR_BAD_ARGS,"creative white balance requires actual color-managed linear RAW or JPEG");
     const uint64_t pixels=static_cast<uint64_t>(w)*static_cast<uint64_t>(h);
@@ -372,18 +392,22 @@ static int32_t render_bytes(int encoding,ARContext* context,const uint8_t* rgba,
             lut[i]=static_cast<float>(encoding==3 ? std::pow(x,563.0/256.0)
                 : (x<=0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4)));
         }
+        const int turn=options->manual_rotation;
         for(size_t i=0;i<pixels;++i){
             if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+            const size_t dst=turn==0?i:ar_turn::destination(i,w,h,turn);
             if(jpeg){
                 const auto* s=rgba+4*i;
                 if(s[3]!=255)return fail(SPK_ERR_BAD_ARGS,"opaque JPEG required");
-                jpeg_to_romm(lut[s[0]],lut[s[1]],lut[s[2]],encoding,rgb.data()+3*i);
+                jpeg_to_romm(lut[s[0]],lut[s[1]],lut[s[2]],encoding,rgb.data()+3*dst);
                 continue;
             }
-            rgb[3*i]=rgba[4*i]/255.f;rgb[3*i+1]=rgba[4*i+1]/255.f;rgb[3*i+2]=rgba[4*i+2]/255.f;
+            rgb[3*dst]=rgba[4*i]/255.f;rgb[3*dst+1]=rgba[4*i+1]/255.f;rgb[3*dst+2]=rgba[4*i+2]/255.f;
         }
-        if(jpeg)return ar_render_linear_romm_disposable(context,rgb.data(),rgb.size(),w,h,options,cancel,out);
-        return render_rgb(context,spk_image{rgb.data(),w,h,SPK_CS_SRGB},*options,true,cancel,out);
+        if(ar_turn::swaps_axes(turn))std::swap(w,h);
+        AROptions oriented=*options;oriented.manual_rotation=0;
+        if(jpeg)return ar_render_linear_romm_disposable(context,rgb.data(),rgb.size(),w,h,&oriented,cancel,out);
+        return render_rgb(context,spk_image{rgb.data(),w,h,SPK_CS_SRGB},oriented,true,cancel,out);
     } catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for this photo size");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"native film render failed");}
@@ -594,34 +618,62 @@ int32_t ar_prepare_linear_raw_creative(ARLinearRaw* raw,const AROptions* options
     return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
 #endif
 }
+int32_t ar_prepare_linear_raw_rotation(ARLinearRaw* raw,int32_t degrees,ARCancel* cancel){
+#if defined(AR_ENABLE_RAW)
+    if(!raw||!ar_turn::valid(degrees))return fail(SPK_ERR_BAD_ARGS,"invalid exclusive RAW rotation");
+    try{
+        std::lock_guard<std::mutex> owner(raw->ownership);
+        if(!valid_raw_storage(raw))return fail(SPK_ERR_BAD_ARGS,"unavailable RAW storage");
+        if(raw->preparedRotation!=0){
+            if(raw->preparedRotation!=degrees)return fail(SPK_ERR_BAD_ARGS,"different prepared RAW rotation");
+            return cancelled(cancel)?fail(SPK_ERR_CANCELLED,"proof rotation cancelled"):SPK_OK;
+        }
+        if(degrees==0)return cancelled(cancel)?fail(SPK_ERR_CANCELLED,"proof rotation cancelled"):SPK_OK;
+        if(!ar_turn::in_place<float,3>(raw->rgb.data(),raw->width,raw->height,raw->rgb.size()/3,degrees,[&]{return cancelled(cancel);})){
+            raw->rgb.reset();raw->state=ARLinearRaw::State::Consumed;
+            return fail(SPK_ERR_CANCELLED,"proof rotation cancelled");
+        }
+        if(ar_turn::swaps_axes(degrees))std::swap(raw->width,raw->height);
+        raw->preparedRotation=degrees;last_error.clear();return SPK_OK;
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"proof rotation allocation failed");}
+    catch(...){return fail(SPK_ERR_INTERNAL,"proof rotation failed");}
+#else
+    (void)raw;(void)degrees;(void)cancel;return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled");
+#endif
+}
 int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const AROptions* options,
                             ARCancel* cancel,ARImage* output){
     if(!output)return fail(SPK_ERR_BAD_ARGS,"missing image output");
     *output=ARImage{};
 #if defined(AR_ENABLE_RAW)
-    if(!context||!raw||!options||!ar_wb::valid(options->creative_temperature,options->creative_tint))
+    if(!context||!raw||!options||!ar_wb::valid(options->creative_temperature,options->creative_tint)||!ar_turn::valid(options->manual_rotation))
         return fail(SPK_ERR_BAD_ARGS,"missing decoded RAW or invalid recipe");
     try{
         const std::lock_guard<std::mutex> owner(raw->ownership);
         if(!valid_raw_storage(raw))return fail(SPK_ERR_BAD_ARGS,"unavailable RAW storage");
-        if(raw->state==ARLinearRaw::State::CreativePrepared){
-            if(!prepared_matches(raw,options))return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different creative white balance");
-            return render_rgb(context,spk_image{const_cast<float*>(raw->rgb.data()),raw->width,raw->height,SPK_CS_PROPHOTO},
-                              *options,false,cancel,output);
-        }
-        if(ar_wb::neutral(options->creative_temperature,options->creative_tint)){
+        const bool prepared=raw->state==ARLinearRaw::State::CreativePrepared;
+        if(prepared&&!prepared_matches(raw,options))return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different creative white balance");
+        const bool creative=!prepared&&!ar_wb::neutral(options->creative_temperature,options->creative_tint);
+        if(raw->preparedRotation!=0&&raw->preparedRotation!=options->manual_rotation)
+            return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different rotation");
+        const int turn=raw->preparedRotation==0?options->manual_rotation:0;
+        if(turn==0&&!creative){
             return render_rgb(context,spk_image{const_cast<float*>(raw->rgb.data()),raw->width,raw->height,SPK_CS_PROPHOTO},
                               *options,false,cancel,output);
         }
         if(raw->rgb.size()/3>ar_wb::max_borrowed_pixels)
-            return fail(SPK_ERR_OOM,"creative white balance requires disposable storage for a large RAW proxy");
+            return fail(SPK_ERR_OOM,"rotation or creative white balance requires disposable storage for a large RAW proxy");
         // Same immutable decoded source, bounded extra proxy only when asked.
         std::unique_ptr<float,decltype(&std::free)> scratch(static_cast<float*>(std::malloc(raw->rgb.size()*sizeof(float))),&std::free);
         if(!scratch)return fail(SPK_ERR_OOM,"creative white balance proxy allocation failed");
-        std::memcpy(scratch.get(),raw->rgb.data(),raw->rgb.size()*sizeof(float));
-        if(!ar_wb::apply(scratch.get(),raw->rgb.size()/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
+        if(turn==0)std::memcpy(scratch.get(),raw->rgb.data(),raw->rgb.size()*sizeof(float));
+        else if(!ar_turn::copy<float,3>(raw->rgb.data(),scratch.get(),raw->width,raw->height,raw->rgb.size()/3,turn,[&]{return cancelled(cancel);}))
+            return fail(SPK_ERR_CANCELLED,"RAW rotation cancelled");
+        if(creative&&!ar_wb::apply(scratch.get(),raw->rgb.size()/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
             return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
-        return render_rgb(context,spk_image{scratch.get(),raw->width,raw->height,SPK_CS_PROPHOTO},*options,false,cancel,output);
+        const int w=ar_turn::swaps_axes(turn)?raw->height:raw->width,
+                  h=ar_turn::swaps_axes(turn)?raw->width:raw->height;
+        return render_rgb(context,spk_image{scratch.get(),w,h,SPK_CS_PROPHOTO},*options,false,cancel,output);
     }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for RAW development");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"RAW development failed");}
@@ -644,13 +696,20 @@ int32_t ar_render_linear_raw_consuming(ARContext* context,ARLinearRaw* raw,const
             ARLinearRaw* raw;
             ~Discard(){raw->rgb.reset();raw->state=ARLinearRaw::State::Consumed;}
         } discard{raw};
-        if(!context||!options||!output||!ar_wb::valid(options->creative_temperature,options->creative_tint))
+        if(!context||!options||!output||!ar_wb::valid(options->creative_temperature,options->creative_tint)||!ar_turn::valid(options->manual_rotation))
             return fail(SPK_ERR_BAD_ARGS,"invalid disposable RAW recipe");
         if(raw->state==ARLinearRaw::State::CreativePrepared){
             if(!prepared_matches(raw,options))return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different creative white balance");
         }else if(!ar_wb::apply(raw->rgb.data(),raw->rgb.size()/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
             return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
-        return render_rgb(context,spk_image{raw->rgb.data(),raw->width,raw->height,SPK_CS_PROPHOTO},*options,false,cancel,output);
+        if(raw->preparedRotation!=0&&raw->preparedRotation!=options->manual_rotation)
+            return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different rotation");
+        const int turn=raw->preparedRotation==0?options->manual_rotation:0;
+        if(turn!=0&&!ar_turn::in_place<float,3>(raw->rgb.data(),raw->width,raw->height,raw->rgb.size()/3,turn,[&]{return cancelled(cancel);}))
+            return fail(SPK_ERR_CANCELLED,"disposable RAW rotation cancelled");
+        const int w=ar_turn::swaps_axes(turn)?raw->height:raw->width,
+                  h=ar_turn::swaps_axes(turn)?raw->width:raw->height;
+        return render_rgb(context,spk_image{raw->rgb.data(),w,h,SPK_CS_PROPHOTO},*options,false,cancel,output);
     }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for disposable RAW development");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"disposable RAW development failed");}
@@ -658,6 +717,32 @@ int32_t ar_render_linear_raw_consuming(ARContext* context,ARLinearRaw* raw,const
     (void)context;(void)raw;(void)options;(void)cancel;
     return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
 #endif
+}
+int32_t ar_reference_rgba(const uint8_t* rgba,size_t bytes,int32_t width,int32_t height,
+                          const AROptions* geometry,ARCancel* cancel,ARImage* output){
+    if(!output)return fail(SPK_ERR_BAD_ARGS,"missing reference output");
+    *output={};
+    const int turn=geometry?geometry->manual_rotation:0;
+    if(!rgba||width<1||height<1||uint64_t(width)*height>max_pixels||
+        uint64_t(width)*height*4!=bytes||!ar_turn::valid(turn))
+        return fail(SPK_ERR_BAD_ARGS,"invalid reference geometry");
+    int ow=ar_turn::swaps_axes(turn)?height:width,oh=ar_turn::swaps_axes(turn)?width:height;
+    int x=0,y=0,w=ow,h=oh;
+    if(geometry&&geometry->crop_active&&ar_crop_rect(ow,oh,geometry->crop_center_x,geometry->crop_center_y,
+        geometry->crop_size_x,geometry->crop_size_y,&x,&y,&w,&h))
+        return fail(SPK_ERR_BAD_ARGS,"invalid reference crop");
+    const size_t n=size_t(w)*h;
+    std::unique_ptr<uint8_t,decltype(&std::free)> data(static_cast<uint8_t*>(std::malloc(n*4)),&std::free);
+    if(!data)return fail(SPK_ERR_OOM,"reference allocation failed");
+    for(int row=0;row<h;++row){
+        if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"reference cancelled");
+        const size_t dst=size_t(row)*w;
+        const size_t original=size_t(row+y)*ow+x;
+        if(turn==0)std::memcpy(data.get()+4*dst,rgba+4*original,size_t(w)*4);
+        else for(int col=0;col<w;++col)
+            std::memcpy(data.get()+4*(dst+col),rgba+4*ar_turn::source(original+col,width,height,turn),4);
+    }
+    *output=ARImage{data.release(),w,h,n*4};last_error.clear();return SPK_OK;
 }
 int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage* output){
     return ar_linear_raw_reference_crop(raw,nullptr,cancel,output);
@@ -668,10 +753,14 @@ int32_t ar_linear_raw_reference_crop(const ARLinearRaw* raw,const AROptions* cro
 #if defined(AR_ENABLE_RAW)
     if(!raw)return fail(SPK_ERR_BAD_ARGS,"missing RAW buffer");
     const std::lock_guard<std::mutex> owner(raw->ownership);
-    if(!valid_raw_storage(raw)||raw->state!=ARLinearRaw::State::Original)
+    if(!valid_raw_storage(raw)||raw->state!=ARLinearRaw::State::Original||raw->preparedRotation!=0)
         return fail(SPK_ERR_BAD_ARGS,"original reference unavailable on prepared or consumed RAW");
-    int32_t ox=0,oy=0,w=raw->width,h=raw->height;
-    if(crop&&crop->crop_active&&ar_crop_rect(raw->width,raw->height,crop->crop_center_x,crop->crop_center_y,
+    const int turn=crop?crop->manual_rotation:0;
+    if(!ar_turn::valid(turn))return fail(SPK_ERR_BAD_ARGS,"invalid reference rotation");
+    const int ow=ar_turn::swaps_axes(turn)?raw->height:raw->width,
+              oh=ar_turn::swaps_axes(turn)?raw->width:raw->height;
+    int32_t ox=0,oy=0,w=ow,h=oh;
+    if(crop&&crop->crop_active&&ar_crop_rect(ow,oh,crop->crop_center_x,crop->crop_center_y,
         crop->crop_size_x,crop->crop_size_y,&ox,&oy,&w,&h))
         return fail(SPK_ERR_BAD_ARGS,"invalid reference crop");
     const size_t n=static_cast<size_t>(w)*h;
@@ -684,7 +773,8 @@ int32_t ar_linear_raw_reference_crop(const ARLinearRaw* raw,const AROptions* cro
     const auto& m=spk::kXYZ_to_RGB[SPK_CS_SRGB];
     for(int y=0;y<h;++y)for(int x=0;x<w;++x){
         const size_t i=static_cast<size_t>(y)*w+x;
-        const size_t src=static_cast<size_t>(y+oy)*raw->width+x+ox;
+        const size_t upright=static_cast<size_t>(y+oy)*ow+x+ox;
+        const size_t src=turn==0?upright:ar_turn::source(upright,raw->width,raw->height,turn);
         if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"reference cancelled");
         double xyz[3]={};
         for(int j=0;j<3;++j)for(int c=0;c<3;++c)xyz[j]+=prophoto_to_xyz[j*3+c]*raw->rgb[src*3+c];
@@ -705,10 +795,15 @@ int32_t ar_render_raw_fd(ARContext* context,int32_t source_fd,int32_t scratch_fd
     if(!out)return fail(SPK_ERR_BAD_ARGS,"missing image output");
     *out=ARImage{};
     ARLinearRaw* decoded=nullptr;
-    int32_t status=ar_decode_raw_fd(source_fd,scratch_fd,raw,cancel,info,&decoded);
+    if(!raw||options&&!ar_turn::valid(options->manual_rotation))
+        return fail(SPK_ERR_BAD_ARGS,"invalid RAW rotation options");
+    ARRawOptions sourceOptions=*raw;
+    if(options&&ar_turn::swaps_axes(options->manual_rotation))
+        std::swap(sourceOptions.crop_size_x,sourceOptions.crop_size_y);
+    int32_t status=ar_decode_raw_fd(source_fd,scratch_fd,&sourceOptions,cancel,info,&decoded);
     std::unique_ptr<ARLinearRaw> guard(decoded);
     if(status!=SPK_OK)return status;
-    if(options&&!ar_wb::neutral(options->creative_temperature,options->creative_tint))
+    if(options&&(options->manual_rotation!=0||!ar_wb::neutral(options->creative_temperature,options->creative_tint)))
         return ar_render_linear_raw_consuming(context,decoded,options,cancel,out);
     return ar_render_linear_raw(context,decoded,options,cancel,out);
 }

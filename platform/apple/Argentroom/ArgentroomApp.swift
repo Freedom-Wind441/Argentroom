@@ -462,11 +462,19 @@ struct StudioView:View {
     private var cropPanel:some View{
         VStack(alignment:.leading,spacing:10){
             HStack{Text("构图").font(.headline);Spacer();Text("CROP").font(.caption2.monospaced()).foregroundStyle(accent)}
+            HStack{
+                Button{studio.rotateClockwise()}label:{
+                    Label("旋转 90°",systemImage:"rotate.right")
+                }.buttonStyle(.bordered).accessibilityIdentifier("native-rotate-clockwise")
+                Spacer()
+                Text("\(studio.recipe.resolvedRotation)°").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("native-rotation-value")
+            }
             Toggle("非破坏式裁切",isOn:Binding(get:{studio.recipe.crop != nil},
                 set:{active in studio.recipe.crop=active ? NativeCrop():nil}))
                 .accessibilityIdentifier("native-crop-toggle")
             if let crop=studio.recipe.crop {
-                if let image=studio.uncroppedReference{
+                if studio.referenceRotation==studio.recipe.resolvedRotation,let image=studio.uncroppedReference{
                     GeometryReader{geo in
                         let size=image.size
                         let scale=min(geo.size.width/max(1,size.width),geo.size.height/max(1,size.height))

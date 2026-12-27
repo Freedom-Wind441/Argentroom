@@ -387,7 +387,10 @@ export class NativeStudio {
         try { orientationValue = await decoder.getImageProperty(image.PropertyKey.ORIENTATION); } catch (_e) {}
       }
       const orientation = jpegOrientation(orientationValue);
-      const rotated=orientation.clockwise===90||orientation.clockwise===270;
+      const manual=crop?.manualRotation??0;
+      if(manual!==0&&manual!==90&&manual!==180&&manual!==270){throw new Error('无效原片旋转角度');}
+      const manualSwap=manual===90||manual===270;
+      const rotated=(orientation.clockwise===90||orientation.clockwise===270)!==manualSwap;
       let sourceCap=cap;
       if (crop?.cropActive) {
         const box=native.cropRect(rotated?height:width,rotated?width:height,
@@ -439,7 +442,7 @@ export class NativeStudio {
         }
         width = meta.size.width; height = meta.size.height;
         if (crop?.cropActive) {
-          const actual=native.cropRect(width,height,crop.cropCenterX??0.5,crop.cropCenterY??0.5,
+          const actual=native.cropRect(manualSwap?height:width,manualSwap?width:height,crop.cropCenterX??0.5,crop.cropCenterY??0.5,
             crop.cropSizeX??0.7,crop.cropSizeY??0.5);
           if (actual.width*actual.height>cap || Math.max(actual.width,actual.height)>edge) {
             throw new Error('实际裁切尺寸超过输出上限，请选择稍小尺寸');
@@ -521,7 +524,9 @@ export class NativeStudio {
     }
     let raster:Raster;
     if (preview && recipe.cropActive) {
-      const key=document.path+':'+String(recipe.cropSizeX)+':'+String(recipe.cropSizeY)+':'+String(cap);
+      const swapped=recipe.manualRotation===90||recipe.manualRotation===270;
+      const key=document.path+':'+String(swapped?recipe.cropSizeY:recipe.cropSizeX)+':'+
+        String(swapped?recipe.cropSizeX:recipe.cropSizeY)+':'+String(cap);
       if (this.cropRaster && key===this.cropRasterKey) { raster=this.cropRaster; }
       else {
         raster=await this.decodeSDR(document,cap,1400,recipe,true);

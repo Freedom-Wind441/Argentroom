@@ -94,6 +94,8 @@ struct Index {
   @State private rawTint: number = 1;
   private rawBalanceLabels: SelectOption[] = [{value:'随拍摄'},{value:'日光'},{value:'钨丝灯'},
     {value:'自定义'},{value:'室内 DNG 标定 · 实验'}];
+  @State private manualRotation:number=0;
+  private rotationExplicit:boolean=false;
   @State private cropActive: boolean = false;
   @State private cropCenterX: number = 0.5;
   @State private cropCenterY: number = 0.5;
@@ -172,6 +174,7 @@ struct Index {
       gradeGamut:this.gradeExplicit?this.gradeGamut:undefined,
       creativeTemperature:this.creativeWBExplicit?this.creativeTemp:undefined,
       creativeTint:this.creativeWBExplicit?this.creativeTint:undefined,
+      manualRotation:this.rotationExplicit?this.manualRotation:undefined,
       rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
       frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks,
       cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
@@ -208,6 +211,7 @@ struct Index {
       this.original = undefined; this.developed = undefined;this.histogram=undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.captureRecovered ? ' · 恢复后首次封存（旧拍摄未验证）' : (doc.retainedCapture ? ' · 已保全相机原片' : '')); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
+      this.manualRotation=0;this.rotationExplicit=false;
       this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';this.currentReferenceWidth=0;this.currentReferenceHeight=0;
       if (requestedRecipe) {
         const r=requestedRecipe;
@@ -223,6 +227,7 @@ struct Index {
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
         this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
         this.frameFormat=r.frameFormat ?? '';this.frameFog=r.frameFog ?? 0;this.frameLeaks=r.frameLeaks ?? 0;
+        this.manualRotation=r.manualRotation??0;this.rotationExplicit=r.manualRotation!==undefined;
         this.cropActive=r.cropActive??false;this.cropCenterX=r.cropCenterX??0.5;this.cropCenterY=r.cropCenterY??0.5;
         this.cropSizeX=r.cropActive?r.cropSizeX??0.7:0.7;this.cropSizeY=r.cropActive?r.cropSizeY??0.5:0.5;
       }
@@ -318,6 +323,7 @@ struct Index {
   private async copyDerivedProject():Promise<void>{
     const service=this.studio;const doc=this.document;const lifetime=this.lifecycle;
     if(!this.active||!service||!doc?.portable||this.exporting||this.importing){return;}
+    if(this.busy){this.status='请等待当前构图显影完成。';return;}
     const recipe=this.recipe(),w=this.currentReferenceWidth,h=this.currentReferenceHeight;
     this.importing=true;
     try{
@@ -486,8 +492,9 @@ struct Index {
     let output: image.PixelMap | undefined;
     let reference: image.PixelMap | undefined;
     try {
-      const refKey=this.cropActive?'crop:'+this.cropCenterX+':'+this.cropCenterY+':'+this.cropSizeX+':'+this.cropSizeY+
+      const baseRefKey=this.cropActive?'crop:'+this.cropCenterX+':'+this.cropCenterY+':'+this.cropSizeX+':'+this.cropSizeY+
         ':'+this.rawWhiteBalance+':'+this.rawTemperature+':'+this.rawTint:'full';
+      const refKey=baseRefKey+(this.manualRotation!==0?':turn:'+this.manualRotation:'');
       const needReference=this.original===undefined||this.referenceKey!==refKey;
       const target=this.recipe();
       const r = await service.render(doc, this.pixels, true, 2_000_000, target, needReference);
@@ -499,7 +506,9 @@ struct Index {
       }
       if (!this.active || token !== this.revision) { return; }
       this.developed = output; output = undefined;
-      this.currentReferenceWidth=r.sourceWidth;this.currentReferenceHeight=r.sourceHeight;
+      const swapped=target.manualRotation===90||target.manualRotation===270;
+      this.currentReferenceWidth=swapped?r.sourceHeight:r.sourceWidth;
+      this.currentReferenceHeight=swapped?r.sourceWidth:r.sourceHeight;
       this.histogram=r.histogram;this.histogramIncludesFrame=(target.frameFormat??'').length>0;
       this.drawHistogram();
       if (reference) { this.original = reference;reference=undefined;this.referenceKey=refKey; }
@@ -632,7 +641,7 @@ struct Index {
             Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
               .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
             Button('传回 Android · 新显影版本').fontSize(12).height(36).backgroundColor('#35302B')
-              .enabled(!this.exporting&&!this.importing).onClick(()=>this.copyDerivedProject())
+              .enabled(!this.exporting&&!this.importing&&!this.busy).onClick(()=>this.copyDerivedProject())
             Text('可回写兼容曝光、影调、光晕、颗粒、自定义 RAW 白平衡、构图及标准胶片、相纸、负片直接扫描/DI 与保留画面的物理片边；未适配的高级路线不改写，原 Android 工程持续独立保留。')
               .fontSize(11).fontColor('#AAA49B')
 
@@ -825,6 +834,16 @@ struct Index {
       }.width('100%').padding(10).backgroundColor('#2B2723').borderRadius(12)
     }
   }
+  private rotateClockwise():void{
+    if(!this.document||this.exporting||this.importing){return;}
+    this.rotationExplicit=true;
+    this.manualRotation=(this.manualRotation+90)%360;
+    if(this.cropActive){
+      const x=this.cropCenterX,y=this.cropCenterY,sx=this.cropSizeX,sy=this.cropSizeY;
+      this.cropCenterX=1-y;this.cropCenterY=x;this.cropSizeX=sy;this.cropSizeY=sx;
+    }
+    this.schedule();
+  }
   @Builder
   private Inspector() {
     Scroll() {
@@ -835,6 +854,13 @@ struct Index {
           Text('DEVELOP').fontSize(10).fontColor(this.accent).letterSpacing(2)
         }
         this.HistogramPanel()
+        Row() {
+          Button('旋转 90°').fontSize(15).height(44).backgroundColor('#303032')
+            .fontColor('#F4F0EA').enabled(this.document!==undefined&&!this.exporting&&!this.importing)
+            .accessibilityText('顺时针旋转九十度').onClick(()=>this.rotateClockwise())
+          Blank()
+          Text(String(this.manualRotation)+'°').fontSize(13).fontColor('#AAA49B')
+        }.width('100%')
         Row() {
           Text('非破坏式裁切').fontSize(15).fontColor('#F4F0EA')
           Blank()

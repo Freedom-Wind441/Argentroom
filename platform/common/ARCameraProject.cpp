@@ -173,14 +173,15 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
         out.raw_tint=num(child(raw,"tint"),1,0.2,1.8);
         const auto& input=object(recipe,"input");
         const auto straighten=num(child(input,"straighten"),0,-180,180);
-        out.has_unmapped_geometry=out.rotation!=0||straighten!=0;
+        out.has_unmapped_geometry=straighten!=0;
         if(boolean(child(input,"crop"),false)){
             auto& center=input.at("cropCenter");auto& size=input.at("cropSize");
             require(center.is_array()&&center.array.size()==2&&size.is_array()&&size.array.size()==2);
             const double cx=num(center.array[0].get(),.5,0,1),cy=num(center.array[1].get(),.5,0,1);
             const double sx=num(size.array[0].get(),1,0.00001,1),sy=num(size.array[1].get(),1,0.00001,1);
-            // Rotation and non-right-angle straighten establish the crop's
-            // actual coordinate system. Never apply it in the wrong space.
+            // Orthogonal manual turns share the actual Android upright
+            // coordinate system. Non-orthogonal straighten is still
+            // unsupported; never apply its crop to the wrong space.
             if(!out.has_unmapped_geometry){
                 out.crop_active=1;out.crop_center_x=cx;out.crop_center_y=cy;
                 out.crop_size_x=sx;out.crop_size_y=sy;

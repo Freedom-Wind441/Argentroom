@@ -27,6 +27,7 @@ final class JPEGLinear: @unchecked Sendable {
     private let ownership=NSLock()
     private var consumed=false
     private var prepared:NativeCreativeWB?
+    private var preparedRotation:Int=0
     deinit { free(storage) }
     var available:Bool{
         ownership.lock();defer{ownership.unlock()}
@@ -34,16 +35,19 @@ final class JPEGLinear: @unchecked Sendable {
     }
     // Serialize an explicit disposable write against every borrow. The
     // original reference bytes live separately and are never modified.
-    func withRenderBuffer<T>(creative:NativeCreativeWB,disposable:Bool,
-        _ body:(UnsafeMutableBufferPointer<Float>,Bool)->T)throws->T{
+    func withRenderBuffer<T>(creative:NativeCreativeWB,disposable:Bool,rotation:Int=0,
+        _ body:(UnsafeMutableBufferPointer<Float>,Bool,Int)->T)throws->T{
         ownership.lock();defer{ownership.unlock()}
         guard !consumed else{throw StudioError.invalidImage}
         if let prepared,prepared != creative{
             throw StudioError.native("试片线性输入已使用不同创意白平衡。")
         }
-        if disposable && prepared==nil && !creative.neutral{consumed=true}
+        if preparedRotation != 0 && preparedRotation != rotation{
+            throw StudioError.native("试片代理已使用不同原片方向。")
+        }
+        if disposable && ((rotation != 0 && preparedRotation==0) || (prepared==nil && !creative.neutral)){consumed=true}
         return withExtendedLifetime(self){
-            body(UnsafeMutableBufferPointer(start:storage.assumingMemoryBound(to:Float.self),count:count),prepared != nil)
+            body(UnsafeMutableBufferPointer(start:storage.assumingMemoryBound(to:Float.self),count:count),prepared != nil,preparedRotation)
         }
     }
     // Only on a freshly decoded dedicated contact-sheet source. It will
@@ -62,6 +66,22 @@ final class JPEGLinear: @unchecked Sendable {
         if rc==7{throw CancellationError()}
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
         prepared=wb
+    }
+
+    func prepareRotation(width:Int,height:Int,rotation:Int,flag:CancellationFlag)throws{
+        ownership.lock();defer{ownership.unlock()}
+        guard !consumed else{throw StudioError.invalidImage}
+        if preparedRotation != 0{
+            guard preparedRotation==rotation else{throw StudioError.invalidImage}
+            return
+        }
+        if rotation==0{return}
+        let rc=ar_prepare_linear_romm_rotation(storage.assumingMemoryBound(to:Float.self),count,
+            Int32(width),Int32(height),Int32(clamping:rotation),flag.pointer)
+        if rc != 0{consumed=true}
+        if rc==7{throw CancellationError()}
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
+        preparedRotation=rotation
     }
 
     fileprivate init(_ cg: CGImage) throws {
@@ -148,7 +168,10 @@ struct Raster: Sendable {
     }
 
     static func decode(_ data: Data, pixelCeiling: Int, edgeCeiling: Int,
-                       crop:NativeCrop?=nil,preview:Bool=false,includeReference:Bool=true) throws -> Raster {
+                       crop:NativeCrop?=nil,preview:Bool=false,includeReference:Bool=true,
+                       rotation:Int=0) throws -> Raster {
+        guard [0,90,180,270].contains(rotation) else{throw StudioError.invalidImage}
+        let manualSwap=rotation==90 || rotation==270
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
@@ -158,7 +181,7 @@ struct Raster: Sendable {
                         Double(edgeCeiling) / Double(max(w,h)))
         if let crop{
             let orientation=(props[kCGImagePropertyOrientation] as? Int) ?? 1
-            let swapped=(5...8).contains(orientation)
+            let swapped=(5...8).contains(orientation) != manualSwap
             let cw=swapped ? h:w,ch=swapped ? w:h
             guard let box=crop.rect(width:cw,height:ch) else{throw StudioError.invalidImage}
             let sourceCap=preview ? 12_000_000.0:24_000_000.0
@@ -181,14 +204,14 @@ struct Raster: Sendable {
         guard var cg=thumbnail(maxEdge)else{throw StudioError.invalidImage}
         if let crop{
             func fits(_ image:CGImage)->Bool{
-                guard let rect=crop.rect(width:image.width,height:image.height)else{return false}
+                guard let rect=crop.rect(width:manualSwap ? image.height:image.width,height:manualSwap ? image.width:image.height)else{return false}
                 return rect.width*rect.height<=CGFloat(pixelCeiling)&&max(rect.width,rect.height)<=CGFloat(edgeCeiling)
             }
             // The decoder chooses its own integer size and orientation.
             // Check the actual retained pixels and correct the tiny rounding
             // mismatch, not the input colourspace or physical film recipe.
             for _ in 0..<3 where !fits(cg){
-                guard let actual=crop.rect(width:cg.width,height:cg.height),maxEdge>1 else{throw StudioError.invalidImage}
+                guard let actual=crop.rect(width:manualSwap ? cg.height:cg.width,height:manualSwap ? cg.width:cg.height),maxEdge>1 else{throw StudioError.invalidImage}
                 let adjust=min(1,sqrt(Double(pixelCeiling)/(Double(actual.width)*Double(actual.height))),
                                 Double(edgeCeiling)/Double(max(actual.width,actual.height)))
                 maxEdge=max(1,min(maxEdge-1,Int(Double(maxEdge)*adjust)-1))
@@ -224,6 +247,23 @@ struct Raster: Sendable {
         else{ingress=Raster(pixels:Data(),width:cg.width,height:cg.height)}
         ingress.jpegInput = .linear(try JPEGLinear(cg))
         return ingress
+    }
+
+    func turnedReference(_ rotation:Int)throws->Raster{
+        if rotation==0{return self}
+        var geometry=Recipe();geometry.manualRotation=rotation
+        var out=ARImage();defer{ar_image_free(&out)}
+        let flag=CancellationFlag()
+        try Task.checkCancellation()
+        let rc=geometry.withNativeOptions{opts in
+            pixels.withUnsafeBytes{bytes in
+                ar_reference_rgba(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,
+                    Int32(width),Int32(height),&opts,flag.pointer,&out)
+            }
+        }
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
+        try Task.checkCancellation()
+        return try Raster.takeNative(&out)
     }
 
     static func fromCGImage(_ cg: CGImage) throws -> Raster {
@@ -370,6 +410,9 @@ struct NativeCrop:Equatable,Codable,Sendable {
     var sizeX=0.7
     var sizeY=0.5
     var shape:CropShape{CropShape(x:sizeX,y:sizeY)}
+    func turnedClockwise()->NativeCrop{
+        NativeCrop(centerX:1-centerY,centerY:centerX,sizeX:sizeY,sizeY:sizeX)
+    }
     var valid:Bool {
         [centerX,centerY,sizeX,sizeY].allSatisfy(\.isFinite) &&
         (0...1).contains(centerX) && (0...1).contains(centerY) &&
@@ -452,6 +495,14 @@ struct Recipe: Equatable, Codable, Sendable {
     var frame:FilmFrame? = nil
     // Source-specific crop; looks without this field remain unchanged.
     var crop:NativeCrop? = nil
+    // Source-specific; a historic native document has no represented turn.
+    var manualRotation:Int?=nil
+    var resolvedRotation:Int{manualRotation ?? 0}
+    var swapsAxes:Bool{resolvedRotation==90 || resolvedRotation==270}
+    var decodeCropShape:CropShape?{
+        guard let crop else{return nil}
+        return swapsAxes ? CropShape(x:crop.sizeY,y:crop.sizeX):crop.shape
+    }
     // Optional for backwards compatibility with saved v1 looks/projects.
     var rawImport:RawImportSettings? = nil
     var rawSettings:RawImportSettings { rawImport ?? .standard }
@@ -469,6 +520,7 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.grade_gamut=Float(resolvedDisplayGrade.gamut)
         opts.creative_temperature=Float(resolvedCreativeWB.temperature)
         opts.creative_tint=Float(resolvedCreativeWB.tint)
+        opts.manual_rotation=Int32(clamping:resolvedRotation)
         // Runtime power budget is not a recipe parameter. Keep optional
         // large-image display grading serial when the system requests it.
         let process=ProcessInfo.processInfo
@@ -550,14 +602,19 @@ actor NativeRenderer {
         defer{ar_image_free(&image)}
         let result: Int32 = try recipe.withNativeOptions{opts in
             if case let .linear(frame)? = input.jpegInput {
-                return try frame.withRenderBuffer(creative:recipe.resolvedCreativeWB,disposable:disposable){rgb,prepared in
+                return try frame.withRenderBuffer(creative:recipe.resolvedCreativeWB,disposable:disposable,rotation:recipe.resolvedRotation){rgb,prepared,preparedTurn in
                     if prepared{opts.creative_temperature=0;opts.creative_tint=0}
-                    if disposable && !prepared && !recipe.resolvedCreativeWB.neutral{
+                    var w=input.width,h=input.height
+                    if preparedTurn != 0{
+                        opts.manual_rotation=0
+                        if preparedTurn==90 || preparedTurn==270{swap(&w,&h)}
+                    }
+                    if disposable && ((recipe.resolvedRotation != 0 && preparedTurn==0) || (!prepared && !recipe.resolvedCreativeWB.neutral)){
                         return ar_render_linear_romm_disposable(context,rgb.baseAddress,rgb.count,
-                            Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
+                            Int32(w),Int32(h),&opts,flag.pointer,&image)
                     }
                     return ar_render_linear_romm(context,rgb.baseAddress,rgb.count,
-                        Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
+                        Int32(w),Int32(h),&opts,flag.pointer,&image)
                 }
             }
             // Legacy SDR (including the educational chart) remains the
@@ -601,16 +658,40 @@ actor NativeRenderer {
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
     }
 
+    nonisolated func prepareRotation(_ input:Raster,recipe:Recipe)async throws{
+        let flag=CancellationFlag()
+        try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation();try await self.prepareRasterRotationNow(input,recipe:recipe,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func prepareRasterRotationNow(_ input:Raster,recipe:Recipe,flag:CancellationFlag)throws{
+        if case let .linear(frame)?=input.jpegInput{
+            try frame.prepareRotation(width:input.width,height:input.height,rotation:recipe.resolvedRotation,flag:flag)
+        }
+    }
+    nonisolated func prepareRotation(_ raw:NativeRaw,recipe:Recipe)async throws{
+        let flag=CancellationFlag()
+        try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation();try await self.prepareRawRotationNow(raw,recipe:recipe,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func prepareRawRotationNow(_ raw:NativeRaw,recipe:Recipe,flag:CancellationFlag)throws{
+        let rc=ar_prepare_linear_raw_rotation(raw.pointer,Int32(clamping:recipe.resolvedRotation),flag.pointer)
+        if rc==7{throw CancellationError()}
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
+    }
+
     nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int,
-                               settings:RawImportSettings = .standard,crop:NativeCrop?=nil) async throws -> NativeRaw {
+                               settings:RawImportSettings = .standard,crop:NativeCrop?=nil,rotation:Int=0) async throws -> NativeRaw {
         let flag=CancellationFlag()
         return try await withTaskCancellationHandler(operation:{
             try Task.checkCancellation()
-            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,settings:settings,crop:crop,flag:flag)
+            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,settings:settings,crop:crop,rotation:rotation,flag:flag)
         },onCancel:{flag.stop()})
     }
-    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,settings:RawImportSettings,crop:NativeCrop?,
+    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,settings:RawImportSettings,crop:NativeCrop?,rotation:Int,
                               flag:CancellationFlag) throws -> NativeRaw {
+        guard [0,90,180,270].contains(rotation)else{throw StudioError.invalidImage}
         guard settings.valid else{throw StudioError.native("RAW 白平衡参数超出安全范围。")}
         guard ar_raw_available()==1 else{throw StudioError.native("此构建未包含 RAW 解码器。")}
         let source=open(file.url.path,O_RDONLY)
@@ -641,7 +722,8 @@ actor NativeRenderer {
         opts.white_balance=Int32(balance.mode.rawValue);opts.temperature_k=balance.temperature;opts.tint=balance.tint
         if let crop {
             guard crop.valid else{throw StudioError.invalidImage}
-            opts.crop_active=1;opts.crop_size_x=Float(crop.sizeX);opts.crop_size_y=Float(crop.sizeY)
+            let swap=rotation==90 || rotation==270
+            opts.crop_active=1;opts.crop_size_x=Float(swap ? crop.sizeY:crop.sizeX);opts.crop_size_y=Float(swap ? crop.sizeX:crop.sizeY)
         }
         var info=ARRawInfo();var raw:OpaquePointer?
         let rc=ar_decode_raw_fd(source,scratch,&opts,flag.pointer,&info,&raw)
@@ -652,15 +734,15 @@ actor NativeRenderer {
         return NativeRaw(raw,info:info)
     }
 
-    nonisolated func reference(_ raw:NativeRaw,crop:NativeCrop?=nil) async throws -> Raster {
+    nonisolated func reference(_ raw:NativeRaw,crop:NativeCrop?=nil,rotation:Int=0) async throws -> Raster {
         let flag=CancellationFlag()
         return try await withTaskCancellationHandler(operation:{
-            try Task.checkCancellation();return try await self.referenceNow(raw,crop:crop,flag:flag)
+            try Task.checkCancellation();return try await self.referenceNow(raw,crop:crop,rotation:rotation,flag:flag)
         },onCancel:{flag.stop()})
     }
-    private func referenceNow(_ raw:NativeRaw,crop:NativeCrop?,flag:CancellationFlag)throws->Raster{
+    private func referenceNow(_ raw:NativeRaw,crop:NativeCrop?,rotation:Int,flag:CancellationFlag)throws->Raster{
         var result=ARImage();defer{ar_image_free(&result)}
-        var geometry=Recipe();geometry.crop=crop
+        var geometry=Recipe();geometry.crop=crop;geometry.manualRotation=rotation
         let rc=geometry.withNativeOptions{opts in
             ar_linear_raw_reference_crop(raw.pointer,&opts,flag.pointer,&result)
         }
@@ -677,7 +759,7 @@ actor NativeRenderer {
     private func renderRawNow(_ raw:NativeRaw,recipe:Recipe,disposable:Bool,flag:CancellationFlag)throws->Raster{
         var result=ARImage();defer{ar_image_free(&result)}
         let rc=recipe.withNativeOptions{opts in
-            if disposable && !recipe.resolvedCreativeWB.neutral{
+            if disposable && (!recipe.resolvedCreativeWB.neutral || recipe.resolvedRotation != 0){
                 return ar_render_linear_raw_consuming(context,raw.pointer,&opts,flag.pointer,&result)
             }
             return ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)

@@ -471,4 +471,37 @@ class CameraPortableProjectTest {
         File(dir,"android-wb-import-evidence.json").writeText(results.toString(2))
     }
 
+    @Test fun actualNativeOrthogonalGeometryDerivativeRoundTrips(){
+        val root=System.getenv("ARGENTROOM_ORTHOGONAL_PROJECT_ROOT")
+        org.junit.Assume.assumeTrue("real orthogonal geometry fixture not supplied",root!=null)
+        val dir=File(checkNotNull(root))
+        val input=File(dir,"orthogonal-180-crop.argentroom")
+        val sha="b54eac7b178a282a9fb814338db0d299aea6510186c71e838209cea255514eb2"
+        val packageSha=digest(input.readBytes())
+        assertEquals("cacc9eef7c769847fd64802c002212c71c6356842684ee8f8fc7cd16758e1579",packageSha)
+        val (copy,uri)=destination(input.name);input.copyTo(copy,overwrite=true)
+        val source=CameraPortableProject.restore(app,uri)
+        assertEquals(sha,digest(file(source).readBytes()))
+        val key=checkNotNull(Recipes.keyFor(source))
+        val st=ParamsState();assertTrue(Recipes.load(app,key,st))
+        assertEquals(180,Recipes.peek(app,key)?.manualRotationDeg)
+        assertEquals("kodak_vision3_500t",st.filmProfile)
+        assertEquals(.6f,st.exposureCompensationEv,.00001f)
+        assertEquals(13f,st.creativeWbTemp,.00001f)
+        assertTrue(st.crop)
+        assertEquals(.38f,st.cropCenter.first,.00001f);assertEquals(.57f,st.cropCenter.second,.00001f)
+        assertEquals(.47f,st.cropSize.first,.00001f);assertEquals(.37f,st.cropSize.second,.00001f)
+        assertEquals(0f,st.straightenDegrees,.00001f)
+        val params=st.toParams();assertTrue(params.io.crop)
+        assertEquals(st.cropCenter,params.io.cropCenter);assertEquals(st.cropSize,params.io.cropSize)
+        val prepared=prepareIncomingImage(app,source,false){true}
+        assertEquals(source,prepared.source);assertFalse(prepared.copied)
+        assertEquals(packageSha,digest(input.readBytes()))
+        File(dir,"android-orthogonal-import-evidence.json").writeText(org.json.JSONObject()
+            .put("packageSha",packageSha).put("sourceSha",sha).put("manualRotation",180)
+            .put("cropCenter",org.json.JSONArray(listOf(st.cropCenter.first,st.cropCenter.second)))
+            .put("cropSize",org.json.JSONArray(listOf(st.cropSize.first,st.cropSize.second)))
+            .put("creativeWB",st.creativeWbTemp).put("film",st.filmProfile).toString(2))
+    }
+
 }

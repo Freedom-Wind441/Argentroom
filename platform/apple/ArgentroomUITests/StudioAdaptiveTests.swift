@@ -192,6 +192,31 @@ final class StudioAdaptiveTests:XCTestCase {
         reset.tap()
         XCTAssertTrue(app.staticTexts["中性"].firstMatch.waitForExistence(timeout:8))
     }
+    @MainActor func testIPhoneNativeRotationControlRetainsCrop()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone composition controls")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let turn=app.buttons["native-rotate-clockwise"].firstMatch
+        for _ in 0..<4 where !turn.exists || !turn.isHittable{app.swipeUp()}
+        XCTAssertTrue(turn.waitForExistence(timeout:10));XCTAssertTrue(turn.isHittable)
+        let crop=app.switches["native-crop-toggle"].firstMatch
+        for _ in 0..<3 where !crop.exists || !crop.isHittable{app.swipeUp()}
+        XCTAssertTrue(crop.waitForExistence(timeout:8));XCTAssertTrue(crop.isEnabled)
+        if (crop.value as? String)=="0"{crop.tap()}
+        for _ in 0..<3 where !turn.isHittable{app.swipeDown()}
+        XCTAssertTrue(turn.isHittable);turn.tap()
+        let angle=app.staticTexts["native-rotation-value"].firstMatch
+        let first=NSPredicate(format:"label == %@", "90°")
+        expectation(for:first,evaluatedWith:angle);waitForExpectations(timeout:10)
+        XCTAssertEqual(crop.value as? String,"1")
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        proof.name="iPhone-native-orthogonal-crop";proof.lifetime = .keepAlways;add(proof)
+        turn.tap()
+        let second=NSPredicate(format:"label == %@", "180°")
+        expectation(for:second,evaluatedWith:angle);waitForExpectations(timeout:10)
+        XCTAssertEqual(crop.value as? String,"1")
+    }
     @MainActor func testIPhoneCreativeWhiteBalanceDormantOnLegacySDRSample()throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone creative WB")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()

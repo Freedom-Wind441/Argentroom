@@ -54,6 +54,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
             r.digitalBlueCompensation=info.di_blue != 0
             r.displayGrade=NativeDisplayGrade(saturation:info.grade_saturation,vibrance:info.grade_vibrance,gamut:info.grade_gamut)
             r.creativeWhiteBalance=NativeCreativeWB(temperature:info.creative_temperature,tint:info.creative_tint)
+            r.manualRotation=Int(info.rotation)
             if info.is_raw != 0,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
                 r.rawImport=RawImportSettings(mode:mode,temperature:info.raw_temperature,tint:info.raw_tint)
             }
@@ -136,7 +137,19 @@ final class CameraProjectTransfer:@unchecked Sendable {
             }
             e.mask |= UInt32(AR_PROJECT_EDIT_RAW_WB);e.raw_temperature=current.rawSettings.temperature;e.raw_tint=current.rawSettings.tint
         }
-        if base.crop != current.crop{
+        // Previous native projects deliberately lacked this control.
+        // Reimport before deriving a rotated original with missing state.
+        if current.manualRotation==nil && info.rotation != 0{
+            throw StudioError.native("旧本机工程未记录原工程方向，请先重新导入原 Android 工程。")
+        }
+        let rotationChanged=current.manualRotation != nil && base.resolvedRotation != current.resolvedRotation
+        if rotationChanged{
+            guard info.has_unmapped_geometry==0,info.has_unmapped_masks==0,info.has_unmapped_stamp==0 else{
+                throw StudioError.native("原工程含未映射的几何或蒙版，不能回写方向。")
+            }
+            e.mask |= UInt32(AR_PROJECT_EDIT_ROTATION);e.manual_rotation=Int32(current.resolvedRotation)
+        }
+        if base.crop != current.crop || (rotationChanged && (base.crop != nil || current.crop != nil)){
             guard info.has_unmapped_geometry==0,info.has_unmapped_masks==0,info.has_unmapped_stamp==0 else{
                 throw StudioError.native("原工程包含尚未适配的几何或蒙版，不能回写新的裁切。")
             }

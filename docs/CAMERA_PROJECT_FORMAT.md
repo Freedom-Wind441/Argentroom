@@ -89,6 +89,21 @@ and ISO for the same shutter's DNG. No absolute source URI is portable.
 The format does not freeze rendering engine builds or promise bit-identical
 rendering across future algorithms/platforms.
 
+The native Apple and OpenHarmony studio now represent manual orthogonal
+0/90/180/270-degree turns in the same upright coordinate space as Android:
+EXIF/LibRaw orientation is applied once first, then the explicit turn, then
+the selected crop and actual spectral development. The original reference is
+sampled in that same space. Turns are source-specific, not part of a reusable
+look, and do not rewrite the DNG/JPEG. A supported newly derived project can
+write this direction and crop back into the original manifest without
+rewriting unrelated fields. Non-orthogonal straighten, crop-dependent
+unmapped masks or stamps remain limited; the app must not reverse-map
+incompatible geometry. Older saved native projects that never stored the
+original Android turn are not silently reoriented or allowed to overwrite
+it: reimport the original project to represent the direction explicitly.
+Native simulator/package compilation and real-device validation remain
+separate from the portable host geometry proofs.
+
 The format is deliberately sequential and uncompressed, allowing a 512 MiB
 RAW to be transported with a 64 KiB payload buffer. No archive decompressor,
 path extraction, arbitrary filenames, inflated dimensions or native image

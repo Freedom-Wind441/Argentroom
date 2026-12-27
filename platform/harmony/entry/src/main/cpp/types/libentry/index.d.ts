@@ -20,6 +20,7 @@ export interface Recipe {
   gradeGamut?:number;
   creativeTemperature?:number;
   creativeTint?:number;
+  manualRotation?:number; // clockwise after EXIF/LibRaw, 0/90/180/270
   rawWhiteBalance?: number;
   rawTemperature?: number;
   rawTint?: number;
