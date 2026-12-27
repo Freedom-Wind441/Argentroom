@@ -186,7 +186,7 @@ internal fun editorStockSession(
     )
 }
 
-/** Freeze the same display grade, local masks and skin field for a whole set of proofs. */
+/** Freeze the same display grade and local masks for a whole set of proofs. */
 private class StockProofFinish(state: ParamsState) {
     private val cctf = state.savingCctfEncoding
     private val saturation = state.saturation
@@ -194,17 +194,14 @@ private class StockProofFinish(state: ParamsState) {
     private val filmicLc = state.filmicLc
     private val gamut = state.gamutCompress
     private val local = state.localAdjustments.toList()
-    private val skin = SkinFields.current()
-    private val cropIo = state.cropIo()
 
-    // A late skin detection changes the look even if the user's sliders did not move.
-    val key = listOf(cctf, saturation, vibrance, gamut, filmicLc, local, skin?.fingerprint)
+    val key = listOf(cctf, saturation, vibrance, gamut, filmicLc, local)
 
     fun bitmap(res: com.argentroom.engine.SimResult) = filmProof(res, filmicLc)
 
     fun filmProof(res: com.argentroom.engine.SimResult, applyLc: Boolean) = simResultToBitmapGraded(
         res, cctf, saturation, vibrance, gamut,
-        local.withSkinField(cropIo, entry = skin),
+        local,
         filmicLc = applyLc,
     )
 }
@@ -280,14 +277,11 @@ internal fun editorPresetPreviewHost(
         val vibrance = state.vibrance
         val gamut = state.gamutCompress
         val local = state.localAdjustments.toList()
-        val skin = SkinFields.current()
-        val cropIo = state.cropIo()
         vm.open(
             StockPreviewSession(
                 sourceUri = sourceUri,
                 key = listOf(
                     snapshot.ticket.request, baseline, looks.keys, cctf, saturation, vibrance, gamut, local,
-                    skin?.fingerprint,
                 ),
                 source = {
                     stockProofSource(sourceCache.acquire(snapshot.ticket), dispatchers)
@@ -312,7 +306,7 @@ internal fun editorPresetPreviewHost(
                 toBitmap = { res ->
                     simResultToBitmapGraded(
                         res, cctf, saturation, vibrance, gamut,
-                        local.withSkinField(cropIo, entry = skin),
+                        local,
                         filmicLc = false, // bundled presets select an ordinary stock
                     )
                 },

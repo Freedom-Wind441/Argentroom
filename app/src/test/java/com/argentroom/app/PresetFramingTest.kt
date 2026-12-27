@@ -93,8 +93,8 @@ class PresetFramingTest {
             com.argentroom.app.masks.TierADelta(temp = 20f),
         )
         val look = Presets.encode(ParamsState().apply { localAdjustments = listOf(radial, skin) })
-        assertEquals(listOf(skin), Presets.decodeSkinMasks(look))
-        assertEquals(emptyList<Any>(), Presets.decodeSkinMasks(Presets.encode(ParamsState())))
+        assertEquals(listOf(skin), Presets.decodeLegacySemanticMasks(look))
+        assertEquals(emptyList<Any>(), Presets.decodeLegacySemanticMasks(Presets.encode(ParamsState())))
     }
 
     @Test

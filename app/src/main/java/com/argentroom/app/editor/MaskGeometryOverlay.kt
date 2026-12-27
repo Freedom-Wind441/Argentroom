@@ -64,7 +64,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.argentroom.app.masks.BoundSemantic
 import com.argentroom.app.masks.Mask
 import com.argentroom.app.masks.MaskComponent
 import com.argentroom.app.masks.MaskGesture
@@ -272,7 +271,7 @@ fun MaskGeometryOverlay(
 private fun MaskComponent.imageCentre(): Offset? = when (this) {
     is MaskComponent.Radial -> Offset(cx, cy)
     is MaskComponent.Linear -> Offset((x0 + x1) / 2f, (y0 + y1) / 2f)
-    is MaskComponent.Semantic, is BoundSemantic -> null
+    is MaskComponent.Semantic -> null
 }
 
 internal enum class MaskStep(val label: Int, private val dx: Float, private val dy: Float) {
@@ -335,6 +334,6 @@ private fun DrawScope.drawMaskChrome(shape: MaskComponent) {
             grip(p0)
             grip(p1)
         }
-        is MaskComponent.Semantic, is BoundSemantic -> Unit
+        is MaskComponent.Semantic -> Unit
     }
 }

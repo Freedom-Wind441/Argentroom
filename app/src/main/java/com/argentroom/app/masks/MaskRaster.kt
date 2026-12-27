@@ -62,6 +62,7 @@ object MaskRaster {
     /** Mean alpha of [mask] over a coarse [n]×[n] sample grid — a cheap "is anything selected?" probe. */
     fun coverage(mask: Mask, n: Int = 32): Float {
         require(n > 0) { "mask coverage grid must be positive" }
+        if (mask.unresolved()) return 0f
         var sum = 0f
         for (yy in 0 until n) {
             val ny = (yy + 0.5f) / n

@@ -79,7 +79,7 @@ internal suspend fun CoroutineScope.runDraftPreviewPass(
     // pure Kotlin — zero native work, and it beats a low-res draft on quality.
     val key = gradeCacheKey(fullEdge)
     val grade = state.captureInteractiveRenderSnapshot(previewRevision.hashCode(), key.engineParams)
-    val adjustments = grade.localAdjustments.withSkinField(grade.params.io)
+    val adjustments = grade.localAdjustments
     gradeCache.lookup(key)?.let { pristine ->
         val gradeResult = try {
             runCatching {
@@ -246,7 +246,7 @@ internal suspend fun CoroutineScope.runFinalPreviewPass(
         // so the key and the render can never disagree.
         val cacheKey = gradeCacheKey(fullEdge)
         val grade = state.captureInteractiveRenderSnapshot(previewRevision.hashCode(), cacheKey.engineParams)
-        val adjustments = grade.localAdjustments.withSkinField(grade.params.io)
+        val adjustments = grade.localAdjustments
         val cacheStoreTicket = gradeCache.beginStore(cacheKey)
         val cached = gradeCache.lookup(cacheKey)
         val prevBefore = beforePreview

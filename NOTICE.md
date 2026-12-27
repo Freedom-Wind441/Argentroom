@@ -112,25 +112,6 @@ This software is based in part on the work of the Independent JPEG Group.
   upstream `LICENSE.md` and `README.ijg`. Only the libjpeg API is linked; the
   TurboJPEG API is not built.
 
-## On-device skin finder: LiteRT and the Selfie Multiclass model
-
-AI skin masks run Google's **LiteRT** runtime (`com.google.ai.edge.litert:litert`), linked
-unmodified from its published Android package, on the CPU.
-
-- Upstream: https://github.com/google-ai-edge/LiteRT
-- License: Apache License 2.0
-
-The segmentation model, Google's MediaPipe **Selfie Multiclass (256x256)**, float32 version 1,
-ships unmodified inside the app as `assets/models/selfie_multiclass_256x256.tflite`
-(16 371 837 bytes, SHA-256 `c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0`),
-obtained from https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite .
-The app never downloads it; it is unpacked on first use and kept only if it matches that pinned
-SHA-256. It runs on the device; no photo leaves it. The Apache License 2.0 text is bundled as
-`assets/legal/apache/LICENSE-2.0.txt`.
-
-- Model card and terms: https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter
-- License: Apache License 2.0
-
 ## Icons: Material Symbols
 
 The app's icons are Google's **Material Symbols** (Outlined, weight 400, 24 px), built into

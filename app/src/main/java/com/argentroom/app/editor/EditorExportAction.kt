@@ -29,7 +29,6 @@ import android.os.SystemClock
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.compose.material3.SnackbarHostState
 import androidx.core.content.ContextCompat
-import com.argentroom.app.masks.hasSemantic
 import com.argentroom.engine.AppRenderOutcome
 import com.argentroom.engine.RenderKind
 import com.argentroom.engine.SimResult
@@ -204,11 +203,9 @@ internal fun startEditorExport(
         val exportVibrance = state.vibrance
         val exportFilmicLc = state.filmicLc
         val exportGamutCompress = state.gamutCompress
-        // Skin masks are bound here, once, to the field found for this photo; the cache key below
-        // names that field so an export with skin found never reuses one rendered without it.
-        val exportSkin = SkinFields.current()
+        // Legacy semantic adjustments remain in the saved recipe but never
+        // acquire coverage. Physical film and geometric masks are unchanged.
         val exportAdjustments = state.localAdjustments.toList()
-            .withSkinField(exportParams.io, entry = exportSkin)
         val exportJpegQuality = exportOptions.jpegQuality
         val exportSourceUri = sourceUri
         val exportDecodeRequest = currentSourceDecodeRequest()
@@ -219,7 +216,6 @@ internal fun startEditorExport(
         val exportGradeKey = ExportCacheKey.Grade(
             exportCctf, exportSaturation, exportVibrance,
             exportGamutCompress, state.localAdjustments.toList(),
-            skinField = if (state.localAdjustments.any { it.mask.hasSemantic }) exportSkin?.fingerprint ?: "none" else null,
             filmicLc = exportFilmicLc,
         )
         val launched = ExportWorkRuntime.launch(

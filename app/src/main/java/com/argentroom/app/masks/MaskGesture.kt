@@ -68,7 +68,7 @@ object MaskGesture {
                     else -> Handle.P1
                 }
             }
-            is MaskComponent.Semantic, is BoundSemantic -> Handle.NONE
+            is MaskComponent.Semantic -> Handle.NONE
         }
     }
 
@@ -99,7 +99,7 @@ object MaskGesture {
                 }
                 else -> shape
             }
-            is MaskComponent.Semantic, is BoundSemantic -> shape
+            is MaskComponent.Semantic -> shape
         }
     }
 

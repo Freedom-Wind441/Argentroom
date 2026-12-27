@@ -165,8 +165,8 @@ internal fun halfFrameSecondSource(
         rotation = own.manualRotationDeg
     } else {
         Presets.decodeLook(first.params, state)
-        // Skin masks store intent, not a place on the first photo, so they carry over.
-        state.localAdjustments = Presets.decodeSkinMasks(first.params)
+        // Legacy semantic records are carried for schema compatibility but no longer rendered.
+        state.localAdjustments = Presets.decodeLegacySemanticMasks(first.params)
     }
     val firstState = ParamsState().also { Presets.decode(first.params, it) }
     state.outputColorSpace = firstState.outputColorSpace
@@ -368,10 +368,8 @@ private suspend fun renderFrame(
         straightenDegrees = state.straightenDegrees,
     )
     val image = decodeSourceRequest(request, EXPORT_MAX_EDGE_PX, io).image
-    var adjustments = state.localAdjustments
+    val adjustments = state.localAdjustments
     val res = try {
-        // Skin masks bind to skin found on this frame's own decode, before the render closes it.
-        adjustments = adjustments.withSkinFoundOn(app, image, params.io)
         runCancellableNative(
             onLateResult = { late ->
                 late.reportOutcome(AppRenderOutcome.CANCELLED)

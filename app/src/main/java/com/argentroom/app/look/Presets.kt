@@ -160,11 +160,11 @@ object Presets {
     }
 
     /**
-     * The look's skin (AI) masks: [decodeLook] drops masks because a radial or gradient belongs to
+     * The look's retired semantic masks: [decodeLook] drops masks because a radial or gradient belongs to
      * the photo it was placed on, but a mask made only of semantic parts stores intent and means
      * the same on every photo, so a batch or the second half-frame carries it over.
      */
-    internal fun decodeSkinMasks(o: JSONObject): List<com.argentroom.app.masks.LocalAdjustment> {
+    internal fun decodeLegacySemanticMasks(o: JSONObject): List<com.argentroom.app.masks.LocalAdjustment> {
         val scratch = ParamsState()
         fromJson(JSONObject(o.toString()), scratch)
         return scratch.localAdjustments.filter { it.mask.isSemanticOnly }
