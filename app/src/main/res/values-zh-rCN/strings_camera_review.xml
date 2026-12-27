@@ -68,4 +68,6 @@
     <string name="camera_archive_reminder">原片仅保存在本机。卸载前请先备份。</string>
     <string name="camera_archive_details">原片与工程备份说明</string>
     <string name="camera_archive_hide_details">收起备份说明</string>
+    <string name="camera_archive_linear_proof">快门时 RAW 解码小样 · 非显影图</string>
+    <string name="camera_archive_companion_proof">同次快门相机 JPEG · 非 RAW 显影</string>
 </resources>

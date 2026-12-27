@@ -2,6 +2,8 @@
 package com.argentroom.app.camera
 
 import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +38,81 @@ class CameraArchiveContactUiTest{
     private val app get()=RuntimeEnvironment.getApplication()
     @Test fun realArchiveSearchShowsSourceThumbnailAndPassesOnlyTheVisibleRollAtLargeText(){checkSearch(2f)}
     @Test fun normalTextRealArchiveSearchAndContactCard(){checkSearch(1f)}
+    @Test fun realNativeDecodedRawContactIsClearlyLabeledAndStillOpensTheOriginal(){
+        val raw=System.getenv("ARGENTROOM_CONTACT_DNG")
+        val f32=System.getenv("ARGENTROOM_CONTACT_F32")
+        org.junit.Assume.assumeTrue("native-decoded licensed RAW fixture not requested",raw!=null&&f32!=null)
+        bindCameraTestProviders(app)
+        val fixture=archiveProofFixture(app,1_744_100_000_000L,useReal=true)
+        assertTrue(CameraPrintLedger(app).seal(fixture.receipt,fixture.uri))
+        val w=759;val h=1012
+        val data=java.nio.ByteBuffer.allocateDirect(w*h*12).order(java.nio.ByteOrder.nativeOrder())
+        File(checkNotNull(f32)).inputStream().channel.use{channel->while(data.hasRemaining())check(channel.read(data)>0)}
+        data.rewind()
+        val linear=com.argentroom.engine.LinearImage(data,w,h)
+        val contact=try{com.argentroom.app.render.sampledDisplayRegionBitmap(linear,
+            com.argentroom.app.render.CropBox(0,0,w,h),1440)}finally{linear.close()}
+        try{
+            assertTrue(CameraArchiveContactStore.write(app,fixture.receipt,
+                ExistingArchiveContact(fixture.uri,contact.asImageBitmap(),ArchiveContactKind.RAW_PROOF)))
+            var chosen:Uri?=null
+            compose.setContent{
+                var open by remember{mutableStateOf(true)}
+                SpektraTheme(dark=true,dynamicColor=false){
+                    Box(Modifier.fillMaxSize()){
+                        if(open)CameraOriginalArchiveDialog(onClose={open=false},onOpenInEditor={uri->chosen=uri;open=false})
+                    }
+                }
+            }
+            val list=compose.onNodeWithTag("camera.archive.list")
+            val provenance=hasText(app.getString(R.string.camera_archive_linear_proof))
+            compose.waitUntil(10_000){
+                runCatching{list.performScrollToNode(provenance);true}.getOrDefault(false)
+            }
+            compose.onNode(provenance).assertIsDisplayed()
+            compose.onNodeWithText(app.getString(R.string.camera_archive_companion_proof)).assertDoesNotExist()
+            if(System.getenv("ARGENTROOM_CONTACT_PROOFS")=="1"){
+                val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+                File("build/reports/original-archive").also{it.mkdirs()}.resolve("real-raw-contact.png").outputStream().use{
+                    assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+                }
+            }
+            val edit=hasText(app.getString(R.string.camera_proof_edit))
+            list.performScrollToNode(edit)
+            compose.onNode(edit).performClick()
+            compose.runOnIdle{assertEquals(fixture.uri,chosen)}
+        }finally{contact.recycle()}
+    }
+    @Test fun retainedRawWithoutAnEmbeddedPreviewShowsOnlyTheBoundCameraContactLabel(){
+        bindCameraTestProviders(app)
+        val fixture=archiveProofFixture(app,1_744_000_000_000L,useReal=true)
+        assertTrue(CameraPrintLedger(app).seal(fixture.receipt,fixture.uri))
+        val contact=Bitmap.createBitmap(384,288,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.RED)}
+        try{
+            assertTrue(CameraArchiveContactStore.write(app,fixture.receipt,
+                ExistingArchiveContact(fixture.uri,contact.asImageBitmap(),ArchiveContactKind.SAME_SHUTTER_JPEG)))
+            var chosen:Uri?=null
+            compose.setContent{
+                var open by remember{mutableStateOf(true)}
+                SpektraTheme(dark=true,dynamicColor=false){
+                    Box(Modifier.fillMaxSize()){
+                        if(open)CameraOriginalArchiveDialog(onClose={open=false},onOpenInEditor={uri->chosen=uri;open=false})
+                    }
+                }
+            }
+            val list=compose.onNodeWithTag("camera.archive.list")
+            val provenance=hasText(app.getString(R.string.camera_archive_companion_proof))
+            compose.waitUntil(10_000){
+                runCatching{list.performScrollToNode(provenance);true}.getOrDefault(false)
+            }
+            compose.onNode(provenance).assertIsDisplayed()
+            compose.onNodeWithText(app.getString(R.string.camera_archive_raw_preview)).assertDoesNotExist()
+            val edit=hasText(app.getString(R.string.camera_proof_edit))
+            list.performScrollToNode(edit)
+            compose.onNode(edit).performClick()
+            compose.runOnIdle{assertEquals(fixture.uri,chosen)}
+        }finally{contact.recycle()}
+    }
     private fun checkSearch(fontScale:Float){
         RuntimeEnvironment.setFontScale(fontScale)
         bindCameraTestProviders(app)

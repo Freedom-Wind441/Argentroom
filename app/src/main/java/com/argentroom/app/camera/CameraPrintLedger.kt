@@ -18,6 +18,52 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Historical contact preview identity. The source hash was computed by
+ * the real publication transaction. Its private immutable file's current
+ * stat is checked at display time; this cache is not a new pixel proof or
+ * an authority to restore/edit/export a photo. */
+internal data class CameraArchiveContactStamp(
+    val original:Uri,val version:CameraPrintVersion,val sourceBytes:Long,val sourceDigest:String,
+    val device:Long,val inode:Long,val modifiedMs:Long,
+)
+
+/** A stat value is only a cheap continuity observation of an app-owned
+ * immutable file, never a substitute for its actual SHA. */
+private data class ContactFileIdentity(val bytes:Long,val device:Long,val inode:Long,val modifiedMs:Long){
+    fun json()=JSONObject().put("bytes",bytes).put("device",device).put("inode",inode).put("modifiedMs",modifiedMs)
+    companion object{
+        fun read(value:JSONObject?):ContactFileIdentity?=runCatching{
+            val j=checkNotNull(value)
+            ContactFileIdentity(j.getLong("bytes"),j.getLong("device"),j.getLong("inode"),j.getLong("modifiedMs"))
+                .takeIf{it.bytes>0&&it.device>=0&&it.inode>0&&it.modifiedMs>0}
+        }.getOrNull()
+    }
+}
+
+private fun observedContactFile(file:File,expectedBytes:Long):ContactFileIdentity?{
+    fun identity(mode:Int,links:Long,bytes:Long,dev:Long,ino:Long,modified:Long):ContactFileIdentity?=
+        ContactFileIdentity(bytes,dev,ino,modified).takeIf{
+            android.system.OsConstants.S_ISREG(mode)&&links==1L&&bytes==expectedBytes&&bytes>0&&dev>=0&&ino>0&&modified>0
+        }
+    val platform=runCatching{
+        val stat=android.system.Os.lstat(file.absolutePath)
+        identity(stat.st_mode,stat.st_nlink,stat.st_size,stat.st_dev,stat.st_ino,file.lastModified())
+    }.getOrNull()
+    if(platform!=null)return platform
+    // Some filesystem providers cannot expose a complete identity through
+    // Os (including host Android harnesses). Use actual supported unix
+    // attributes on API 26+; no made-up inode, link count or URI hash.
+    // If either API cannot prove a regular single-link file, skip the cache.
+    if(Build.VERSION.SDK_INT<26)return null
+    return runCatching{
+        val attrs=java.nio.file.Files.readAttributes(file.toPath(),
+            "unix:mode,nlink,size,dev,ino,lastModifiedTime",java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        fun n(key:String)=(attrs[key] as Number).toLong()
+        val modified=(attrs["lastModifiedTime"] as java.nio.file.attribute.FileTime).toMillis()
+        identity(n("mode").toInt(),n("nlink"),n("size"),n("dev"),n("ino"),modified)
+    }.getOrNull()
+}
+
 /** Original identity and optional immutable capture/export recipe. A working
  * edit is independent: clearing or changing it never invalidates the negative. */
 internal data class CameraPrintVersion(
@@ -78,7 +124,12 @@ internal class CameraPrintLedger(context: Context) {
         val name = checkNotNull(original.lastPathSegment)
         val negative = File(SpCameraStorage.directory(app), name)
         val bytes = negative.length()
+        // Optional contact identity is observed on both sides of the
+        // exact original hash that this receipt already has to calculate.
+        // An unsupported filesystem/stat does NOT block the real photo.
+        val beforeContact=if(SpCameraStorage.isDng(app,original))observedContactFile(negative,bytes)else null
         val sha = negative.inputStream().use { checkNotNull(cameraPayloadSha256(it, bytes, isCurrent)) }
+        val hashedContact=beforeContact?.takeIf{it==observedContactFile(negative,bytes)}
         // Editor exports already obtained an exact source digest around their
         // render. If that source changed before final publication, do not
         // bind the old rendered pixels to a new negative at the same path.
@@ -93,12 +144,15 @@ internal class CameraPrintLedger(context: Context) {
             // Preserve any prior genuine capture observation on identical
             // re-publication; an ordinary editor export must not overwrite it.
             var previousReport:CameraCaptureReport?=null
+            var previousContact:ContactFileIdentity?=null
             for (prior in listOf(File(entry, SEAL), ready)) {
                 if (prior.isFile) {
                     val old = readReceipt(prior, entry, printBytes, printDigest)
                     check(old.original == original && old.negativeBytes == bytes &&
                         old.negativeDigest == sha && old.recipeDigest == recipe && old.manualRotationDeg == manualRotationDeg)
                     if(previousReport==null)previousReport=reportFor(old)
+                    if(previousContact==null)previousContact=ContactFileIdentity.read(old.json.optJSONObject("contactFileIdentity"))
+                        ?.takeIf{it==hashedContact}
                 }
             }
             val versionFile = File(entry, VERSION_RECIPE)
@@ -122,6 +176,11 @@ internal class CameraPrintLedger(context: Context) {
                 payload.put("captureReport",observation.json())
                 if(payload.toString().toByteArray(Charsets.UTF_8).size>MAX_BYTES)payload.remove("captureReport")
             }.onFailure{payload.remove("captureReport")}
+            val contactIdentity=if(cameraCapture&&observation?.input==CaptureActualInput.DNG)hashedContact else previousContact
+            if(contactIdentity!=null)runCatching{
+                payload.put("contactFileIdentity",contactIdentity.json())
+                if(payload.toString().toByteArray(Charsets.UTF_8).size>MAX_BYTES)payload.remove("contactFileIdentity")
+            }.onFailure{payload.remove("contactFileIdentity")}
             AtomicJsonStore.writeUtf8(ready,payload.toString(),MAX_BYTES)
         }
         Pending(entry, original, recipe, printBytes, printDigest, cameraCapture)
@@ -163,6 +222,30 @@ internal class CameraPrintLedger(context: Context) {
             }
         }.onFailure { Diag.w("camera publication index unavailable: ${it.javaClass.simpleName}") }
     }
+
+    /** A disposable contact image can only be written after a real camera
+     * DNG receipt was sealed. No second source hash or public-row scan:
+     * the already hashed immutable original and captured report bind it. */
+    fun archiveContactStamp(pending:Pending):CameraArchiveContactStamp? =
+        if(!pending.cameraCapture)null else archiveContactStamp(pending.original,
+            CameraPrintVersion(pending.printBytes,pending.printDigest,pending.directory.name))
+
+    /** Cheap display-only lookup of an existing exact sealed receipt. Do not
+     * call this for edit restoration or pixel verification. Missing or
+     * changed private source/receipt identity hides the old contact image. */
+    fun archiveContactStamp(original:Uri,version:CameraPrintVersion):CameraArchiveContactStamp?=runCatching{
+        require(version.printBytes>0&&SHA.matches(version.printDigest)&&SHA.matches(version.binding))
+        val d=entry(version.printBytes,version.printDigest,version.binding)
+        val record=readReceipt(File(d,SEAL),d,version.printBytes,version.printDigest)
+        require(record.original==original&&record.version==2&&
+            reportFor(record)?.input==CaptureActualInput.DNG)
+        val source=File(SpCameraStorage.directory(app),checkNotNull(original.lastPathSegment))
+        val hashed=checkNotNull(ContactFileIdentity.read(record.json.optJSONObject("contactFileIdentity")))
+        val current=observedContactFile(source,record.negativeBytes)
+        require(current==hashed)
+        CameraArchiveContactStamp(original,version,record.negativeBytes,record.negativeDigest,
+            hashed.device,hashed.inode,hashed.modifiedMs)
+    }.getOrNull()
 
     private fun checkReady(pending: Pending): Receipt {
         val record = readReceipt(File(pending.directory, READY), pending.directory, pending.printBytes, pending.printDigest)

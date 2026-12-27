@@ -20,12 +20,12 @@
  * saved as the original's recipe, so opening the original in the editor continues from the look
  * that was developed.
  *
- * RAW (C05, Silverphase MobileCameraCapture.captureFormat): on a back camera that can deliver
- * RAW+JPEG, a shot taken at 1x zoom develops from its DNG as a RAW source (scene-linear, like
- * the iOS Bayer/ProRAW path) instead of the camera's processed JPEG, whose sharpening, tone
- * curve and saturation the film model would otherwise simulate a second time. Zoomed shots use
- * the JPEG (a DNG is always the full, uncropped sensor, as iOS refuses Bayer when zoomed), and a
- * DNG that cannot be developed at full size falls back to its JPEG in the same develop.
+ * RAW (C05, Silverphase MobileCameraCapture.captureFormat): when the camera
+ * genuinely provides a DNG, develop scene-linear RAW rather than the already
+ * processed JPEG. Confirmed full-sensor digital zoom is cropped in linear
+ * data; a dedicated maximum-resolution capture follows its own verified mode.
+ * A DNG that cannot be developed safely can use its actual paired JPEG, retaining
+ * the original DNG separately. Never label a fallback as RAW.
  *
  * The film format is 24 mm on the short side at the capture's aspect (Silverphase
  * ProcessContract's default `_filmSide: short, _sideLengthMM: 24`), so grain and halation scale
@@ -224,6 +224,8 @@ internal object SpCameraDevelop {
 
     private val scope = CoroutineScope(SupervisorJob() + ProcessDispatchers.default)
     private val contactLane = ProcessDispatchers.io.limitedParallelism(1)
+    private val archiveContactLane=ProcessDispatchers.io.limitedParallelism(1)
+    private val archiveContactBusy=AtomicBoolean(false)
     private val queue = Channel<Pending>(Channel.UNLIMITED)
     private val ids = AtomicLong(0L)
     private val recoveryStarted = AtomicBoolean(false)
@@ -488,6 +490,13 @@ internal object SpCameraDevelop {
                 }
                 val proof = intent?.let { CameraPrintIdentity(it.printBytes, it.printDigest) }
                 setShot(p.id) { it.published(published,thumb,p.recipeOriginal).copy(printIdentity=proof,captureReport=p.captureReport) }
+                // Optional archive contact image uses only pixels that
+                // this same shot already owns. It cannot delay the shutter,
+                // rendering, publication, or the release of the next capture.
+                if(intent!=null&&retained==intent.original&&published!=null)
+                    runCatching{scheduleArchiveContact(p,intent)}.onFailure{
+                        Diag.w("archive contact scheduling skipped: ${it.javaClass.simpleName}")
+                    }
                 Diag.i("camera develop done in ${outcome.totalMs} ms")
             }
             is ExportTerminalOutcome.Failure -> {
@@ -500,6 +509,25 @@ internal object SpCameraDevelop {
                 setShot(p.id) { it.copy(phase = SpShotPhase.FAILED, failed = true) }
             }
         }
+    }
+
+    private fun scheduleArchiveContact(p:Pending,receipt:CameraPrintLedger.Pending){
+        val shot=mutable.value.lastOrNull()?.takeIf{it.id==p.id&&it.original==receipt.original}?:return
+        val existing=existingArchiveContact(shot)?:return
+        val info=android.app.ActivityManager.MemoryInfo()
+        val manager=p.app.getSystemService(android.app.ActivityManager::class.java)?:return
+        manager.getMemoryInfo(info)
+        if(info.lowMemory||info.availMem-info.threshold<32L*1024*1024||!archiveContactBusy.compareAndSet(false,true))return
+        try{
+            val job=scope.launch(archiveContactLane){
+                try{
+                    val cc=currentCoroutineContext()
+                    CameraArchiveContactStore.write(p.app,receipt,existing){cc.ensureActive()}
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(failure:Throwable){Diag.w("archive contact skipped: ${failure.javaClass.simpleName}")}
+            }
+            job.invokeOnCompletion{archiveContactBusy.set(false)}
+        }catch(failure:Throwable){archiveContactBusy.set(false);throw failure}
     }
 
     /**

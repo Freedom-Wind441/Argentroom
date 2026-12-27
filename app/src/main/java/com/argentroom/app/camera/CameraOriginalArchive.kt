@@ -37,7 +37,10 @@ import com.argentroom.app.export.EXPORT_BRAND
 import com.argentroom.app.export.ExportCache
 import com.argentroom.app.library.BrowseFrame
 import com.argentroom.app.library.LibraryRevision
-import com.argentroom.app.library.rememberLibraryThumbnail
+import com.argentroom.app.library.LibraryThumbnails
+import com.argentroom.app.library.thumbnailLane
+import com.argentroom.app.silverphase.rememberSpLoadedValue
+import android.graphics.Bitmap
 import com.argentroom.app.silverphase.SpChromeButton
 import com.argentroom.app.silverphase.SpGlyph
 import com.argentroom.app.silverphase.SpGlyphIcon
@@ -334,14 +337,31 @@ private fun ArchiveAction(label: Int, enabled: Boolean, modifier: Modifier, sele
     }
 }
 
+private data class ArchiveVisibleContact(val bitmap:Bitmap,val label:Int)
+
 /** The list's visible contact image is bounded by the existing shared thumbnail
- * cache and its three-worker permit budget. RAW without a camera JPEG remains
- * a placeholder; never run a full RAW development or use the saved print. */
+ * cache and its three-worker permit budget. If the RAW has no camera JPEG,
+ * only an already captured, receipt-bound historical contact proof is allowed.
+ * Otherwise a placeholder; never run a full RAW development or use the print. */
 @Composable
 private fun CameraArchiveContact(original:CameraOriginalEntry){
-    val thumb=rememberLibraryThumbnail(remember(original){original.browseFrame()})
-    val image=remember(thumb){thumb?.asImageBitmap()}
-    val sourceLabel=stringResource(if(original.raw)R.string.camera_archive_raw_preview else R.string.camera_archive_jpeg_preview)
+    val app=LocalContext.current.applicationContext
+    val frame=remember(original){original.browseFrame()}
+    val directLabel=if(original.raw)R.string.camera_archive_raw_preview else R.string.camera_archive_jpeg_preview
+    val thumb=rememberSpLoadedValue(frame,
+        cached={key->LibraryThumbnails.cached(key)?.let{ArchiveVisibleContact(it,directLabel)}},
+        load={key->
+            LibraryThumbnails.load(app,key,thumbnailLane)?.let{ArchiveVisibleContact(it,directLabel)}
+                ?:if(original.raw)withContext(thumbnailLane){
+                    val cc=currentCoroutineContext()
+                    CameraArchiveContactStore.read(app,Uri.parse(key.uri)){cc.ensureActive()}?.let{
+                        ArchiveVisibleContact(it.bitmap,if(it.kind==ArchiveContactKind.RAW_PROOF)
+                            R.string.camera_archive_linear_proof else R.string.camera_archive_companion_proof)
+                    }
+                }else null
+        })
+    val image=remember(thumb?.bitmap){thumb?.bitmap?.asImageBitmap()}
+    val sourceLabel=stringResource(thumb?.label?:directLabel)
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
         Box(Modifier.size(width=84.dp,height=96.dp).clip(RoundedCornerShape(10.dp))
             .background(SpStyle.ink),contentAlignment=Alignment.Center){

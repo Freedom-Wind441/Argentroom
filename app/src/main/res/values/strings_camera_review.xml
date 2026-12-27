@@ -72,4 +72,6 @@
     <string name="camera_archive_reminder">Originals are private. Back them up before uninstalling.</string>
     <string name="camera_archive_details">Original and project backup details</string>
     <string name="camera_archive_hide_details">Hide backup details</string>
+    <string name="camera_archive_linear_proof">Captured RAW reference · before film development</string>
+    <string name="camera_archive_companion_proof">Same-shutter camera JPEG · not RAW development</string>
 </resources>
