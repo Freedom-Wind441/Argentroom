@@ -63,3 +63,5 @@ export interface CameraProjectProjection {
 export const inspectProject: (manifest: ArrayBuffer) => CameraProjectProjection;
 export interface NativeCropRect {x:number;y:number;width:number;height:number;}
 export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,sy:number)=>NativeCropRect;
+
+export const validateRecipe:(recipe:Recipe)=>boolean;

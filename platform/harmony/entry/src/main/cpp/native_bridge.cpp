@@ -342,6 +342,41 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         AR_NAPI(napi_set_named_property(e,result,"recipe",look));return result;
     }catch(const std::exception& err){return error(e,err);}
 }
+// Validate a persisted native recipe without decoding an image or starting
+// an engine. The same options reader is used by actual spectral rendering.
+napi_value validateRecipe(napi_env e,napi_callback_info call){
+    try{
+        size_t n=1;napi_value v;AR_NAPI(napi_get_cb_info(e,call,&n,&v,nullptr,nullptr));
+        if(n!=1)throw std::runtime_error("expected native recipe");
+        Task t;t.raw=true;recipe(e,v,t);
+        auto id=[](const std::string& s,bool empty){
+            if(s.empty())return empty;
+            return s.size()<=100&&std::all_of(s.begin(),s.end(),[](unsigned char c){
+                return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-';
+            });
+        };
+        if(!id(t.film,false)||!id(t.paper,true)||!id(t.frame,true))
+            throw std::runtime_error("invalid recipe material ID");
+        auto bound=[&](const char* key,double lo,double hi,bool optional=false){
+            if(optional){bool has=false;AR_NAPI(napi_has_named_property(e,v,key,&has));if(!has)return;}
+            double value=num(e,prop(e,v,key));
+            if(value<lo||value>hi)throw std::runtime_error(std::string("invalid recipe ")+key);
+        };
+        for(const char* k:{"filmEV","paperEV"})bound(k,-8,8);
+        for(const char* k:{"highlights","shadows","whites","blacks"})bound(k,-100,100);
+        bound("halo",0,4);bound("headroom",0,8);
+        bound("frameFog",0,4,true);bound("frameLeaks",0,4,true);
+        bound("cropCenterX",0,1,true);bound("cropCenterY",0,1,true);
+        bound("cropSizeX",0.00005,1,true);bound("cropSizeY",0.00005,1,true);
+        if(!t.frame.empty()){
+            static const char* frames[]={"135","135_half","120_645","120_6x6","120_6x7",
+                "120_6x8","120_6x9","135_xpan","120_6x12","120_6x17"};
+            if(std::none_of(std::begin(frames),std::end(frames),[&](const char* f){return t.frame==f;}))
+                throw std::runtime_error("unsupported film edge");
+        }
+        napi_value ok;AR_NAPI(napi_get_boolean(e,true,&ok));return ok;
+    }catch(const std::exception& err){return error(e,err);}
+}
 napi_value cropRect(napi_env e,napi_callback_info call){
     try{
         size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
@@ -362,7 +397,8 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"renderRgba",nullptr,rgba,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
-        {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr}};
+        {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr}};
     napi_define_properties(e,exports,sizeof(desc)/sizeof(desc[0]),desc);return exports;
 }
 }

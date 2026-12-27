@@ -68,6 +68,7 @@ struct Index {
   @State private glass: boolean = false;
   private studio?: NativeStudio;
   private document?: Document;
+  private projectSaveSource?:Document;
   private pixels?: Raster;
   private revision: number = 0;
   private lifecycle: number = 0;
@@ -82,7 +83,7 @@ struct Index {
     this.active = false; this.lifecycle++; this.revision++;
     if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     this.studio?.cancel();
-    this.studio?.discard(this.document);
+    if(this.document!==this.projectSaveSource){this.studio?.discard(this.document);}
     this.document = undefined; this.pixels = undefined;
     // ArkUI Image manages its displayed PixelMap. Do not manually release
     // an object still referenced by the native renderer; clear the UI state.
@@ -130,8 +131,9 @@ struct Index {
       else { doc = await service.openCaptured(savedID); }
       if (!doc) { return; }
       if (!this.active || lifetime !== this.lifecycle) { service.discard(doc); return; }
-      if (doc.portable) {
-        const r=doc.portable.recipe;
+      const requestedRecipe=doc.localRecipe??doc.portable?.recipe;
+      if (requestedRecipe) {
+        const r=requestedRecipe;
         if (!this.films.some((stock:Film)=>stock.id===r.film) ||
             (r.paperID.length>0 && !this.papers.some((paper:Film)=>paper.id===r.paperID))) {
           throw new Error('工程原片已保留；当前没有所需胶片或相纸');
@@ -146,8 +148,8 @@ struct Index {
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
       this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';
-      if (doc.portable) {
-        const r=doc.portable.recipe;
+      if (requestedRecipe) {
+        const r=requestedRecipe;
         this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
         this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
@@ -156,6 +158,7 @@ struct Index {
         this.cropActive=r.cropActive??false;this.cropCenterX=r.cropCenterX??0.5;this.cropCenterY=r.cropCenterY??0.5;
         this.cropSizeX=r.cropActive?r.cropSizeX??0.7:0.7;this.cropSizeY=r.cropActive?r.cropSizeY??0.5:0.5;
       }
+      if(doc.localPixelCeiling){this.cap=doc.localPixelCeiling;}
       this.receipt = '原片 SHA-256 ' + doc.sha256.substring(0, 12);
       this.status = doc.raw ? 'LibRaw · 原始传感器解码' : '系统色彩管理 · SDR 解码';
       this.busy = true;
@@ -199,6 +202,35 @@ struct Index {
       if (this.active && lifetime === this.lifecycle) { this.status = '原片保存失败：' + String(e); }
     } finally {
       if (this.active && lifetime === this.lifecycle) { this.importing = false; }
+    }
+  }
+  private async saveProject(copy:boolean=false):Promise<void>{
+    const service=this.studio;const doc=this.document;const lifetime=this.lifecycle;
+    if(!this.active||!service||!doc||this.importing||this.exporting){return;}
+    // Capture the recipe at the explicit user action, rather than taking a
+    // later live mutable slider value after an asynchronous file copy.
+    const recipe=this.recipe();const cap=this.cap;
+    this.importing=true;this.projectSaveSource=doc;
+    try{
+      const project=await service.saveLocalProject(doc,recipe,cap,copy);
+      if(this.active&&lifetime===this.lifecycle&&this.document===doc){
+        this.document=project;
+        // Original import path may be a temporary staging copy; the durable
+        // project now owns independent original bytes. Release obsolete
+        // native proxy and this temporary source only after commit.
+        const needsPreview=this.busy;
+        service.cancel();this.revision++;
+        service.discard(doc);this.referenceKey='';
+        this.sourceName=doc.name+' · 已保存暗房工程';
+        this.status=copy?'新暗房版本已保存 · 共用原片':'暗房工程已校验保存 · 原片与配方';
+        if(needsPreview){this.schedule();}
+      }
+    }catch(e){
+      if(this.active&&lifetime===this.lifecycle){this.status='工程保存未完成：'+String(e);}
+    }finally{
+      this.projectSaveSource=undefined;
+      if(this.active&&lifetime===this.lifecycle){this.importing=false;}
+      else{service.discard(doc);}
     }
   }
   private async copyPortableOriginal(): Promise<void> {
@@ -352,7 +384,7 @@ struct Index {
         if (this.showCaptures) {
           Column({ space: 10 }) {
             Text('原片与工程').fontSize(19).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
-            Text('保留相机原片和导入的 Android 工程，可重新显影。').fontSize(12).fontColor('#AAA49B')
+            Text('保留相机原片、导入的 Android 工程和本机独立显影版本。').fontSize(12).fontColor('#AAA49B')
             if (this.captured.length === 0) {
               Blank()
               Text('还没有保留的原片或工程').fontSize(14).fontColor('#AAA49B')
@@ -403,10 +435,21 @@ struct Index {
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
         if (this.document?.portableNote) {
           Text(this.document?.portableNote ?? '').fontSize(11).fontColor(this.accent).maxLines(3);
-          Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
-            .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
+          if(this.document?.portable){
+            Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
+              .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
+          }
         }
         if (this.document) {
+          Row({space:6}){
+            Button(this.document?.localID?'更新工程':'保存暗房工程').fontSize(12).height(38)
+              .backgroundColor(this.accent).fontColor('#211A13').layoutWeight(1)
+              .enabled(!this.exporting&&!this.importing).onClick(()=>this.saveProject())
+            if(this.document?.localID){
+              Button('另存版本').fontSize(12).height(38).backgroundColor('#35302B')
+                .enabled(!this.exporting&&!this.importing).onClick(()=>this.saveProject(true))
+            }
+          }.width('100%')
           Button('保存原片副本').fontSize(12).height(36).backgroundColor('#35302B')
             .enabled(!this.exporting && !this.importing).onClick(() => this.saveOriginal())
         }
