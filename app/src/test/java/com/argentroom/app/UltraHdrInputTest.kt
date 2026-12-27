@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.argentroom.app
 
+import com.argentroom.app.render.AlphaGainPlane
 import com.argentroom.app.render.GainMapParams
 import com.argentroom.app.render.convertSdrBandWithGainMap
 import com.argentroom.app.render.reconstructHdrChannel
@@ -143,4 +144,117 @@ class UltraHdrInputTest {
         val pixels = com.argentroom.app.render.unpackRgbGain(packed,2,1,12)
         org.junit.Assert.assertArrayEquals(intArrayOf(0xFF0C2343.toInt(),0xFF5965C8.toInt()),pixels)
     }
+
+    // Independent scalar reference: retain the original sampling and channel
+    // operations rather than making the optimized implementation its own oracle.
+    private fun referenceBand(
+        pixels: IntArray, width: Int, rows: Int, yStart: Int, totalHeight: Int,
+        gain: IntArray, gw: Int, gh: Int, mono: Boolean, p: GainMapParams,
+        out: FloatArray, linear: Boolean,
+    ) {
+        val invW = 1f / width
+        val invH = 1f / totalHeight
+        for (y in 0 until rows) for (x in 0 until width) {
+            val fx = ((x + .5f) * invW * gw - .5f).coerceIn(0f, (gw - 1).toFloat())
+            val fy = ((yStart + y + .5f) * invH * gh - .5f).coerceIn(0f, (gh - 1).toFloat())
+            val x0 = fx.toInt()
+            val y0 = fy.toInt()
+            val x1 = (x0 + 1).coerceAtMost(gw - 1)
+            val y1 = (y0 + 1).coerceAtMost(gh - 1)
+            val tx = fx - x0
+            val ty = fy - y0
+            val itx = 1f - tx
+            val ity = 1f - ty
+            val offsets = intArrayOf(y0 * gw + x0, y0 * gw + x1, y1 * gw + x0, y1 * gw + x1)
+            val weights = floatArrayOf(itx * ity, tx * ity, itx * ty, tx * ty)
+            val hdr = FloatArray(3)
+            val o = (y * width + x) * 3
+            for (c in 0..2) {
+                val shift = if (mono) 24 else 16 - c * 8
+                val a = (gain[offsets[0]] ushr shift) and 255
+                val b = (gain[offsets[1]] ushr shift) and 255
+                val d = (gain[offsets[2]] ushr shift) and 255
+                val e = (gain[offsets[3]] ushr shift) and 255
+                val g = ((weights[0] * a + weights[1] * b + weights[2] * d + weights[3] * e) *
+                    (1f / 255f)).coerceIn(0f, 1f)
+                val recovered = if (p.gamma[c] == 1f) g else g.toDouble().pow(p.gamma[c].toDouble()).toFloat()
+                val logBoost = p.logMin[c] * (1f - recovered) + p.logMax[c] * recovered
+                val boost = 2.0.pow(logBoost.toDouble()).toFloat()
+                val sdr = if (linear) out[o + c] else srgbLut[(pixels[y * width + x] ushr (16 - c * 8)) and 255]
+                hdr[c] = (((sdr.coerceAtLeast(0f) + p.epsilonSdr[c]) * boost) -
+                    p.epsilonHdr[c]).coerceIn(0f, 64f)
+            }
+            for (c in 0..2) {
+                out[o + c] = srgbToProPhoto[c * 3] * hdr[0] + srgbToProPhoto[c * 3 + 1] * hdr[1] +
+                    srgbToProPhoto[c * 3 + 2] * hdr[2]
+            }
+        }
+    }
+
+    @Test fun monoAndRgbCurvesMatchOriginalFloatBitsAcrossOddBands() {
+        val random = kotlin.random.Random(7097714)
+        val profiles = listOf(
+            params(),
+            params(gamma = floatArrayOf(.7f,.7f,.7f), epsSdr = floatArrayOf(.01f,.06f,0f),
+                epsHdr = floatArrayOf(.03f,0f,.02f)),
+            params(ratioMin = floatArrayOf(.2f,1f,1f), ratioMax = floatArrayOf(64f,8f,2f)),
+            params(gamma = floatArrayOf(.7f,.7f,Float.fromBits(.7f.toRawBits() + 1))),
+            params(ratioMax = floatArrayOf(1024f,1024f,1024f)),
+        )
+        for (width in listOf(1,2,7,11,63)) for (height in listOf(1,2,9,17)) {
+            for ((gw,gh) in listOf(1 to 1,2 to 3,13 to 7,73 to 33)) {
+                val gain = IntArray(gw * gh) { random.nextInt() }
+                for (mono in listOf(false,true)) for (linear in listOf(false,true)) for (p in profiles) {
+                    val pixels = IntArray(width * height) { random.nextInt() }
+                    val initial = FloatArray(width * height * 3) {
+                        when(it % 11) { 0 -> -0f; 1 -> -1f; 2 -> 34f; else -> random.nextFloat() * 5f }
+                    }
+                    val expected = initial.copyOf()
+                    referenceBand(pixels,width,height,0,height,gain,gw,gh,mono,p,expected,linear)
+                    val whole = initial.copyOf()
+                    convertSdrBandWithGainMap(pixels,width,height,0,height,gain,gw,gh,mono,p,srgbLut,srgbToProPhoto,whole,linear)
+                    for (i in whole.indices) assertEquals(expected[i].toRawBits(),whole[i].toRawBits())
+                    if (mono) {
+                        val stride = gw + 5
+                        val bytes = ByteArray(stride * gh) { 77 }
+                        for (gy in 0 until gh) for (gx in 0 until gw) {
+                            bytes[gy * stride + gx] = (gain[gy * gw + gx] ushr 24).toByte()
+                        }
+                        val compact = initial.copyOf()
+                        convertSdrBandWithGainMap(
+                            pixels,width,height,0,height,intArrayOf(),gw,gh,true,p,srgbLut,srgbToProPhoto,
+                            compact,linear,AlphaGainPlane(bytes,gw,gh,stride)
+                        )
+                        for (i in compact.indices) assertEquals(expected[i].toRawBits(),compact[i].toRawBits())
+                    }
+                    var start = 0
+                    while (start < height) {
+                        val rows = minOf(height - start, random.nextInt(1,5))
+                        val band = initial.copyOfRange(start*width*3,(start+rows)*width*3)
+                        val base = pixels.copyOfRange(start*width,(start+rows)*width)
+                        convertSdrBandWithGainMap(base,width,rows,start,height,gain,gw,gh,mono,p,srgbLut,srgbToProPhoto,band,linear)
+                        for (i in band.indices) assertEquals(expected[start*width*3+i].toRawBits(),band[i].toRawBits())
+                        start += rows
+                    }
+                }
+            }
+        }
+    }
+
+
+    @Test fun alphaStorageRejectsInvalidGeometry() {
+        for (invalid in listOf(
+            { AlphaGainPlane(byteArrayOf(),0,1,0) },
+            { AlphaGainPlane(ByteArray(8),4,2,3) },
+            { AlphaGainPlane(ByteArray(7),3,2,4) },
+        )) {
+            try {
+                invalid()
+                throw AssertionError("Invalid gain plane accepted")
+            } catch (_: IllegalArgumentException) {
+                // No partially constructed plane reaches the sampler.
+            }
+        }
+    }
+
 }

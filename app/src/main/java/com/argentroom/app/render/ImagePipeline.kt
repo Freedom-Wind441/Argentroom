@@ -546,6 +546,7 @@ fun bitmapToLinearProPhoto(
                     srgbToProPhoto = wideMatrix ?: m,
                     linearBase = linearTerms != null,
                     outBand = band,
+                    alphaPlane = extractedGain.alphaPlane,
                 )
             } else if (softwareProfile == null) {
                 var k = 0

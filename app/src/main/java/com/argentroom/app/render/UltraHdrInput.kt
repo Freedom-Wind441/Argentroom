@@ -61,6 +61,7 @@ internal class ExtractedGainMap(
     val height: Int,
     val singleChannel: Boolean,
     val params: GainMapParams,
+    val alphaPlane: AlphaGainPlane? = null,
 )
 
 /** Reconstruct one linear HDR channel sample from linear SDR and normalized gain [0, 1]. */
@@ -73,13 +74,25 @@ internal fun reconstructHdrChannel(
     epsSdr: Float,
     epsHdr: Float,
 ): Float {
+    return applyGainBoost(sdrLinear, gainBoost(gainSample01, logMin, logMax, gamma), epsSdr, epsHdr)
+}
+
+private fun gainBoost(gainSample01: Float, logMin: Float, logMax: Float, gamma: Float): Float {
     val g = gainSample01.coerceIn(0f, 1f)
     // Android Gainmap.getGamma() is already the decoding exponent (W = 1).
     val recovered = if (gamma == 1f) g else g.toDouble().pow(gamma.toDouble()).toFloat()
     val logBoost = logMin * (1f - recovered) + logMax * recovered
-    val boost = 2.0.pow(logBoost.toDouble()).toFloat()
-    return (((sdrLinear.coerceAtLeast(0f) + epsSdr) * boost) - epsHdr).coerceIn(0f, 64f)
+    return 2.0.pow(logBoost.toDouble()).toFloat()
 }
+
+private fun applyGainBoost(sdrLinear: Float, boost: Float, epsSdr: Float, epsHdr: Float): Float =
+    (((sdrLinear.coerceAtLeast(0f) + epsSdr) * boost) - epsHdr).coerceIn(0f, 64f)
+
+// Only the identical scalar transfer is shared. A mono gainmap can still carry
+// different decoding curves/epsilons per channel; those must never be averaged.
+private fun FloatArray.identical3(): Boolean =
+    size == 3 && this[0].toRawBits() == this[1].toRawBits() &&
+        this[0].toRawBits() == this[2].toRawBits()
 
 /** Bilinearly sample a packed gainmap pixel grid at normalized coordinates `(u, v)`. */
 internal fun sampleBilinearGain(
@@ -133,6 +146,44 @@ internal fun sampleBilinearGain(
     }
 }
 
+/** Owns the exact copied ALPHA_8 codes including Android row padding.
+ * Unlike packed RGB, a single sample needs only one byte, not four. */
+internal class AlphaGainPlane(
+    val bytes: ByteArray, val width: Int, val height: Int, val stride: Int,
+) {
+    init {
+        require(width > 0 && height > 0 && stride >= width && height <= bytes.size / stride)
+    }
+}
+
+private fun sampleMonoGainAt(
+    gainPixels: IntArray, alpha: AlphaGainPlane?,
+    row0: Int, row1: Int, x0: Int, x1: Int,
+    tx: Float, itx: Float, ty: Float, ity: Float,
+): Float {
+    val w00 = itx * ity
+    val w10 = tx * ity
+    val w01 = itx * ty
+    val w11 = tx * ty
+    val g00: Int
+    val g10: Int
+    val g01: Int
+    val g11: Int
+    if (alpha != null) {
+        val bytes = alpha.bytes
+        g00 = bytes[row0 + x0].toInt() and 255
+        g10 = bytes[row0 + x1].toInt() and 255
+        g01 = bytes[row1 + x0].toInt() and 255
+        g11 = bytes[row1 + x1].toInt() and 255
+    } else {
+        g00 = (gainPixels[row0 + x0] ushr 24) and 255
+        g10 = (gainPixels[row0 + x1] ushr 24) and 255
+        g01 = (gainPixels[row1 + x0] ushr 24) and 255
+        g11 = (gainPixels[row1 + x1] ushr 24) and 255
+    }
+    return (w00 * g00 + w10 * g10 + w01 * g01 + w11 * g11) * (1f / 255f)
+}
+
 /** Convert one horizontal band of sRGB Int pixels into scene-linear ProPhoto RGB with gainmap HDR headroom. */
 internal fun convertSdrBandWithGainMap(
     rowPix: IntArray,
@@ -150,7 +201,9 @@ internal fun convertSdrBandWithGainMap(
     outBand: FloatArray,
     // Optional native linear RGB in the source primaries, overwritten in place.
     linearBase: Boolean = false,
+    alphaPlane: AlphaGainPlane? = null,
 ) {
+    require(alphaPlane == null || (singleChannel && alphaPlane.width == gw && alphaPlane.height == gh))
     val logMin = params.logMin
     val logMax = params.logMax
     val gamma = params.gamma
@@ -159,20 +212,63 @@ internal fun convertSdrBandWithGainMap(
     val invW = 1f / width
     val invH = 1f / totalHeight
     val gainSample = FloatArray(3)
+    val sharedBoost = singleChannel && logMin.identical3() && logMax.identical3() && gamma.identical3()
+    // Horizontal coordinates are identical in every row of this band. Cache
+    // just the original Float coordinates and integer neighbours (12 B/column).
+    // Bilinear sums below retain the original multiplication and addition order.
+    // RGB maps retain the prior sampler instead of changing its hot path.
+    val columns = if (singleChannel) width else 0
+    val x0s = IntArray(columns)
+    val x1s = IntArray(columns)
+    val txs = FloatArray(columns)
+    for (x in 0 until columns) {
+        val u = (x + 0.5f) * invW
+        val fx = (u * gw - 0.5f).coerceIn(0f, (gw - 1).toFloat())
+        val x0 = fx.toInt()
+        x0s[x] = x0
+        x1s[x] = if (x0 + 1 < gw) x0 + 1 else x0
+        txs[x] = fx - x0
+    }
     var k = 0
     var o = 0
     for (yOffset in 0 until rows) {
         val v = (yStart + yOffset + 0.5f) * invH
+        val fy = (v * gh - 0.5f).coerceIn(0f, (gh - 1).toFloat())
+        val y0 = fy.toInt()
+        val y1 = if (y0 + 1 < gh) y0 + 1 else y0
+        val ty = fy - y0
+        val ity = 1f - ty
+        val stride = alphaPlane?.stride ?: gw
+        val row0 = y0 * stride
+        val row1 = y1 * stride
         for (x in 0 until width) {
-            val u = (x + 0.5f) * invW
             val argb = if (linearBase) 0 else rowPix[k++]
             val rl = if (linearBase) outBand[o + 0] else srgbLut[(argb shr 16) and 0xFF]
             val gl = if (linearBase) outBand[o + 1] else srgbLut[(argb shr 8) and 0xFF]
             val bl = if (linearBase) outBand[o + 2] else srgbLut[argb and 0xFF]
-            sampleBilinearGain(gainPixels, gw, gh, singleChannel, u, v, gainSample)
-            val hr = reconstructHdrChannel(rl, gainSample[0], logMin[0], logMax[0], gamma[0], epsSdr[0], epsHdr[0])
-            val hg = reconstructHdrChannel(gl, gainSample[1], logMin[1], logMax[1], gamma[1], epsSdr[1], epsHdr[1])
-            val hb = reconstructHdrChannel(bl, gainSample[2], logMin[2], logMax[2], gamma[2], epsSdr[2], epsHdr[2])
+            if (singleChannel) {
+                val tx = txs[x]
+                val g = sampleMonoGainAt(gainPixels, alphaPlane, row0, row1, x0s[x], x1s[x], tx, 1f - tx, ty, ity)
+                gainSample[0] = g
+                gainSample[1] = g
+                gainSample[2] = g
+            } else {
+                val u = (x + 0.5f) * invW
+                sampleBilinearGain(gainPixels, gw, gh, false, u, v, gainSample)
+            }
+            val hr: Float
+            val hg: Float
+            val hb: Float
+            if (sharedBoost) {
+                val boost = gainBoost(gainSample[0], logMin[0], logMax[0], gamma[0])
+                hr = applyGainBoost(rl, boost, epsSdr[0], epsHdr[0])
+                hg = applyGainBoost(gl, boost, epsSdr[1], epsHdr[1])
+                hb = applyGainBoost(bl, boost, epsSdr[2], epsHdr[2])
+            } else {
+                hr = reconstructHdrChannel(rl, gainSample[0], logMin[0], logMax[0], gamma[0], epsSdr[0], epsHdr[0])
+                hg = reconstructHdrChannel(gl, gainSample[1], logMin[1], logMax[1], gamma[1], epsSdr[1], epsHdr[1])
+                hb = reconstructHdrChannel(bl, gainSample[2], logMin[2], logMax[2], gamma[2], epsSdr[2], epsHdr[2])
+            }
             outBand[o] = srgbToProPhoto[0] * hr + srgbToProPhoto[1] * hg + srgbToProPhoto[2] * hb
             outBand[o + 1] = srgbToProPhoto[3] * hr + srgbToProPhoto[4] * hg + srgbToProPhoto[5] * hb
             outBand[o + 2] = srgbToProPhoto[6] * hr + srgbToProPhoto[7] * hg + srgbToProPhoto[8] * hb
@@ -239,8 +335,8 @@ internal fun tryExtractGainMap(src: Bitmap): ExtractedGainMap? = runCatching {
         val buf = ByteBuffer.allocate(contents.byteCount)
         contents.copyPixelsToBuffer(buf)
         val bytes = buf.array()
-        val pixels = unpackAlphaGain(bytes, gw, gh, contents.rowBytes)
-        ExtractedGainMap(pixels, gw, gh, singleChannel = true, params = params)
+        val alpha = AlphaGainPlane(bytes, gw, gh, contents.rowBytes)
+        ExtractedGainMap(IntArray(0), gw, gh, singleChannel = true, params = params, alphaPlane = alpha)
     } else {
         val soft = if (contents.config == Bitmap.Config.HARDWARE) {
             contents.copy(Bitmap.Config.ARGB_8888, false) ?: return null
