@@ -171,19 +171,22 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
     var pendingCopy by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingProject by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingBatch by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var pendingRestoreSelection by rememberSaveable { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val selectedSet=remember(selected){selected.toSet()}
     val batchWork by CameraProjectBatchRuntime.state.collectAsStateWithLifecycle()
     val batchRunning=batchWork as? CameraProjectBatchWork.Running
     val batchFinished=batchWork as? CameraProjectBatchWork.Finished
+    val batchRestoring=batchWork as? CameraProjectBatchWork.Restoring
+    val restoreFinished=batchWork as? CameraProjectBatchWork.RestoreFinished
     var format by rememberSaveable { mutableStateOf("ALL") }
     var query by rememberSaveable { mutableStateOf("") }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     var projectBusy by remember { mutableStateOf(false) }
-    val busy=copying||projectBusy||batchRunning!=null
-    val awaiting=pendingCopy!=null||pendingProject!=null||pendingBatch!=null
+    val busy=copying||projectBusy||batchRunning!=null||batchRestoring!=null
+    val awaiting=pendingCopy!=null||pendingProject!=null||pendingBatch!=null||pendingRestoreSelection
     var status by remember { mutableStateOf<Int?>(null) }
     var lastRestored by rememberSaveable { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
@@ -260,9 +263,31 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
             }
         }
     }
+    val importMultiple=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){documents->
+        pendingRestoreSelection=false
+        val frozen=documents.distinct()
+        if(frozen.isNotEmpty()){
+            if(frozen.size>CameraProjectBatchRestore.MAX_ITEMS)status=R.string.camera_restore_limit
+            else if(CameraProjectBatchRuntime.startRestore(app,frozen)){
+                selecting=false;selected=arrayListOf();lastRestored=null;status=null
+            }else status=R.string.camera_restore_start_failed
+        }
+    }
+    fun chooseRestore(){
+        if(busy||awaiting)return
+        pendingRestoreSelection=true
+        runCatching{importMultiple.launch(arrayOf("*/*"))}.onFailure{
+            pendingRestoreSelection=false;status=R.string.camera_restore_start_failed
+        }
+    }
+    fun closeRestore(work:CameraProjectBatchWork.RestoreFinished){
+        CameraProjectBatchRuntime.acknowledge(work.id)
+        revision++;format="ALL";query="";selected=arrayListOf();selecting=false
+    }
     Dialog(onDismissRequest = {
         if(!busy&&!awaiting){
             if(batchFinished!=null)CameraProjectBatchRuntime.acknowledge(batchFinished.id)
+            else if(restoreFinished!=null)closeRestore(restoreFinished)
             else onClose()
         }
     }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -283,6 +308,17 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                 status?.let { Text(stringResource(it),style=SpDesign.label,color=SpStyle.primary) }
                 return@Column
             }
+            if(batchRestoring!=null){
+                CameraBatchRestoreProgressPanel(batchRestoring)
+                return@Column
+            }
+            if(restoreFinished!=null){
+                CameraBatchRestoreResultPanel(restoreFinished,awaiting,::chooseRestore,
+                    onOpen={source->closeRestore(restoreFinished);onOpenInEditor(source)},
+                    back={closeRestore(restoreFinished)})
+                status?.let{Text(stringResource(it),style=SpDesign.label,color=SpStyle.primary)}
+                return@Column
+            }
             Text(stringResource(R.string.camera_archive_title), style = SpDesign.panelTitle, color = SpStyle.primary)
             val known=archive
             val shown=remember(known,format,query){known?.let{filterCameraOriginals(it.originals,format,query)}.orEmpty()}
@@ -294,6 +330,7 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                             status=R.string.camera_project_import_failed
                         }
                     }
+                    ArchiveAction(R.string.camera_restore_many,!busy&&!awaiting,Modifier.fillMaxWidth(),onClick=::chooseRestore)
                     Spacer(Modifier.height(6.dp))
                     Text(stringResource(R.string.camera_archive_reminder),style=SpDesign.help,color=SpStyle.secondaryText)
                     TextButton(onClick={showDetails=!showDetails},modifier=Modifier.fillMaxWidth().testTag("camera.archive.about")){

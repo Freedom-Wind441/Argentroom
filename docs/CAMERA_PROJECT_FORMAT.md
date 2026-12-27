@@ -17,6 +17,48 @@ source bytes. Both use the system Storage Access Framework document picker.
 相机私有原片仍会随卸载、清除数据而移除。请把重要工程保存到独立的可信位置。
 这不是全部原片库、历史版本、成片或系统相册关系的备份。
 
+## Selected-original batches / 批量操作
+
+Android's original archive also supports selecting up to 256 originals and
+saving them together in a new, uniquely named directory chosen through the
+system document picker. Each file is still an independent version 1 project,
+not a new archive format. A file is first written to a new `.argentroom.part`,
+closed, renamed by the selected document provider, and read back completely.
+Only the returned final document with the expected source and container hashes
+and exact EOF is counted as verified. Existing documents are never requested
+as write targets. If a provider cannot safely rename or remove an incomplete
+file, the result reports that uncertainty rather than claiming success.
+Completed projects remain when cancellation or a later failure occurs.
+
+For recovery, **Restore multiple photo projects** uses the system multi-file
+picker. Inputs are read serially and never changed. A byte-identical project
+previously imported is skipped only after its complete container SHA-256 and
+the retained source's actual SHA-256 are both verified against its durable
+receipt. Current local editing is never overwritten. The importer writes the
+identity receipt before the private original becomes visible. Older imports
+without the separate receipt may qualify only if their actual source and
+canonical full container reproduce the exact input digest. A different
+container, different saved recipe, or a missing/damaged retained source can
+instead produce a separate private original. The explicit single-project
+restore still creates another copy even for an already restored project.
+
+Batch operations preserve partial results and show every item's outcome.
+Retrying a selection will still verify the chosen inputs; known exact imports
+do not allocate another full staging original. No automatic background sync,
+persisted external folder grant, or automatic recovery after process death is
+requested. A provider can preserve an unfinished part after abrupt process
+termination; it is not counted as a successful backup. An interrupted restore
+never exposes a source before its source-bound recovery and identity receipts
+are prepared. Reopen the original archive or repeat the selection explicitly
+to recover after an interruption.
+
+安卓原片库可以一次选择最多256张，保存在用户明确指定的新建目录中。每个
+工程均独立写入、重命名并真实回读核验；取消时保留此前通过核验的成果，
+无法确认的残留会明确提示。批量恢复时，只有完整容器摘要与实际保留原片
+摘要均通过才跳过已恢复的同一工程，绝不覆盖当前工作配方；同源不同配方
+可并存，也仍可通过单件恢复主动新建副本。本功能不是整个应用状态的
+自动云同步；用户自主选择存储位置并保管工程。
+
 ## Version 1 interoperable stream
 
 MIME `application/octet-stream`, suffix `.argentroom`. No compression or

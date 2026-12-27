@@ -53,7 +53,11 @@ internal class BatchProjectDocuments(private val app:Context):ContentProvider(){
     var denyRoot=false
     var holdFirstWrite:CountDownLatch?=null
     val enteredFirstWrite=CountDownLatch(1)
+    var holdRead:CountDownLatch?=null
+    var holdReadId:String?=null
+    val enteredRead=CountDownLatch(1)
     val reads=mutableMapOf<String,Int>()
+    var onRead:((Node,Int)->Unit)?=null
     val prior=add("root","preexisting.argentroom","application/octet-stream").also{
         it.file!!.writeText("Existing user document")
     }
@@ -101,7 +105,13 @@ internal class BatchProjectDocuments(private val app:Context):ContentProvider(){
             writeFiles++
             if(writeFiles==1){enteredFirstWrite.countDown();holdFirstWrite?.let{check(it.await(12,TimeUnit.SECONDS))}}
             if(writeFiles==failWriteOrdinal)throw FileNotFoundException("No space left on destination")
-        }else reads[entry.id]=(reads[entry.id]?:0)+1
+        }else{
+            reads[entry.id]=(reads[entry.id]?:0)+1
+            onRead?.invoke(entry,checkNotNull(reads[entry.id]))
+            if(entry.id==holdReadId){
+                enteredRead.countDown();holdRead?.let{check(it.await(12,TimeUnit.SECONDS))}
+            }
+        }
         return ParcelFileDescriptor.open(file,ParcelFileDescriptor.parseMode(mode))
     }
     @Suppress("DEPRECATION")
