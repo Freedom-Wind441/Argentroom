@@ -12,6 +12,26 @@ final class StudioAdaptiveTests:XCTestCase {
                              "App is letterboxed in the long dimension",file:file,line:line)
     }
 
+    @MainActor func testIPhoneStockNotesDoNotSelectStock()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone stock notes test")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"]
+        XCTAssertTrue(sample.waitForExistence(timeout:10));sample.tap()
+        let search=app.textFields["film-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
+        let selected=app.buttons["film.kodak_portra_400"].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout:8));XCTAssertFalse(selected.isSelected)
+        let info=app.buttons["film.note.kodak_portra_400"].firstMatch
+        XCTAssertTrue(info.waitForExistence(timeout:8))
+        expectation(for:NSPredicate(format:"hittable == true"),evaluatedWith:info);waitForExpectations(timeout:8)
+        info.tap()
+        let note=app.staticTexts["stock-note-description"]
+        XCTAssertTrue(note.waitForExistence(timeout:8))
+        XCTAssertFalse(note.label.isEmpty)
+        let image=XCTAttachment(screenshot:XCUIScreen.main.screenshot());image.name="iPhone-sourced-film-field-note";image.lifetime = .keepAlways;add(image)
+        app.buttons["stock-note-close"].tap()
+        XCTAssertTrue(selected.waitForExistence(timeout:8));XCTAssertFalse(selected.isSelected)
+    }
     @MainActor func testIPhoneDockRetainsSelectedStock() throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone dock test")}
         let app=XCUIApplication()

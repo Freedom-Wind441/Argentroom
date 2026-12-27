@@ -31,6 +31,8 @@ struct Index {
   @State private query: string = '';
   @State private filmSearching: boolean = false;
   @State private showCaptures: boolean = false;
+  @State private showStockInfo: boolean = false;
+  @State private stockInfo: Film | undefined = undefined;
   @State private captured: CaptureEntry[] = [];
   @State private film: string = 'fujifilm_velvia_100';
   @State private filmEV: number = 0;
@@ -484,28 +486,72 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).padding(12).width('100%').backgroundColor(this.card).borderRadius(17)
     }.width('100%').height('100%').padding(4)
   }
+  private showNote(stock:Film):void {
+    this.stopFilmSearch();
+    this.stockInfo=stock;
+    this.showStockInfo=true;
+  }
+  private noteBasis(basis:string):string{
+    switch(basis){
+      case 'family':return '系列参考 · 非单款实测';
+      case 'process':return '工艺参考 · 非原厂片基';
+      case 'variant':return '衍生版本 · 不是独立厂牌';
+      case 'lab':return '实验室拟合 · 尚非实测还原';
+      default:return '历史胶片资料';
+    }
+  }
+  @Builder
+  private StockNotes(){
+    Scroll(){
+      Column({space:17}){
+        if(this.stockInfo){
+          if(this.stockInfo.cover){
+            Image(filmCover(this.stockInfo.id)).width('100%').height(82).objectFit(ImageFit.Contain)
+              .accessibilityLevel('no')
+          }
+          Text(this.stockInfo.name).fontSize(27).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
+          if(this.stockInfo.iso>0){Text('ISO '+this.stockInfo.iso).fontSize(14).fontColor('#AAA49B')}
+          Text(this.noteBasis(this.stockInfo.note.basis)).fontSize(13).fontColor(this.accent)
+          Text(this.stockInfo.note.zh).fontSize(17).fontColor('#F4F0EA')
+          Text(this.stockInfo.note.en).fontSize(14).fontColor('#C2BAB0')
+          Divider().color('#544D43')
+          Text('资料来源').fontSize(12).fontColor('#AAA49B')
+          Text(this.stockInfo.note.title).fontSize(15).fontColor('#F4F0EA')
+          Text(this.stockInfo.note.url).fontSize(12).fontColor(this.accent).copyOption(CopyOptions.LocalDevice)
+          Text('仅用于了解资料与历史，不代表光谱模拟已经过实物色彩校准。').fontSize(12).fontColor('#AAA49B')
+        }
+        Button('完成').height(48).width('100%').backgroundColor(this.accent).fontColor('#211A13')
+          .onClick(()=>{this.showStockInfo=false;})
+      }.alignItems(HorizontalAlign.Start).width('100%').padding(22)
+    }.width('100%').height('100%').backgroundColor(this.card)
+  }
   @Builder
   private StockCard(stock: Film) {
-    Column({ space: 5 }) {
-      if (stock.cover) {
-        Image(filmCover(stock.id)).width('100%').height(44).objectFit(ImageFit.Contain)
-          .accessibilityLevel('no')
-      } else {
-        Text(stock.experimental ? 'FILM LAB' : 'FILM').fontSize(11).fontColor(this.accent).letterSpacing(2)
-          .height(36)
-      }
-      Text(stock.name).fontSize(13).fontColor('#F4F0EA').fontWeight(FontWeight.Medium).maxLines(2)
-      Row() {
-        Text(stock.iso > 0 ? 'ISO ' + stock.iso : '光谱').fontSize(11).fontColor('#AAA49B')
-        Blank()
-        if (stock.experimental) { Text('LAB').fontColor(this.accent).fontSize(10); }
-        if (this.film === stock.id) { Text('✓').fontColor(this.accent).fontSize(14); }
+    Column({ space: 1 }) {
+      Column({space:5}){
+        if (stock.cover) {
+          Image(filmCover(stock.id)).width('100%').height(40).objectFit(ImageFit.Contain)
+            .accessibilityLevel('no')
+        } else {
+          Text(stock.experimental ? 'FILM LAB' : 'FILM').fontSize(11).fontColor(this.accent).letterSpacing(2)
+            .height(36)
+        }
+        Text(stock.name).fontSize(13).fontColor('#F4F0EA').fontWeight(FontWeight.Medium).maxLines(2)
+      }.alignItems(HorizontalAlign.Start).width('100%').accessibilityText(stock.name + (this.film === stock.id ? ' 已选择' : ''))
+        .onClick(() => { this.chooseFilm(stock); })
+      Row({space:2}) {
+        Row({space:3}){
+          Text(stock.iso > 0 ? 'ISO ' + stock.iso : '光谱').fontSize(10).fontColor('#AAA49B')
+          if (stock.experimental) { Text('LAB').fontColor(this.accent).fontSize(9); }
+          if (this.film === stock.id) { Text('✓').fontColor(this.accent).fontSize(12); }
+        }.layoutWeight(1).height(44).onClick(()=>{this.chooseFilm(stock);})
+        Button('ⓘ').width(44).height(44).fontSize(18).fontColor('#C2BAB0')
+          .backgroundColor('transparent').accessibilityText(stock.name+' · 资料')
+          .onClick(()=>{this.showNote(stock);})
       }.width('100%')
-    }.alignItems(HorizontalAlign.Start).padding(10)
+    }.alignItems(HorizontalAlign.Start).padding(8)
       .backgroundColor(this.film === stock.id ? '#483522' : '#2A2723')
-      .border({ width: this.film === stock.id ? 1 : 0, color: this.accent })
-      .borderRadius(15).accessibilityText(stock.name + (this.film === stock.id ? ' 已选择' : ''))
-      .onClick(() => { this.chooseFilm(stock); })
+      .border({ width: this.film === stock.id ? 1 : 0, color: this.accent }).borderRadius(15)
   }
   @Builder
   private Shelf(vertical: boolean) {
@@ -532,7 +578,7 @@ struct Index {
       } else {
         List({ space: 8 }) {
           ForEach(this.filtered, (stock: Film) => { ListItem() { this.StockCard(stock); }.width(144); }, (stock: Film) => stock.id)
-        }.listDirection(Axis.Horizontal).height(116).width('100%').cachedCount(4)
+        }.listDirection(Axis.Horizontal).height(137).width('100%').cachedCount(4)
       }
     }.padding(12).backgroundColor(this.card).borderRadius(23).width('100%')
   }
@@ -655,6 +701,10 @@ struct Index {
         } else {
           Select(this.paperOptions()).selected(this.paperIndex()).accessibilityText('相纸 / 印片')
             .onSelect((index: number) => { this.paperID = index <= 0 ? '' : this.compatiblePapers()[index - 1].id; this.schedule(); })
+          if(this.paperIndex()>0){
+            Button('ⓘ 相纸资料').height(44).fontSize(12).backgroundColor('#35302B')
+              .onClick(()=>{this.showNote(this.compatiblePapers()[this.paperIndex()-1]);})
+          }
           this.Dial('相纸亮度 · EV', this.paperEV, -3, 3, (v: number) => { this.paperEV = v; })
         }
         this.Dial('高光', this.highlights, -100, 100, (v: number) => { this.highlights = v; })
@@ -777,6 +827,7 @@ struct Index {
         .borderRadius(28).width('100%')
       }
     }.padding({ left: 12, right: 12, top: 10, bottom: 12 }).width('100%').height('100%')
+      .bindSheet($$this.showStockInfo,this.StockNotes(),{height:SheetSize.LARGE,showClose:true,backgroundColor:this.card})
       .backgroundColor(this.canvasBackground).onAreaChange((_old: Area, next: Area) => {
         this.viewportWidth = Number(next.width); this.viewportHeight = Number(next.height);
       })

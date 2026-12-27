@@ -9,6 +9,20 @@ final class NativeRendererTests: XCTestCase {
         XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool,true)
         XCTAssertEqual((info["UILaunchScreen"] as? [String:Any])?["UIColorName"] as? String,"LaunchBackground")
     }
+    func testOfflineFieldNotesCoverEveryRealCatalogEntry()throws{
+        let book=try XCTUnwrap(StockFieldNotes.load(bundle:.main))
+        let catalogURL=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra/catalog.json"))
+        let catalog=try JSONDecoder().decode(CatalogDocument.self,from:Data(contentsOf:catalogURL))
+        XCTAssertEqual(Set(book.entries.keys),Set(catalog.stocks.keys))
+        XCTAssertEqual(book.entries.count,138)
+        XCTAssertEqual(book.sources.count,95)
+        for id in catalog.stocks.keys{
+            let note=try XCTUnwrap(book.note(id))
+            XCTAssertFalse(note.entry.zh.isEmpty);XCTAssertFalse(note.entry.en.isEmpty)
+            XCTAssertFalse(note.publication.title.isEmpty)
+        }
+        XCTAssertEqual(book.note("kodak_portra_160")?.entry.basis,"stock")
+    }
     func testVerifiedOMSystemOrdinaryOriginals()async throws{
         let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
         let engine=try NativeRenderer(directory:assets)

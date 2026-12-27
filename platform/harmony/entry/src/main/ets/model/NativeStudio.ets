@@ -14,6 +14,13 @@ import { NativeProjects, LocalProject, LocalSource } from './NativeProjects';
 import { jpegOrientation } from './JPEGOrientation';
 import { mustUseRAW } from './PhotoKind';
 
+export interface StockFieldNote {
+  basis:string;
+  zh:string;
+  en:string;
+  title:string;
+  url:string;
+}
 export interface Film {
   id: string;
   name: string;
@@ -23,6 +30,7 @@ export interface Film {
   order: number;
   cover: boolean;
   monochrome: boolean;
+  note:StockFieldNote;
 }
 export interface Materials { films: Film[]; papers: Film[]; }
 interface Asset {

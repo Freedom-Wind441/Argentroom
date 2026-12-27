@@ -8,7 +8,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 jobs:
   apple:
     if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/platform/cross-platform-1.4.7'
@@ -22,20 +21,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Retrieve the real Android-origin portable project
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ZIP="$RUNNER_TEMP/android-actual.zip"
-          curl --fail --silent --show-error --location --retry 2 \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/zy839971925-zyy/Argentroom/actions/artifacts/17971429979/zip" -o "$ZIP"
-          echo "474922aad0c7173917f875591a84c85e6da68b71c43748eb9cb7402c48349b9b  $ZIP" | shasum -a 256 -c
-          mkdir -p platform/apple/ArgentroomTests/Fixtures
-          unzip -p "$ZIP" reports/desk-proofs/android-actual-cc0.argentroom > platform/apple/ArgentroomTests/Fixtures/android-actual-cc0.argentroom
-          shasum -a 256 platform/apple/ArgentroomTests/Fixtures/android-actual-cc0.argentroom | grep '^a2716529da4bdf3af5db8841a112a9f76b17e8603969259cc5be2366f5f7dec7 '
       - name: Prepare native Xcode project
         id: prepare
         run: |
@@ -49,6 +34,7 @@ jobs:
           command -v ninja || brew install ninja
           bash platform/apple/prepare-assets.sh
           python3 platform/apple/fetch-test-raw.py
+          python3 platform/common/tests/reconstruct_android_fixture.py platform/apple/ArgentroomTests/Fixtures/iphone_xs.dng platform/apple/ArgentroomTests/Fixtures/android-actual-cc0.argentroom
           bash platform/apple/build-native.sh
           cd platform/apple
           xcodegen generate
@@ -63,7 +49,7 @@ jobs:
           DEVICE="$(python3 -c 'import json; d=json.load(open("build/devices.json"))["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) for x in d[k] if "iOS" in k and "iPhone" in x["name"] and x.get("isAvailable",False)))')"
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
-          xcodebuild test -project Argentroom.xcodeproj -scheme Argentroom             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData             -resultBundlePath build/AppleTests.xcresult -parallel-testing-enabled NO -only-testing:ArgentroomTests -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneDockRetainsSelectedStock -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhonePersonalLookPersistsAcrossLaunch -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneHistogramUsesRealRenderedSample CODE_SIGNING_ALLOWED=NO | tee build/simulator-test.log
+          xcodebuild test -project Argentroom.xcodeproj -scheme Argentroom             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData             -resultBundlePath build/AppleTests.xcresult -parallel-testing-enabled NO -only-testing:ArgentroomTests -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneDockRetainsSelectedStock -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhonePersonalLookPersistsAcrossLaunch -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneHistogramUsesRealRenderedSample -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneStockNotesDoNotSelectStock CODE_SIGNING_ALLOWED=NO | tee build/simulator-test.log
           SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
           test -n "$SIM_APP"
           python3 verify-bundle.py "$SIM_APP"

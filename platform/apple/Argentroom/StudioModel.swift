@@ -44,6 +44,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var lookError:String?
     @Published private(set) var lookStoreWritable=true
     private let lookStore:StudioLookStore
+    private let stockFieldNotes:StockFieldNotes?
     private let projectStore:StudioProjectStore
     @Published private(set) var projects:[StudioProject]=[]
     @Published private(set) var activeProject:StudioProject?
@@ -91,6 +92,7 @@ final class StudioModel: ObservableObject {
 
     init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore()) {
         self.lookStore=lookStore
+        self.stockFieldNotes=StockFieldNotes.load(bundle:bundle)
         self.projectStore=projectStore
         do{looks=try lookStore.load()}
         catch{lookError=error.localizedDescription;lookStoreWritable=false}
@@ -112,6 +114,7 @@ final class StudioModel: ObservableObject {
         } catch { self.error=error.localizedDescription;status="引擎不可用" }
     }
 
+    func fieldNote(for id:String)->StockFieldNotes.Note?{stockFieldNotes?.note(id)}
     var currentFilm:FilmStock?{films.first{$0.id==recipe.film}}
     var compatiblePapers:[FilmStock]{
         guard let film=currentFilm,!film.positive else{return []}

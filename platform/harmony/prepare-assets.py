@@ -19,8 +19,16 @@ for art in (root/'app/src/main/assets/silverphase/package-studies').glob('*.webp
     if not target.exists():shutil.copyfile(art,target)
 aliases={'kodak_portra_800_push1':'kodak_portra_800','kodak_portra_800_push2':'kodak_portra_800'}
 stocks=json.loads((spektra/'catalog.json').read_text())['stocks']
+notes=json.loads((root/'app/src/main/assets/silverphase/stock_field_notes.json').read_text())
+assert notes['schema']==1 and set(notes['entries'])==set(stocks),'Stock notes must cover every catalog entry'
+def field_note(stock):
+    note=notes['entries'][stock]
+    publication=notes['sources'][note['source']]
+    assert note['basis'] in ('stock','family','process','variant','lab')
+    assert note['zh'] and note['en'] and publication['title'] and publication['url'].startswith(('https://','http://'))
+    return {'basis':note['basis'],'zh':note['zh'],'en':note['en'],'title':publication['title'],'url':publication['url']}
 def material(k,v):
-    return {'id':k,'name':v['name'],'group':v['group'],'iso':v.get('iso') or 0,'experimental':bool(v.get('experimental')),'order':v.get('order',0),'cover':(out/'covers'/(aliases.get(k,k)+'.webp')).is_file(),'monochrome':bool(v.get('monochrome'))}
+    return {'id':k,'name':v['name'],'group':v['group'],'iso':v.get('iso') or 0,'experimental':bool(v.get('experimental')),'order':v.get('order',0),'cover':(out/'covers'/(aliases.get(k,k)+'.webp')).is_file(),'monochrome':bool(v.get('monochrome')),'note':field_note(k)}
 films=[material(k,v) for k,v in stocks.items() if v.get('kind')=='film']
 papers=[material(k,v) for k,v in stocks.items() if v.get('kind') in ('print_paper','print_film')]
 for items in (films,papers):items.sort(key=lambda f:(f['group'],f['order'],f['name']))

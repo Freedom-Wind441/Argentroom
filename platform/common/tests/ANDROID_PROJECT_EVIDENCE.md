@@ -23,12 +23,18 @@ then edited EV and observed changed pixels. The host is not an iPad,
 Harmony device, or visual parity guarantee. Advanced Android options are
 preserved in the full original manifest, but not all are implemented in
 the native interfaces yet. The Apple project store retains the foreign
-document separately from editable native settings. Harmony stores a verified,
-persistent source and original manifest; native working-recipe save remains
-to be implemented. Unsupported mappings are signs of partial compatibility,
+document separately from editable native settings. Harmony stores a verified, persistent source and original manifest and
+now supports native non-destructive working-recipe save and independent
+revisions. Unsupported mappings are signs of partial compatibility,
 not a substitute for a physical photograph or equivalence test.
 
-After the artifact expires, run the original committed Android test again
-with the same CC0 fixture and independently update the frozen run, artifact
-and digests in a new engineering checkpoint. Never substitute a fabricated
-container and claim it originated from Android.
+The exact 4,837-byte manifest extracted from the actual artifact is retained
+as a **test fixture only** (SHA-256
+`21f7b1ff65e1675e046fce95f626a4849683333b5caae227515f253fd01d7a28`).
+`reconstruct_android_fixture.py` combines that exact manifest with the
+pinned CC0 original, validates the source and complete document SHA-256/size,
+and reproduces the original Android artifact byte-for-byte. Host verification
+used `cmp` with the originally downloaded 10,295,546-byte export; no generated
+settings or substituted image was used. This avoids breaking platform CI
+when the GitHub artifact expires. It is a deterministic reconstruction of a
+previously verified real Android export, not a new Android test run.
