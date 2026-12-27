@@ -22,6 +22,8 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.File
 import java.io.FileOutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -49,7 +51,7 @@ internal object MaxRawCapture {
         val expectedFocalMm: Float,
         val expectedActiveId: String? = null, // required for a logical camera
     )
-    data class Outcome(val saved: File?, val reason: String?, val size: RawSize, val recoverablePart: File?)
+    data class Outcome(val saved: File?, val reason: String?, val size: RawSize)
     fun interface Handle { fun cancel() }
 
     private val occupied = AtomicBoolean()
@@ -174,7 +176,6 @@ internal object MaxRawCapture {
         var result: TotalCaptureResult? = null
         var shooting = false
         var saved: File? = null
-        @Volatile var recoverable: File? = null
         var failure: String? = null
         var deadline = 0
         val tag = Any()
@@ -430,15 +431,19 @@ internal object MaxRawCapture {
         }
 
         private fun writeDng(i: Image, calibration: C, r: R): File {
-            val dst = spec.destination
-            val tmp = File.createTempFile("maxraw-", ".part", requireNotNull(dst.parentFile))
+            val staging = MaxRawStaging(spec.destination, ::syncMaximumRawDirectory)
+            staging.begin()
+            val tmp = staging.part
+            val digest = MessageDigest.getInstance("SHA-256")
             var completeFile = false
             try {
                 FileOutputStream(tmp).use { stream ->
+                    val hashing = DigestOutputStream(stream, digest)
                     DngCreator(calibration, r).use { creator ->
                         creator.setOrientation(spec.exifOrientation)
-                        creator.writeImage(stream, i)
+                        creator.writeImage(hashing, i)
                     }
+                    hashing.flush()
                     stream.fd.sync()
                 }
                 check(tmp.length() >= spec.size.pixels * 2)
@@ -456,15 +461,9 @@ internal object MaxRawCapture {
                     check(verifyMaximumBayerDng(tmp,spec.size,pattern)) { "max DNG CFA mismatch" }
                 }
                 completeFile = true
-                recoverable = tmp
-                Os.link(tmp.absolutePath, dst.absolutePath) // private filesystem, atomic no-replace
-                recoverable = null
-                runCatching {
-                    val fd = Os.open(requireNotNull(dst.parent), OsConstants.O_RDONLY, 0)
-                    try { Os.fsync(fd) } finally { Os.close(fd) }
-                    tmp.delete()
-                }
-                return dst
+                staging.sealVerified(spec.size, digest.digest().rawDigestHex())
+                val sealed = staging.publish()
+                return sealed
             } finally {
                 if (!completeFile) tmp.delete()
             }
@@ -493,7 +492,7 @@ internal object MaxRawCapture {
             ++deadline
             runCatching { raw?.close() }
             raw = null
-            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else null, spec.size, recoverable)
+            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else null, spec.size)
             thread.quitSafely()
             main.post {
                 occupied.set(false)
@@ -501,4 +500,10 @@ internal object MaxRawCapture {
             }
         }
     }
+}
+
+/** Android's actual private directory descriptor; retain the proof on fsync failure. */
+internal fun syncMaximumRawDirectory(directory: File) {
+    val fd = Os.open(directory.absolutePath, OsConstants.O_RDONLY, 0)
+    try { Os.fsync(fd) } finally { Os.close(fd) }
 }

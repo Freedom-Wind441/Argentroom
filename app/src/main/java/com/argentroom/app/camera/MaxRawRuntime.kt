@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.argentroom.app.camera
 
+import com.argentroom.app.camera.maxraw.syncMaximumRawDirectory
 import android.app.ActivityManager
 import android.content.Context
 import android.hardware.camera2.CameraManager
@@ -100,7 +101,7 @@ internal object MaxRawRuntime {
                         if (it.dng.parentFile?.usableSpace?.let { free -> free >= size.diskBytes } != true)
                             error("storage")
                         it.recordShutter(SpCameraDevelop.shutterRequest(frozen, useDng = true, appOnly = appOnly,
-                            dedicatedRawOnly = true))
+                            dedicatedRawOnly = true), ::syncMaximumRawDirectory)
                     }
                 }
                 target = capture
@@ -128,14 +129,12 @@ internal object MaxRawRuntime {
                     }
                     mutableNotice.value = ++noticeSequence to if (submitted) "saved" else "retained"
                 } else {
-                    // If the writer had a verified completed private part, keep
-                    // it rather than silently deleting or exposing it to the gallery.
-                    val part = result?.recoverablePart?.takeIf { it.isFile }
-                    if (part != null) {
+                    // An adapter error can follow a completed private write.
+                    // Recover only using its sealed receipt; don't publish a
+                    // partially staged capture or rely on the callback process.
+                    if (capture.hasMaximumRawStaging()) {
                         withContext(ProcessDispatchers.io) {
-                            if (!capture.dng.exists() && part.renameTo(capture.dng)) {
-                                capture.retainDngOnly()
-                            }
+                            if (capture.recoverMaximumRaw(::syncMaximumRawDirectory) && capture.dng.isFile) capture.retainDngOnly()
                         }
                     }
                     mutableNotice.value = ++noticeSequence to (result?.reason ?: "not_started")
@@ -148,8 +147,13 @@ internal object MaxRawRuntime {
                 // The target may already have a committed DNG even if the
                 // photo journal failed. Do not discard it or any .part file.
                 try {
-                    if (!submitted) target?.takeIf { it.dng.isFile && it.dng.length() > 0L }?.let {
-                        withContext(ProcessDispatchers.io) { runCatching { it.retainDngOnly() } }
+                    if (!submitted) target?.let { capture ->
+                        withContext(ProcessDispatchers.io) {
+                            runCatching {
+                                val verified = !capture.hasMaximumRawStaging() || capture.recoverMaximumRaw(::syncMaximumRawDirectory)
+                                if (verified && capture.dng.isFile && capture.dng.length() > 0L) capture.retainDngOnly()
+                            }
+                        }
                     }
                     if (!submitted) target?.let { withContext(ProcessDispatchers.io) { it.discardUncapturedShutter() } }
                 } finally {

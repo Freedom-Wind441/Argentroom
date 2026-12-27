@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.argentroom.app.camera
 
+import com.argentroom.app.camera.maxraw.MaxRawStaging
+import com.argentroom.app.camera.maxraw.RawSize
 import java.io.File
 import java.io.IOException
 import java.util.Properties
@@ -38,6 +40,20 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
     private val temporary = File(staging, "$stem.tmp")
     private val staged = listOf(jpeg, dng, pending, running, temporary)
     private val shutter = File(File(directory, "shutter-recipes"), "$stem.properties")
+    private val maxRawStaging = MaxRawStaging(dng)
+
+    fun hasMaximumRawStaging(): Boolean = maxRawStaging.exists()
+
+    /** A receipt proves the exact completed writer, but the shutter admission
+     * is still required and never authorizes gallery publication by itself. */
+    fun recoverMaximumRaw(syncDirectory: ((File) -> Unit)? = null): Boolean {
+        if (!hasMaximumRawStaging()) return false
+        val admitted = readShutter()?.takeIf { it.dedicatedRawOnly }?.shotSettings?.rawFraming
+            ?: return false
+        val (w,h) = admitted.fullSizes.singleOrNull()?.takeIf { admitted.strictFocalMatch } ?: return false
+        val staging = syncDirectory?.let { MaxRawStaging(dng, it) } ?: maxRawStaging
+        return staging.recover(original(true), RawSize(w,h))
+    }
 
     // Set once on the callback lane, before handing the capture to the worker.
     // Only CameraX's DNG callback (or recovery in the next process) owns this file.
@@ -52,24 +68,26 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
     }
 
     fun alreadyExists(): Boolean =
-        staged.any(File::exists) || shutter.exists() || original(true).exists() || original(false).exists()
+        staged.any(File::exists) || hasMaximumRawStaging() || shutter.exists() || original(true).exists() || original(false).exists()
 
     /** A private admission record, never a publication queue. It survives an
      * interruption before CameraX's saved callbacks or a failed develop.
      * Keep it while either real original remains, independently of the film
      * recipe which the user may later edit or explicitly reset. */
-    fun recordShutter(request: Request) {
+    fun recordShutter(request: Request, syncDirectory: ((File) -> Unit)? = null) {
         require(request.shotSettings != null)
         val dir = checkNotNull(shutter.parentFile)
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw IOException("camera shutter recipe directory unavailable")
         if (shutter.exists()) throw IOException("camera shutter recipe already recorded")
         writeRequest(request, File(dir, "$stem.tmp"), shutter)
+        syncDirectory?.invoke(dir)
     }
 
     fun readShutter(): Request? = read(shutter)
 
     fun discardUncapturedShutter() {
-        if (!jpeg.exists() && !dng.exists() && !original(false).exists() && !original(true).exists()) shutter.delete()
+        if (!jpeg.exists() && !dng.exists() && !hasMaximumRawStaging() &&
+            !original(false).exists() && !original(true).exists()) shutter.delete()
     }
 
     fun enqueue(request: Request) = writeRequest(request, temporary, pending)

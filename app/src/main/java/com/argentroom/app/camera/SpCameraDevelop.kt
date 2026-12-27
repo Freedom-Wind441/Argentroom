@@ -36,6 +36,7 @@
  */
 package com.argentroom.app.camera
 
+import com.argentroom.app.camera.maxraw.syncMaximumRawDirectory
 import com.argentroom.app.*
 import com.argentroom.app.diagnostics.*
 import com.argentroom.app.export.*
@@ -338,6 +339,13 @@ internal object SpCameraDevelop {
         val app = context.applicationContext
         for (capture in SpCameraStorage.previousCaptures(app, priorProcessCutoffMs)) {
             runCatching {
+                // A previous process may have finished the maximum DNG before
+                // the no-replace link to its ordinary staging filename.
+                // Receipt recovery itself never grants permission to publish.
+                if (capture.hasMaximumRawStaging() && !capture.recoverMaximumRaw(::syncMaximumRawDirectory)) {
+                    Diag.w("unverified maximum RAW staging kept privately")
+                    return@runCatching
+                }
                 val queued = capture.readQueued()
                 val interrupted = capture.readInterrupted()
                 when {
