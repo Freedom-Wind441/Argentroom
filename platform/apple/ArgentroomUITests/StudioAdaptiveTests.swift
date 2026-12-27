@@ -96,73 +96,93 @@ final class StudioAdaptiveTests:XCTestCase {
         let moved=app.buttons["film.kodak_portra_400"].firstMatch
         XCTAssertTrue(moved.waitForExistence(timeout:8));XCTAssertTrue(moved.isSelected)
         assertModernViewport(app)
+        let resize=app.descendants(matching:.any)["panel-develop-resize"].firstMatch
+        XCTAssertTrue(resize.waitForExistence(timeout:8));XCTAssertTrue(resize.isHittable)
+        func width(_ element:XCUIElement)->Int?{
+            guard let text=element.value as? String,let first=text.split(separator:" ").first else{return nil}
+            return Int(first)
+        }
+        let oldWidth=try XCTUnwrap(width(resize))
+        let begin=resize.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5))
+        let delta:CGFloat=oldWidth>=360 ? 34 : -34
+        begin.press(forDuration:0.12,thenDragTo:begin.withOffset(CGVector(dx:delta,dy:0)))
+        expectation(for:NSPredicate(format:"value != %@", "\(oldWidth) pt"),evaluatedWith:resize)
+        waitForExpectations(timeout:10)
+        let changed=try XCTUnwrap(width(resize))
+        if delta<0{XCTAssertGreaterThan(changed,oldWidth)}else{XCTAssertLessThan(changed,oldWidth)}
+        XCTAssertTrue(moved.isSelected,"Panel adjustment must not change the actual recipe")
         let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name="iPad-native-landscape-selected";screenshot.lifetime = .keepAlways;add(screenshot)
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(selected.waitForExistence(timeout:8));XCTAssertTrue(selected.isSelected)
         assertModernViewport(app)
+        XCTAssertTrue(resize.waitForExistence(timeout:8))
+        XCTAssertEqual(width(resize),changed,"Preferred inspector width survives orientation")
+        XCTAssertFalse(app.buttons["切换胶片目录"].exists,"Hidden third column must not expose a dead toolbar toggle")
         let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-native-portrait-selected";portrait.lifetime = .keepAlways;add(portrait)
     }
     @MainActor func testIPadSystemFilesRealRAW() throws{
         guard UIDevice.current.userInterfaceIdiom == .pad else{throw XCTSkip("iPad Files test")}
         let app=XCUIApplication()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        // Start portrait for the actual system picker, then rotate after
+        // the real RAW has been imported. This also avoids depending on
+        // a landscape-rotated remote provider's AX tap conversion.
+        XCUIDevice.shared.orientation = .portrait
         app.launch()
-        // CI puts the verified CC0 Sony original in this app's Documents
-        // location before launch; choose it via the actual system importer.
-        // Not in the production bundle, and no test-only import backdoor.
         let pickerButton=app.buttons["从文件导入 RAW 或照片"]
         XCTAssertTrue(pickerButton.waitForExistence(timeout:12));pickerButton.tap()
         let testName="Argentroom-Test-Sony-A7III"
-        let testPredicate=NSPredicate(format:"label CONTAINS[c] %@",testName)
-        // Actual prior hierarchy identified the document manager embedded
-        // inside the app, with a local-storage sidebar and File View grid.
-        // Restrict navigation to that visible sheet, never an unrelated
-        // Argentroom navigation title or a non-running Files process.
+        let filePredicate=NSPredicate(format:"label CONTAINS[c] %@",testName)
+        let folderPredicate=NSPredicate(format:"label BEGINSWITH[c] %@","Argentroom Test Negatives")
+        // The CC0 source belongs to an independent Files-visible fixture
+        // app. Actual app code never opens a test URL or injection path.
         let local=app.cells["DOC.sidebar.item.On My iPad"]
-        if local.waitForExistence(timeout:8),local.isHittable{local.tap()}
+        if local.waitForExistence(timeout:10),local.isHittable{local.tap()}
         let grid=app.collectionViews["File View"].firstMatch
-        XCTAssertTrue(grid.waitForExistence(timeout:8))
-        let folderPredicate=NSPredicate(format:"label BEGINSWITH[c] %@","Argentroom")
-        let folder=grid.descendants(matching:.any).matching(folderPredicate).firstMatch
-        if folder.waitForExistence(timeout:8) {
-            if let reachable=grid.descendants(matching:.any).matching(folderPredicate).allElementsBoundByIndex.first(where:{$0.isHittable}){
-                reachable.tap()
-            }
-        }
-        var selected=app.descendants(matching:.any).matching(testPredicate).firstMatch
-        if !selected.waitForExistence(timeout:8){
+        XCTAssertTrue(grid.waitForExistence(timeout:10))
+        let folder=grid.cells.matching(folderPredicate).firstMatch
+        if folder.waitForExistence(timeout:12),folder.isHittable{folder.tap()}
+        func file()->XCUIElement { grid.cells.matching(filePredicate).firstMatch }
+        var selected=file()
+        if !selected.waitForExistence(timeout:10){
             let search=app.buttons["Search"].firstMatch
             if search.exists && search.isHittable{
                 search.tap()
                 let text=app.searchFields.firstMatch
                 if text.waitForExistence(timeout:5){text.tap();text.typeText(testName)}
             }
-            selected=app.descendants(matching:.any).matching(testPredicate).firstMatch
+            selected=file()
         }
         guard selected.waitForExistence(timeout:15),selected.isHittable else{
             let diagnostic=XCTAttachment(string:app.debugDescription);diagnostic.name="Actual-Files-picker-hierarchy";diagnostic.lifetime = .keepAlways;add(diagnostic)
-            XCTFail("Real Files picker could not find the seeded verified Sony RAW")
+            XCTFail("Real Files picker could not find the independent verified Sony RAW")
             return
         }
-        // The previous AX cell tap left the actual iPad Files modal
-        // visibly open, possibly because its midpoint was outside the thumbnail.
-        // Tap its thumbnail; if Files keeps a selection rather than opening
-        // it, use its visible Open/Choose action or double-click that item.
         func pickerClosed(_ seconds:Double)->Bool{
             XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:grid)],timeout:seconds) == .completed
         }
-        selected.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24)).tap()
-        if !pickerClosed(5){
-            let choose=["Open","Choose","打开","选取"].map{app.buttons[$0]}.first{$0.exists && $0.isHittable && $0.isEnabled}
-            if let choose {choose.tap()}
-            else if selected.exists && selected.isHittable {
-                selected.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24)).doubleTap()
+        selected.tap()
+        if !pickerClosed(8){
+            // Try a different legitimate system display mode, not a backdoor:
+            // icon-cell selection can be flaky in the remote provider UI.
+            let icons=app.buttons["DOC.itemCollectionMenuButton.Icons"].firstMatch
+            if icons.exists && icons.isHittable{
+                icons.tap()
+                let list=app.buttons["List"].firstMatch
+                if list.waitForExistence(timeout:4),list.isHittable{
+                    list.tap()
+                    selected=file()
+                    if selected.waitForExistence(timeout:8),selected.isHittable{selected.tap()}
+                }
+            }
+            if !pickerClosed(5){
+                let choose=["Open","Choose","打开","选取"].map{app.buttons[$0]}.first{$0.exists && $0.isHittable && $0.isEnabled}
+                if let choose{choose.tap()}
             }
         }
         guard pickerClosed(15) else{
             let diagnostic=XCTAttachment(string:app.debugDescription);diagnostic.name="Actual-Files-modal-still-open";diagnostic.lifetime = .keepAlways;add(diagnostic)
             let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name="Actual-Files-modal-still-open";screenshot.lifetime = .keepAlways;add(screenshot)
-            XCTFail("The system document picker did not complete selecting the RAW file")
+            XCTFail("The independent system document picker did not complete RAW selection")
             return
         }
         let receipt=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","SHA-256 250784580ea5")).firstMatch
@@ -171,9 +191,10 @@ final class StudioAdaptiveTests:XCTestCase {
             XCTFail("Actual original RAW digest must be shown after the Files picker dismissed")
             return
         }
-        XCUIDevice.shared.orientation = .portrait
+        let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-real-RAW-from-system-Files-portrait";portrait.lifetime = .keepAlways;add(portrait)
+        XCUIDevice.shared.orientation = .landscapeLeft
         guard receipt.waitForExistence(timeout:12) else{XCTFail("RAW document and receipt survive rotation");return}
-        let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-real-RAW-from-system-Files";portrait.lifetime = .keepAlways;add(portrait)
+        let landscape=XCTAttachment(screenshot:XCUIScreen.main.screenshot());landscape.name="iPad-real-RAW-from-system-Files-landscape";landscape.lifetime = .keepAlways;add(landscape)
         // This is a synthetic isolated simulator granted add-only permission
         // by CI where available. Never assume that permission on a real device.
         let monitor=addUIInterruptionMonitor(withDescription:"Photo album add-only authorization"){alert in

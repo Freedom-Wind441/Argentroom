@@ -23,8 +23,11 @@ struct StudioView:View {
     @State private var request=UUID()
     @State private var inspectorVisible=true
     @State private var railVisible=true
-    @State private var dragStart:CGFloat?
+    @GestureState private var railDelta = 0.0
+    @GestureState private var inspectorDelta = 0.0
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var mobilePanel=0
+    @State private var layoutMode=StudioLayout(wide:false,threeColumn:false)
     @FocusState private var searchingFilm:Bool
     @SceneStorage("studio.filmRail") private var railWidth=230.0
     @SceneStorage("studio.inspector") private var inspectorWidth=312.0
@@ -44,24 +47,28 @@ struct StudioView:View {
         NavigationStack {
             GeometryReader{geo in
                 // An iPad keyboard must not force a landscape workspace into the phone dock.
-                let wide=geo.size.width>770 && (geo.size.height>440 || UIDevice.current.userInterfaceIdiom == .pad) && !dynamicType.isAccessibilitySize
-                let tri=geo.size.width>1100 && wide
+                let mode=StudioLayout.resolve(width:Double(geo.size.width),height:Double(geo.size.height),
+                    isPad:UIDevice.current.userInterfaceIdiom == .pad,accessibility:dynamicType.isAccessibilitySize)
+                let wide=mode.wide
+                let tri=mode.threeColumn
                 Group {
                     if wide{
-                        HStack(spacing:10){
+                        let rail = StudioPanelWidth(saved: railWidth, lower: 190, upper: min(300, Double(geo.size.width) * 0.26))
+                        let panel = StudioPanelWidth(saved: inspectorWidth, lower: 260, upper: min(390, Double(geo.size.width) * (tri ? 0.36 : 0.46)))
+                        HStack(spacing:0){
                             if tri && railVisible {
-                                filmRail.frame(width:min(CGFloat(railWidth),geo.size.width*0.26))
-                                handle("胶片目录宽度",value:$railWidth,low:190,high:300,sign:1)
+                                filmRail.frame(width:CGFloat(rail.width(railDelta)))
+                                handle("胶片目录宽度",identifier:"panel-film-resize",value: $railWidth, bounds: rail, delta: $railDelta, sign: 1)
                             }
                             preview.frame(maxWidth:.infinity,maxHeight:.infinity)
                             if inspectorVisible {
-                                handle("显影面板宽度",value:$inspectorWidth,low:260,high:390,sign:-1)
+                                handle("显影面板宽度",identifier:"panel-develop-resize",value: $inspectorWidth, bounds: panel, delta: $inspectorDelta, sign: -1)
                                 ScrollView{
                                     VStack(alignment:.leading,spacing:16){
                                         if !tri || !railVisible{filmShelf}
                                         inspector
                                     }.padding(13)
-                                }.frame(width:min(CGFloat(inspectorWidth),geo.size.width*(tri ? 0.36:0.46)))
+                                }.frame(width:CGFloat(panel.width(inspectorDelta)))
                                     .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
                             }
                         }.padding(14)
@@ -86,6 +93,7 @@ struct StudioView:View {
                         }.padding(.horizontal,12).padding(.bottom,7)
                     }
                 }
+                .onChange(of:mode,initial:true){_,value in layoutMode=value}
                 .animation(reduceMotion ? nil:.spring(response:0.36,dampingFraction:0.86),value:inspectorVisible)
                 .animation(reduceMotion ? nil:.spring(response:0.36,dampingFraction:0.86),value:railVisible)
             }
@@ -106,9 +114,11 @@ struct StudioView:View {
                     }
                 }
                 ToolbarItemGroup(placement:.topBarTrailing){
-                    if UIDevice.current.userInterfaceIdiom == .pad{
+                    if layoutMode.threeColumn{
                         Button{railVisible.toggle()}label:{Image(systemName:"sidebar.left")}
                             .accessibilityLabel("切换胶片目录")
+                    }
+                    if layoutMode.wide{
                         Button{inspectorVisible.toggle()}label:{Image(systemName:"sidebar.right")}
                             .accessibilityLabel("切换显影面板")
                     }
@@ -150,19 +160,34 @@ struct StudioView:View {
                 studio.releaseIdleRawProxy()
             }
     }
-    private func handle(_ label:String,value:Binding<Double>,low:Double,high:Double,sign:Double)->some View{
-        Capsule().fill(.secondary.opacity(0.42)).frame(width:3,height:42).frame(width:18,height:76)
+    private func handle(_ label: String, identifier:String,value: Binding<Double>, bounds: StudioPanelWidth,
+                        delta: GestureState<Double>, sign: Double) -> some View {
+        let direction = layoutDirection == .rightToLeft ? -sign : sign
+        let commit: (Double) -> Void = { offset in
+            let next = bounds.width(offset)
+            if next != bounds.width(0) { value.wrappedValue = next }
+        }
+        return Capsule()
+            .fill(delta.wrappedValue == 0 ? Color.secondary.opacity(0.42) : accent)
+            .frame(width: 3, height: 42)
+            .frame(width: 44, height: 76)
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance:0).onChanged{gesture in
-                if dragStart==nil{dragStart=CGFloat(value.wrappedValue)}
-                value.wrappedValue=min(high,max(low,Double(dragStart ?? 0)+Double(gesture.translation.width)*sign))
-            }.onEnded{_ in dragStart=nil})
-            .accessibilityLabel(label).accessibilityValue("\(Int(value.wrappedValue)) pt")
-            .accessibilityAdjustableAction{direction in
-                switch direction{
-                case .increment:value.wrappedValue=min(high,value.wrappedValue+12)
-                case .decrement:value.wrappedValue=max(low,value.wrappedValue-12)
-                @unknown default:break
+            .hoverEffect(.highlight)
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating(delta) { drag, offset, transaction in
+                    transaction.disablesAnimations = true
+                    offset = Double(drag.translation.width) * direction
+                }
+                .onEnded { drag in commit(Double(drag.translation.width) * direction) })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(identifier)
+            .accessibilityValue("\(Int(bounds.width(delta.wrappedValue).rounded())) pt")
+            .accessibilityAdjustableAction { adjustment in
+                switch adjustment {
+                case .increment: commit(12)
+                case .decrement: commit(-12)
+                @unknown default: break
                 }
             }
     }

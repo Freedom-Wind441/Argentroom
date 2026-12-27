@@ -3,6 +3,33 @@ import Foundation
 import CryptoKit
 import UniformTypeIdentifiers
 
+/// Start the security scope synchronously in the picker callback. Hold it
+/// through coordinated background I/O, then release it exactly once.
+final class ProviderFileRead:@unchecked Sendable {
+    let source:URL
+    private let lock=NSLock()
+    private var scoped:Bool
+    init(_ source:URL){self.source=source;scoped=source.startAccessingSecurityScopedResource()}
+    func close(){
+        lock.lock()
+        let release=scoped
+        scoped=false
+        lock.unlock()
+        if release{source.stopAccessingSecurityScopedResource()}
+    }
+    deinit{close()}
+    func coordinated<T>(_ read:@escaping (URL)throws->T)throws->T{
+        var coordinationError:NSError?
+        var result:Result<T,Error>?
+        NSFileCoordinator(filePresenter:nil).coordinate(readingItemAt:source,options:.withoutChanges,error:&coordinationError){url in
+            result=Result{try read(url)}
+        }
+        if let coordinationError{throw coordinationError}
+        guard let result else{throw StudioError.native("文件提供者未返回原始资源。")}
+        return try result.get()
+    }
+}
+
 final class RawDocument: @unchecked Sendable {
     let url: URL
     let name: String
@@ -22,14 +49,22 @@ final class RawDocument: @unchecked Sendable {
     /// The URL returned by the system file picker is accessed only during this
     /// synchronous copy. No access to the provider persists after selection.
     static func importFile(_ source:URL) throws -> RawDocument {
-        let scoped=source.startAccessingSecurityScopedResource()
-        defer{if scoped{source.stopAccessingSecurityScopedResource()}}
+        let access=ProviderFileRead(source)
+        defer{access.close()}
+        return try importFile(access)
+    }
+    static func importFile(_ access:ProviderFileRead) throws -> RawDocument {
+        try access.coordinated{source in
+            try snapshot(source,originalName:access.source.lastPathComponent)
+        }
+    }
+    private static func snapshot(_ source:URL,originalName:String) throws -> RawDocument {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("Argentroom-RAW",isDirectory:true)
         let dir=root.appendingPathComponent(UUID().uuidString,isDirectory:true)
         try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
         var published=false
         defer{if !published{try? FileManager.default.removeItem(at:dir)}}
-        let suffix=source.pathExtension.lowercased()
+        let suffix=(originalName as NSString).pathExtension.lowercased()
         let destination=dir.appendingPathComponent("original."+suffix)
         guard FileManager.default.createFile(atPath:destination.path,contents:nil) else{throw StudioError.invalidImage}
         let input=try FileHandle(forReadingFrom:source);defer{try? input.close()}
@@ -54,6 +89,6 @@ final class RawDocument: @unchecked Sendable {
             throw StudioError.native("原片复制校验失败。")
         }
         published=true
-        return RawDocument(url:destination,name:source.lastPathComponent,sha256:expected,directory:dir)
+        return RawDocument(url:destination,name:originalName,sha256:expected,directory:dir)
     }
 }

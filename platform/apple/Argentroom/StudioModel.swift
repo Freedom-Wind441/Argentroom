@@ -203,23 +203,32 @@ final class StudioModel: ObservableObject {
     }
     func openFile(_ url:URL) {
         guard !exporting else{return}
+        // The system document URL's access is acquired before leaving
+        // its picker callback, not delayed until the background task.
+        let access=ProviderFileRead(url)
         loadTask?.cancel();previewTask?.cancel();importingRaw=false
         let token=UUID();revision=token;photoIdentity=token
         status="验证原始文件";busy=true
         sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
         loadTask=Task{
+            defer{access.close()}
             do {
                 if RawDocument.isRaw(url) {
                     guard let renderer else{throw StudioError.missingAssets}
-                    let document=try await cancellableWork{try RawDocument.importFile(url)}
+                    let document=try await cancellableWork{
+                        defer{access.close()}
+                        return try RawDocument.importFile(access)
+                    }
                     try await publishRaw(document,renderer:renderer,token:token)
                 }else{
                     let data=try await cancellableWork{
-                        let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
-                        let values=try url.resourceValues(forKeys:[.fileSizeKey])
-                        guard (values.fileSize ?? Int.max)<=512*1024*1024 else{throw StudioError.invalidImage}
-                        try Task.checkCancellation()
-                        return try Data(contentsOf:url)
+                        defer{access.close()}
+                        return try access.coordinated{source in
+                            let values=try source.resourceValues(forKeys:[.fileSizeKey])
+                            guard (values.fileSize ?? Int.max)<=512*1024*1024 else{throw StudioError.invalidImage}
+                            try Task.checkCancellation()
+                            return try Data(contentsOf:source)
+                        }
                     }
                     try Task.checkCancellation();guard token==revision else{return}
                     open(data)
