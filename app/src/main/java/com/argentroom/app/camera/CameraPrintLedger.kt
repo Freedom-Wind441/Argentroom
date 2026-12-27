@@ -534,7 +534,11 @@ internal class CameraPrintLedger(context: Context) {
     }
 }
 
-internal fun cameraPayloadSha256(input: InputStream, bytes: Long, isCurrent: () -> Boolean): String? {
+internal fun cameraPayloadSha256(input: InputStream, bytes: Long, isCurrent: () -> Boolean): String? =
+    cameraPayloadSha256(input,bytes,isCurrent,null)
+
+internal fun cameraPayloadSha256(input:InputStream,bytes:Long,isCurrent:()->Boolean,
+    onBytes:((Long,Long)->Unit)?):String? {
     if (bytes <= 0L) return null
     val hash = MessageDigest.getInstance("SHA-256")
     val block = ByteArray(64 * 1024)
@@ -544,6 +548,7 @@ internal fun cameraPayloadSha256(input: InputStream, bytes: Long, isCurrent: () 
         if (count <= 0) return null
         hash.update(block, 0, count)
         left -= count
+        onBytes?.invoke(bytes-left,bytes)
     }
     if (left != 0L || !isCurrent() || input.read() != -1) return null
     return ExportCache.hex(hash.digest())

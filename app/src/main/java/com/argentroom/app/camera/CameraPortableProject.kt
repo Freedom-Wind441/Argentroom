@@ -96,7 +96,8 @@ internal object CameraProjectCodec {
         require(m.name.endsWith(".dng") || m.shotTags.isEmpty())
     }
 
-    private fun exactSource(input:InputStream, output:OutputStream, count:Long, isCurrent:()->Boolean):String {
+    private fun exactSource(input:InputStream, output:OutputStream, count:Long, isCurrent:()->Boolean,
+        onBytes:((Long,Long)->Unit)?):String {
         val digest=MessageDigest.getInstance("SHA-256")
         val buffer=ByteArray(CHUNK)
         var left=count
@@ -105,6 +106,7 @@ internal object CameraProjectCodec {
             val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
             if(n<=0) throw IOException("project source ended early")
             output.write(buffer,0,n); digest.update(buffer,0,n); left-=n
+            onBytes?.invoke(count-left,count)
         }
         check(isCurrent()) { "project transfer cancelled" }
         return ExportCache.hex(digest.digest())
@@ -112,13 +114,17 @@ internal object CameraProjectCodec {
 
     /** Caller owns all streams; read back the destination with [read] to
      * compare this exact body SHA and require a complete container. */
-    fun write(output:OutputStream, m:Manifest, source:InputStream, isCurrent:()->Boolean):String {
+    fun write(output:OutputStream,m:Manifest,source:InputStream,isCurrent:()->Boolean):String=
+        write(output,m,source,isCurrent,null)
+
+    fun write(output:OutputStream, m:Manifest, source:InputStream, isCurrent:()->Boolean,
+        onBytes:((Long,Long)->Unit)?):String {
         val manifest=encode(m)
         val digest=MessageDigest.getInstance("SHA-256")
         val tracked=DigestOutputStream(output,digest)
         val data=DataOutputStream(tracked)
         data.write(magic); data.writeInt(manifest.size); data.write(manifest)
-        val actual=exactSource(source,data,m.bytes,isCurrent)
+        val actual=exactSource(source,data,m.bytes,isCurrent,onBytes)
         check(actual==m.sourceSha && source.read()==-1 && isCurrent()) { "original changed during project export" }
         val footer=digest.digest()
         tracked.on(false)
@@ -129,7 +135,11 @@ internal object CameraProjectCodec {
     /** Accept only the documented envelope, strict recipe schema and bounded
      * source length. Output is an isolated staging stream, NOT a visible source.
      * A failed footer or source digest invalidates the entire transaction. */
-    fun read(input:InputStream, output:(Manifest)->OutputStream, isCurrent:()->Boolean):Verified {
+    fun read(input:InputStream,output:(Manifest)->OutputStream,isCurrent:()->Boolean):Verified=
+        read(input,output,isCurrent,null)
+
+    fun read(input:InputStream, output:(Manifest)->OutputStream, isCurrent:()->Boolean,
+        onBytes:((Long,Long)->Unit)?):Verified {
         check(isCurrent())
         val digest=MessageDigest.getInstance("SHA-256")
         val tracked=DigestInputStream(input,digest)
@@ -141,7 +151,7 @@ internal object CameraProjectCodec {
         val header=ByteArray(headerSize).also(data::readFully)
         val text=Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(header)).toString()
         val m=decode(text)
-        val actual=output(m).use { dst -> exactSource(data,dst,m.bytes,isCurrent).also { dst.flush() } }
+        val actual=output(m).use { dst -> exactSource(data,dst,m.bytes,isCurrent,onBytes).also { dst.flush() } }
         check(actual==m.sourceSha) { "project original digest mismatch" }
         val expected=digest.digest()
         tracked.on(false)
@@ -155,6 +165,10 @@ internal object CameraProjectCodec {
         override fun write(b:ByteArray,off:Int,len:Int)=Unit
     }
 }
+
+internal enum class CameraProjectIoStage{PREPARE,HASH_ORIGINAL,WRITE_CONTAINER,FINALIZE_NAME,VERIFY_CONTAINER}
+internal data class CameraProjectIoProgress(val stage:CameraProjectIoStage,val bytes:Long=0L,val total:Long=0L)
+internal data class CameraVerifiedProjectExport(val destination:Uri,val verified:CameraProjectCodec.Verified)
 
 internal object CameraPortableProject {
     private val importLock=Any()
@@ -214,9 +228,19 @@ internal object CameraPortableProject {
         }
     }
 
-    fun export(context:Context,original:Uri,destination:Uri,isCurrent:()->Boolean={true}):CameraProjectCodec.RecipeState {
+    fun export(context:Context,original:Uri,destination:Uri,isCurrent:()->Boolean={true}):CameraProjectCodec.RecipeState =
+        exportVerified(context,original,destination,isCurrent).verified.manifest.edit.state
+
+    /** A newly created SAF .part file can be renamed after the complete
+     * source/body/footer were written and closed. Always verify the actual
+     * returned final URI exactly once before reporting success. Ordinary
+     * single export uses the original created destination unchanged. */
+    fun exportVerified(context:Context,original:Uri,destination:Uri,isCurrent:()->Boolean={true},
+        finalizeDestination:((Uri)->Uri)?=null,
+        progress:((CameraProjectIoProgress)->Unit)?=null):CameraVerifiedProjectExport {
         val app=context.applicationContext
-        require(destination.scheme=="content" && destination!=original && !SpCameraStorage.isCapture(app,destination))
+        progress?.invoke(CameraProjectIoProgress(CameraProjectIoStage.PREPARE))
+        require(isCurrent()&&destination.scheme=="content" && destination!=original && !SpCameraStorage.isCapture(app,destination))
         require(SpCameraStorage.isRetainedOriginal(app,original))
         val file=File(SpCameraStorage.directory(app),checkNotNull(original.lastPathSegment))
         // A restored project can have a committed snapshot but no working
@@ -224,15 +248,19 @@ internal object CameraPortableProject {
         if(receipt(app,original).isFile) check(restoreMissing(app,original))
         val edit=snapshot(app,original)
         val bytes=file.length().also { require(it in 1..CameraProjectCodec.SOURCE_LIMIT) }
-        val sha=file.inputStream().use { checkNotNull(cameraPayloadSha256(it,bytes,isCurrent)) }
+        fun reporter(stage:CameraProjectIoStage):((Long,Long)->Unit)?=
+            progress?.let{update->{done,total->update(CameraProjectIoProgress(stage,done,total))}}
+        progress?.invoke(CameraProjectIoProgress(CameraProjectIoStage.HASH_ORIGINAL,0L,bytes))
+        val sha=file.inputStream().use { checkNotNull(cameraPayloadSha256(it,bytes,isCurrent,reporter(CameraProjectIoStage.HASH_ORIGINAL))) }
         val tags=ShotExif.validated(SpCaptureShotExif.resolve(app,original,emptyMap()))
             .takeIf { file.extension=="dng" }.orEmpty()
         val m=CameraProjectCodec.Manifest(file.name,bytes,sha,edit,tags)
         val resolver=app.contentResolver
+        progress?.invoke(CameraProjectIoProgress(CameraProjectIoStage.WRITE_CONTAINER,0L,bytes))
         val expected=checkNotNull(resolver.openOutputStream(destination,"rwt")).use { raw ->
             file.inputStream().use { source ->
                 val out=BufferedOutputStream(raw,64*1024)
-                CameraProjectCodec.write(out,m,source,isCurrent).also {
+                CameraProjectCodec.write(out,m,source,isCurrent,reporter(CameraProjectIoStage.WRITE_CONTAINER)).also {
                     out.flush()
                     if(raw is FileOutputStream && runCatching {
                             android.system.OsConstants.S_ISREG(Os.fstat(raw.fd).st_mode)
@@ -240,11 +268,21 @@ internal object CameraPortableProject {
                 }
             }
         }
-        val verified=checkNotNull(resolver.openInputStream(destination)).use {
-            CameraProjectCodec.read(BufferedInputStream(it,64*1024),{CameraProjectCodec.discardOutput()},isCurrent)
+        check(isCurrent())
+        val final=if(finalizeDestination!=null){
+            progress?.invoke(CameraProjectIoProgress(CameraProjectIoStage.FINALIZE_NAME))
+            finalizeDestination(destination)
+        }else destination
+        require(isCurrent()&&final.scheme=="content"&&final!=original&&!SpCameraStorage.isCapture(app,final))
+        progress?.invoke(CameraProjectIoProgress(CameraProjectIoStage.VERIFY_CONTAINER,0L,bytes))
+        val verified=checkNotNull(resolver.openInputStream(final)).use {
+            CameraProjectCodec.read(BufferedInputStream(it,64*1024),{CameraProjectCodec.discardOutput()},isCurrent,
+                reporter(CameraProjectIoStage.VERIFY_CONTAINER))
         }
+        // Once the exact final payload and EOF have actually passed, a
+        // later Cancel affects the next item, not this completed backup.
         check(verified.containerSha==expected && file.length()==bytes)
-        return edit.state
+        return CameraVerifiedProjectExport(final,verified)
     }
 
     /** Import always creates a fresh private source identity. No existing edit,

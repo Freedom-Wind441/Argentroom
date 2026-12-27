@@ -10,8 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -24,12 +26,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.argentroom.app.ProcessDispatchers
 import com.argentroom.app.R
 import com.argentroom.app.diagnostics.Diag
@@ -166,13 +170,20 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
     }
     var pendingCopy by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingProject by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingBatch by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val selectedSet=remember(selected){selected.toSet()}
+    val batchWork by CameraProjectBatchRuntime.state.collectAsStateWithLifecycle()
+    val batchRunning=batchWork as? CameraProjectBatchWork.Running
+    val batchFinished=batchWork as? CameraProjectBatchWork.Finished
     var format by rememberSaveable { mutableStateOf("ALL") }
     var query by rememberSaveable { mutableStateOf("") }
     var showDetails by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     var projectBusy by remember { mutableStateOf(false) }
-    val busy=copying||projectBusy
-    val awaiting=pendingCopy!=null||pendingProject!=null
+    val busy=copying||projectBusy||batchRunning!=null
+    val awaiting=pendingCopy!=null||pendingProject!=null||pendingBatch!=null
     var status by remember { mutableStateOf<Int?>(null) }
     var lastRestored by rememberSaveable { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
@@ -214,6 +225,22 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
             }
         }
     }
+    val batchFolder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){tree->
+        val snapshot=pendingBatch?.map(Uri::parse).orEmpty()
+        pendingBatch=null
+        if(tree!=null&&snapshot.isNotEmpty()){
+            if(CameraProjectBatchRuntime.start(app,snapshot,tree)){
+                selected=arrayListOf();selecting=false
+            }else status=R.string.camera_batch_start_failed
+        }
+    }
+    fun chooseBatch(uris:List<Uri>){
+        if(busy||awaiting||uris.isEmpty()||uris.size>CameraProjectBatchBackup.MAX_ITEMS)return
+        pendingBatch=ArrayList(uris.map(Uri::toString))
+        runCatching{batchFolder.launch(null)}.onFailure{
+            pendingBatch=null;status=R.string.camera_batch_start_failed
+        }
+    }
     val importProject=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { document ->
         if(document!=null) {
             projectBusy=true;status=null
@@ -223,7 +250,7 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                         CameraPortableProject.restore(app,document,isCurrent={isActive})
                     }
                     lastRestored=restored.toString()
-                    revision++;format="ALL";query=""
+                    revision++;format="ALL";query="";selected=arrayListOf();selecting=false
                     status=R.string.camera_project_import_done
                 } catch(cancelled:CancellationException) { throw cancelled }
                 catch(failure:Exception) {
@@ -233,12 +260,29 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
             }
         }
     }
-    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = {
+        if(!busy&&!awaiting){
+            if(batchFinished!=null)CameraProjectBatchRuntime.acknowledge(batchFinished.id)
+            else onClose()
+        }
+    }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.padding(14.dp).widthIn(max = 520.dp).fillMaxWidth()
                 .heightIn(max = 620.dp).clip(RoundedCornerShape(24.dp)).background(SpStyle.canvas).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if(batchRunning!=null){
+                CameraBatchProjectProgressPanel(batchRunning)
+                return@Column
+            }
+            if(batchFinished!=null){
+                CameraBatchProjectResultPanel(batchFinished,::chooseBatch,awaiting){
+                    CameraProjectBatchRuntime.acknowledge(batchFinished.id)
+                    revision++
+                }
+                status?.let { Text(stringResource(it),style=SpDesign.label,color=SpStyle.primary) }
+                return@Column
+            }
             Text(stringResource(R.string.camera_archive_title), style = SpDesign.panelTitle, color = SpStyle.primary)
             val known=archive
             val shown=remember(known,format,query){known?.let{filterCameraOriginals(it.originals,format,query)}.orEmpty()}
@@ -272,27 +316,60 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                     if(known.originals.isNotEmpty()) item {
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             for((kind,label) in listOf("ALL" to R.string.camera_archive_all,"RAW" to R.string.camera_archive_raw,"JPEG" to R.string.camera_archive_jpeg)) {
-                                ArchiveAction(label,!busy,Modifier.weight(1f),selected=kind==format) { format=kind }
+                                ArchiveAction(label,!busy&&!awaiting,Modifier.weight(1f),selected=kind==format) {
+                                    if(format!=kind){format=kind;selected=arrayListOf()}
+                                }
                             }
                         }
                     }
                     if(known.originals.isNotEmpty())item{
-                        OutlinedTextField(query,{query=it.take(120)},singleLine=true,enabled=!busy,
+                        OutlinedTextField(query,{query=it.take(120);selected=arrayListOf()},singleLine=true,enabled=!busy&&!awaiting,
                             label={Text(stringResource(R.string.camera_archive_search),maxLines=1,overflow=TextOverflow.Ellipsis)},
                             placeholder={Text(stringResource(R.string.camera_archive_search_example),maxLines=1,overflow=TextOverflow.Ellipsis)},
                             modifier=Modifier.fillMaxWidth().testTag("camera.archive.query"),
-                            trailingIcon={if(query.isNotEmpty())SpChromeButton(stringResource(R.string.sp_clear_search),SpGlyph.CLOSE){query=""}})
+                            trailingIcon={if(query.isNotEmpty())SpChromeButton(stringResource(R.string.sp_clear_search),SpGlyph.CLOSE){query="";selected=arrayListOf()}})
                         Text(stringResource(R.string.camera_archive_results,shown.size,known.originals.size),
                             style=SpDesign.caption,color=SpStyle.secondaryText)
+                        if(!selecting)ArchiveAction(R.string.camera_batch_enter_selection,!busy&&!awaiting&&shown.isNotEmpty(),
+                            Modifier.fillMaxWidth()){
+                            selecting=true;selected=arrayListOf()
+                        }else{
+                            Text(stringResource(R.string.camera_batch_selection_count,selected.size,CameraProjectBatchBackup.MAX_ITEMS),
+                                style=SpDesign.label,color=SpStyle.accent)
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                                ArchiveTextAction(stringResource(if(shown.size>CameraProjectBatchBackup.MAX_ITEMS)
+                                    R.string.camera_batch_select_first else R.string.camera_batch_select_all,
+                                    minOf(shown.size,CameraProjectBatchBackup.MAX_ITEMS)),
+                                    !busy&&!awaiting&&shown.isNotEmpty(),Modifier.weight(1f)){
+                                    selected=ArrayList(shown.take(CameraProjectBatchBackup.MAX_ITEMS).map{it.uri.toString()})
+                                }
+                                ArchiveAction(R.string.camera_batch_exit_selection,!busy&&!awaiting,Modifier.weight(1f)){
+                                    selecting=false;selected=arrayListOf()
+                                }
+                            }
+                        }
                     }
                     if(shown.isEmpty()) item { Text(stringResource(if(known.originals.isEmpty())R.string.camera_archive_empty
                         else R.string.camera_archive_no_match),style=SpDesign.label,color=SpStyle.secondaryText) }
                     items(shown,key={it.uri.toString()}) { original ->
+                        val chosen=original.uri.toString() in selectedSet
+                        val enabled=!busy&&!awaiting&&(chosen||selected.size<CameraProjectBatchBackup.MAX_ITEMS)
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(SpStyle.well).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            .background(SpStyle.well).then(if(selecting)Modifier.toggleable(value=chosen,
+                                enabled=enabled,role=Role.Checkbox,onValueChange={checked->
+                                    val next=selected.toMutableList()
+                                    if(checked&&next.size<CameraProjectBatchBackup.MAX_ITEMS)next.add(original.uri.toString())
+                                    else if(!checked)next.remove(original.uri.toString())
+                                    selected=ArrayList(next.distinct())
+                                }) else Modifier).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            if(selecting)Row(verticalAlignment=Alignment.CenterVertically){
+                                Checkbox(checked=chosen,onCheckedChange=null,enabled=enabled)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.camera_batch_pick_original),style=SpDesign.caption,color=SpStyle.secondaryText)
+                            }
                             CameraArchiveContact(original)
                             Text(original.name,style=SpDesign.caption,color=SpStyle.secondaryText,maxLines=2,overflow=TextOverflow.Ellipsis)
-                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            if(!selecting)Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 ArchiveAction(R.string.camera_proof_edit,!busy,Modifier.weight(1f)) {
                                     if(onOpenRoll!=null) onOpenRoll(original.uri,shown) else onOpenInEditor(original.uri)
                                 }
@@ -303,7 +380,7 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                                     }
                                 }
                             }
-                            ArchiveAction(R.string.camera_project_export,!busy&&!awaiting,Modifier.fillMaxWidth()) {
+                            if(!selecting)ArchiveAction(R.string.camera_project_export,!busy&&!awaiting,Modifier.fillMaxWidth()) {
                                 pendingProject=original.uri.toString()
                                 runCatching { exportProject.launch(original.name.substringBeforeLast('.')+".argentroom") }.onFailure {
                                     pendingProject=null;status=R.string.camera_project_export_failed
@@ -321,19 +398,31 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                     onOpenInEditor(Uri.parse(restored))
                 }
             }
-            ArchiveAction(R.string.spcam_back, !busy, Modifier.fillMaxWidth(), onClick=onClose)
+            if(selecting){
+                ArchiveTextAction(stringResource(R.string.camera_batch_backup_selected,selected.size),
+                    !busy&&!awaiting&&selected.isNotEmpty(),Modifier.fillMaxWidth()){
+                    // Preserve the visible archive order, not the tap order.
+                    chooseBatch(shown.filter{it.uri.toString() in selectedSet}.map{it.uri})
+                }
+                Text(stringResource(R.string.camera_batch_fresh_folder),style=SpDesign.caption,color=SpStyle.secondaryText)
+            }
+            ArchiveAction(R.string.spcam_back, !busy&&!awaiting, Modifier.fillMaxWidth(), onClick=onClose)
         }
     }
 }
 
 @Composable
-private fun ArchiveAction(label: Int, enabled: Boolean, modifier: Modifier, selected: Boolean = false, onClick: () -> Unit) {
+internal fun ArchiveAction(label:Int,enabled:Boolean,modifier:Modifier,selected:Boolean=false,onClick:()->Unit)=
+    ArchiveTextAction(stringResource(label),enabled,modifier,selected,onClick)
+
+@Composable
+internal fun ArchiveTextAction(text:String,enabled:Boolean,modifier:Modifier,selected:Boolean=false,onClick:()->Unit){
     Box(modifier.heightIn(min = SpDesign.hitSize).clip(RoundedCornerShape(12.dp))
         .background(if(selected) SpStyle.accent else SpStyle.ink.copy(alpha = .5f)).spPressable(enabled = enabled, onClick = onClick)
         .then(if(selected) Modifier.semantics { this.selected=true } else Modifier)
         .padding(7.dp), contentAlignment = Alignment.Center) {
         val tint=if(selected) SpStyle.ink else SpStyle.primary
-        Text(stringResource(label), style = SpDesign.label, color = tint.copy(alpha = if (enabled) 1f else .45f))
+        Text(text,style=SpDesign.label,color=tint.copy(alpha=if(enabled)1f else .45f))
     }
 }
 
