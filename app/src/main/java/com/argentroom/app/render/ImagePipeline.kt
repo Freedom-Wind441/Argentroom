@@ -210,6 +210,51 @@ internal fun displayRegionBitmap(img: LinearImage, box: CropBox, checkpoint: () 
         displayRegionArgb(img, box, checkpoint), box.width, box.height, Bitmap.Config.ARGB_8888,
     )
 
+/** A bounded, genuine source proof. Average each exact source ROI cell in
+ * linear light before viewing sRGB; no full-resolution crop or RGB copy.
+ * The output never enlarges the original. */
+internal fun sampledDisplayRegionBitmap(src: LinearImage, box: CropBox, maxEdge: Int): Bitmap {
+    require(maxEdge in 1..1600 && box.width > 0 && box.height > 0 &&
+        box.x0 >= 0 && box.y0 >= 0 && box.width <= src.width - box.x0 &&
+        box.height <= src.height - box.y0)
+    val (w,h) = cameraProofDimensions(box.width, box.height, maxEdge)
+    if (w == box.width && h == box.height) return displayRegionBitmap(src, box)
+    val pixels = IntArray(w*h)
+    src.acquireDataLease().use { lease ->
+        val f = checkedRgbFloatWindow(lease.data, src.width, src.height, "sampled proof")
+        val m = PROPHOTO_TO_SRGB
+        for (y in 0 until h) {
+            val y0 = box.y0 + (y.toLong()*box.height/h).toInt()
+            val y1 = box.y0 + ((y+1L)*box.height/h).toInt()
+            for (x in 0 until w) {
+                val x0 = box.x0 + (x.toLong()*box.width/w).toInt()
+                val x1 = box.x0 + ((x+1L)*box.width/w).toInt()
+                var pr=0.0; var pg=0.0; var pb=0.0
+                for (sy in y0 until y1) {
+                    var i = (sy*src.width+x0)*3
+                    for (sx in x0 until x1) {
+                        pr+=f.get(i); pg+=f.get(i+1); pb+=f.get(i+2); i+=3
+                    }
+                }
+                val inv = 1.0 / ((y1-y0).toLong()*(x1-x0))
+                val r = (pr*inv).toFloat(); val g = (pg*inv).toFloat(); val b = (pb*inv).toFloat()
+                pixels[y*w+x] = (0xFF shl 24) or
+                    (DisplaySrgbByte.encodeClamped(m[0]*r+m[1]*g+m[2]*b) shl 16) or
+                    (DisplaySrgbByte.encodeClamped(m[3]*r+m[4]*g+m[5]*b) shl 8) or
+                    DisplaySrgbByte.encodeClamped(m[6]*r+m[7]*g+m[8]*b)
+            }
+        }
+    }
+    return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+}
+internal fun cameraProofDimensions(w: Int,h: Int,maxEdge: Int): Pair<Int,Int> {
+    require(w>0 && h>0 && maxEdge>0)
+    val long=maxOf(w,h)
+    if (long<=maxEdge) return w to h
+    return (w.toLong()*maxEdge/long).toInt().coerceAtLeast(1) to
+        (h.toLong()*maxEdge/long).toInt().coerceAtLeast(1)
+}
+
 /**
  * The BEFORE frame of the compare viewer and the press-and-hold peek: the decoded source cut to
  * the pixel box the engine's crop stage renders, so before and after show one frame. Rotation is

@@ -241,3 +241,23 @@ internal fun CameraHardwareLens.rawGeometry(): Pair<List<Pair<Int, Int>>, Float?
     rawSizes.filter { it.width in 1..32768 && it.height in 1..32768 }
         .map { it.width to it.height }.distinct().take(64)
         .takeIf { it.isNotEmpty() }?.let { it to actualFocalMm }
+
+internal fun maximumRawExifOrientation(manager: CameraManager, cameraId: String, rotation: Int): Int? =
+    runCatching {
+        val sensor = manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION)
+            ?: return null
+        val displayDegrees = when (rotation) {
+            android.view.Surface.ROTATION_0 -> 0
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> return null
+        }
+        when ((sensor - displayDegrees + 360) % 360) {
+            0 -> 1
+            90 -> 6
+            180 -> 3
+            270 -> 8
+            else -> null
+        }
+    }.getOrNull()

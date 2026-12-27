@@ -105,7 +105,8 @@ internal fun CameraLightbox(
     // black slot for a landscape negative.
     val negative = original ?: current
     val aspect = negative.width.toFloat() / negative.height
-    val caption = stringResource(if (usingOriginal) R.string.camera_drive_camera_thumb else R.string.camera_drive_print_thumb)
+    val originalLabel = if (shot.dedicatedRawOnly) R.string.camera_max_raw_thumb else R.string.camera_drive_camera_thumb
+    val caption = stringResource(if (usingOriginal) originalLabel else R.string.camera_drive_print_thumb)
     var lifted by remember(shot.id) { mutableStateOf(reduced) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(shot.id) {
@@ -223,7 +224,7 @@ internal fun CameraLightbox(
                 }
             }, verticalAlignment = Alignment.CenterVertically) {
                 for (source in listOf(true, false)) {
-                    val label = stringResource(if (source) R.string.camera_drive_camera_thumb else R.string.camera_drive_print_thumb)
+                    val label = stringResource(if (source) originalLabel else R.string.camera_drive_print_thumb)
                     val enabled = if (source) original != null else print != null
                     val selected = source == usingOriginal
                     Box(
