@@ -38,6 +38,7 @@ targets:
         OTHER_CPLUSPLUSFLAGS: ["$(inherited)", "-O3", "-ffast-math", "-fno-finite-math-only"]
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Argentroom
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "仅在你选择 RAW+JPEG 相片时，读取所选相片的原始 RAW 资源；普通照片使用系统选择器。"
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "仅将你主动导出的照片保存到系统相册。"
         INFOPLIST_KEY_NSCameraUsageDescription: "使用原生相机拍摄照片并在设备端显影。"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
