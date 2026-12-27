@@ -10,7 +10,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+// Real Android logging is reached on the deliberately failed write path.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class LookSyncTest {
     /** A complete, valid preset document, as the editor saves it. */
     private fun fullParams(film: String, ev: Double, crop: Boolean, center: Double, masks: JSONArray): JSONObject {
