@@ -23,6 +23,8 @@ import com.argentroom.app.silverphase.spSwapTransition
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import com.argentroom.app.silverphase.LocalSpReduceMotion
 import com.argentroom.app.silverphase.SpMotion
+import com.argentroom.app.silverphase.SpFlourish
+import com.argentroom.app.silverphase.spDevelopIn
 import com.argentroom.app.silverphase.SpPopIn
 import com.argentroom.app.silverphase.spPressFeedback
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -130,8 +132,8 @@ private sealed interface LibraryLine {
     }
 }
 
-private val GRID_GAP = 3.dp
-private val GRID_SIDE = 8.dp
+private val GRID_GAP = 2.dp
+private val GRID_SIDE = 6.dp
 private val JUSTIFIED_ROW_HEIGHT = 128.dp
 private val SQUARE_MIN_CELL = 104.dp
 
@@ -411,12 +413,12 @@ private fun LibraryDayHeader(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)
+            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
             .heightIn(min = 36.dp)
             .semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
         AnimatedContent(
             targetState = selecting to daySelected,
             transitionSpec = spSwapTransition(reduceMotion),
@@ -462,6 +464,15 @@ private fun LibraryCell(
     val thumb = rememberLibraryThumbnail(entry.browseFrame())
     val image = remember(thumb) { thumb?.asImageBitmap() }
     val reduceMotion = LocalSpReduceMotion.current
+    // Develop-in only for a thumbnail that arrives while this cell is on screen; a cached one
+    // (scrolling back, returning from the editor) shows at once.
+    val develop = remember { androidx.compose.animation.core.Animatable(if (image == null && !reduceMotion) 0f else 1f) }
+    LaunchedEffect(image != null, reduceMotion) {
+        if (image != null && develop.value < 1f) {
+            if (reduceMotion) develop.snapTo(1f)
+            else develop.animateTo(1f, androidx.compose.animation.core.tween(SpFlourish.DEVELOP_MS, easing = SpMotion.EaseOut))
+        }
+    }
     val press = remember { MutableInteractionSource() }
     val studioTouch = rememberSpHaptics()
     // Fast-path resting cells without allocating per-cell animation states when not selecting.
@@ -510,7 +521,7 @@ private fun LibraryCell(
                 bitmap = it,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().spDevelopIn { develop.value },
             )
         } ?: Icon(
             SpectraIcons.SourceImage,

@@ -210,8 +210,8 @@ internal fun SpFloatingPanel(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f).fillMaxSize().then(dragMod).padding(start = SpDesign.contentInset), contentAlignment = Alignment.CenterStart) {
-                Crossfade(title, animationSpec = SpMotion.easeInOut(180), label = "panelTitle") { t ->
-                    Text(t, style = SpDesign.panelTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                Crossfade(title, animationSpec = if (reduce) SpMotion.snap() else SpMotion.easeInOut(160), label = "panelTitle") { t ->
+                    SpRevealText(t, style = SpDesign.panelTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
                 }
             }
             if (LocalStudioChrome.current.glass) LiquidToolbarRow(alignment = Alignment.CenterVertically) { actions() }

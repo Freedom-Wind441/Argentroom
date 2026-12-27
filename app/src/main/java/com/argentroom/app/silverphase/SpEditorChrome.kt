@@ -455,6 +455,12 @@ internal fun SpPhoneEditorBody(
     quickActions: SpQuickActions? = null,
     onMenuOrigin: (SpOrigin) -> Unit = {},
     onExportOrigin: (SpOrigin) -> Unit = {},
+    /**
+     * Review 1.4.6 #2: a stage that edits more than one kind of data (片边 owns both the engine's
+     * physical rebate and the per-photo paper override) names each reset it offers, so the menu
+     * says exactly what it restores. null keeps the single "Reset This Stage" item.
+     */
+    stageResetItems: (SpStage) -> List<SpMenuItem>? = { null },
 ) {
     SpText.bind(LocalContext.current.resources)
     val simple = LocalEditorWorkspace.current?.simple == true
@@ -475,7 +481,12 @@ internal fun SpPhoneEditorBody(
     var menuOrigin by remember { mutableStateOf<SpOrigin?>(null) }
     var shownStage by remember { mutableStateOf(stage ?: SpStage.FILM) }
     var shownPaper by remember { mutableStateOf(materialsOpenForPaper ?: false) }
-    var fraction by rememberSaveable { mutableFloatStateOf(0.42f) }
+    // A deliberate drag belongs to that workspace. Short tools should not inherit
+    // the last tall Pro inspection, or force a second crop of the visible canvas.
+    var simpleFraction by rememberSaveable { mutableFloatStateOf(.325f) }
+    var proFraction by rememberSaveable { mutableFloatStateOf(.38f) }
+    val currentSimple by rememberUpdatedState(simple)
+    fun fractionNow() = if (currentSimple) simpleFraction else proFraction
     val currentClose by rememberUpdatedState(onClosePanel)
     val currentMaterialsDone by rememberUpdatedState(onMaterialsDone)
     val currentToolsClose by rememberUpdatedState(onToolsClose)
@@ -549,7 +560,7 @@ internal fun SpPhoneEditorBody(
                             val inset = panelGeometry?.let { gg ->
                                 val progress = if (reduceMotionNow()) if (panelMorph.isOpen) 1f else 0f else panelMorph.progress.value
                                 val toolsProgress = if (reduceMotionNow()) if (toolsMorph.isOpen) 1f else 0f else toolsMorph.progress.value
-                                maxOf(gg.canvasInset(gg.height(fraction), progress),
+                                maxOf(gg.canvasInset(gg.height(fractionNow()), progress),
                                     gg.canvasInset(gg.maxH, toolsProgress)) * chromeAlpha.value
                             } ?: 0f
                             val occupied = inset.roundToInt().coerceIn(0, c.maxHeight)
@@ -597,10 +608,10 @@ internal fun SpPhoneEditorBody(
             // Work area = inside the safe drawing insets (gesture bar, cut-outs).
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).then(chrome)) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    // Everything below that depends on the panel height reads [fraction] only in
+                    // Everything below that depends on the panel height reads the chosen fraction only in
                     // layout / draw lambdas (panelHeightPx()), so dragging the height re-lays out
                     // the panel without recomposing the editor (no per-frame recomposition).
-                    val layout0 = SpPhoneLayout.of(maxWidth, maxHeight, 0.42f, showsPhotos = false, tabsHeight = tabsHeight)
+                    val layout0 = SpPhoneLayout.of(maxWidth, maxHeight, .38f, showsPhotos = false, tabsHeight = tabsHeight)
                     val hPx = with(density) { maxHeight.toPx() }
                     val wPx = with(density) { maxWidth.toPx() }
                     val g = with(density) { SpDesign.gutter.toPx() }
@@ -619,19 +630,19 @@ internal fun SpPhoneEditorBody(
                     // Same formula as SpPhoneLayout.of, in px, evaluated where it is read.
                     val geo by rememberUpdatedState(SpPanelGeo(hPx, wPx, g, maxH, panelBottomPx, floorPx, chromePx, minFraction, maxFraction, tabsZonePx))
                     androidx.compose.runtime.SideEffect { panelGeometry = geo }
-                    fun panelHeightPx(): Float = geo.height(fraction)
-                    fun panelRect(): Rect = geo.rect(fraction)
+                    fun panelHeightPx(): Float = geo.height(fractionNow())
+                    fun panelRect(): Rect = geo.rect(fractionNow())
                     val panelDrag = remember(panelMorph) {
                         SpPanelDrag(
                             panelMorph,
                             resize = { dy ->
                                 val gg = geo
-                                val f0 = fraction.coerceIn(gg.minFraction, gg.maxFraction)
+                                val f0 = fractionNow().coerceIn(gg.minFraction, gg.maxFraction)
                                 val f1 = (f0 - dy / gg.h).coerceIn(gg.minFraction, gg.maxFraction)
-                                fraction = f1
+                                if (currentSimple) simpleFraction = f1 else proFraction = f1
                                 dy - (f0 - f1) * gg.h
                             },
-                            dismissDistancePx = { geo.height(fraction) },
+                            dismissDistancePx = { geo.height(fractionNow()) },
                             onDismissed = { currentClose() },
                         )
                     }
@@ -643,12 +654,12 @@ internal fun SpPhoneEditorBody(
                     val materialsDrag = remember(materialsMorph) {
                         SpPanelDrag(
                             materialsMorph, resize = { it },
-                            dismissDistancePx = { geo.height(fraction) - geo.chromePx },
+                            dismissDistancePx = { geo.height(fractionNow()) - geo.chromePx },
                             onDismissed = { currentMaterialsDone() },
                         )
                     }
                     // The process panel.
-                    SpMorphSurface(panelMorph, ::panelRect, with(density) { 24.dp.toPx() }, reduceTransparency) {
+                    SpMorphSurface(panelMorph, ::panelRect, with(density) { SpDesign.panelRadius.toPx() }, reduceTransparency) {
                         val title = when {
                             materialsMorph.isOpen -> spS(if (shownPaper) R.string.sp_choose_paper else R.string.sp_choose_film)
                             else -> spS(shownStage.labelOnDesk(simple))
@@ -668,7 +679,11 @@ internal fun SpPhoneEditorBody(
                                             modifier = Modifier.spOriginOf({ actionsOrigin = it }),
                                         ) {
                                             actionsOrigin?.let { o ->
-                                                overlay.showMenu(o, listOf(SpMenuItem(spS(R.string.sp_reset_this_stage)) { onResetStage(shownStage) }))
+                                                overlay.showMenu(
+                                                    o,
+                                                    stageResetItems(shownStage)
+                                                        ?: listOf(SpMenuItem(spS(R.string.sp_reset_this_stage)) { onResetStage(shownStage) }),
+                                                )
                                             }
                                         }
                                     }
@@ -730,7 +745,7 @@ internal fun SpPhoneEditorBody(
                     }
 
                     // The Android tools drawer (Argentroom-for-Android tools with no Silverphase screen).
-                    SpMorphSurface(toolsMorph, { toolsRect }, with(density) { 24.dp.toPx() }, reduceTransparency) {
+                    SpMorphSurface(toolsMorph, { toolsRect }, with(density) { SpDesign.panelRadius.toPx() }, reduceTransparency) {
                         SpFloatingPanel(
                             title = toolsTitle,
                             drag = toolsDrag,

@@ -134,20 +134,15 @@ class FrameStyleProofTest {
         ))
         compose.setContent {
             SpektraTheme(dark = false, dynamicColor = false) {
-                ExportSheet(
-                    options, { options = it }, ColorSpace.SRGB, {}, false, {}, false, {},
-                    onDismiss = { error("No dismiss") }, onExport = { error("No export") },
-                    previewBitmap = actual, globalFrame = global,
-                )
+                Surface {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        FilmBorderSection(options, { options = it }, actual, null, false, global)
+                    }
+                }
             }
         }
         val label = res.getString(R.string.export_use_global_frame)
         val toggle = compose.onNodeWithText(label)
-        val frame = compose.onNodeWithTag("ar_export_frame")
-        toggle.assertDoesNotExist()
-        frame.performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(res.getString(R.string.widget_advanced_hide)).assertDoesNotExist()
-        frame.performClick()
         toggle.performScrollTo().assertIsOn()
         compose.onNodeWithText(res.getString(R.string.settings_frame_sample)).assertDoesNotExist()
         val cd = res.getString(R.string.tool_export_border_preview_cd, res.getString(global.style.labelRes))
@@ -182,7 +177,7 @@ class FrameStyleProofTest {
         }
         val toggle = compose.onNodeWithText(res.getString(R.string.export_use_global_frame))
         val sample = compose.onNodeWithText(res.getString(R.string.settings_frame_sample))
-        val frame = compose.onNodeWithTag("ar_export_frame")
+        val frame = compose.onNodeWithTag("ar_export_advanced")
         sample.assertDoesNotExist()
         frame.performScrollTo().assertIsDisplayed().performClick()
         sample.performScrollTo().assertIsDisplayed()
@@ -193,7 +188,7 @@ class FrameStyleProofTest {
             assertEquals(global, options.frameSpec)
             options = options.copy(format = ExportFormat.PNG16)
         }
-        frame.assertDoesNotExist()
+        frame.assertExists()
         toggle.assertDoesNotExist()
         sample.assertDoesNotExist()
         compose.onNodeWithText(res.getString(R.string.tool_export_border_high_bit_note))

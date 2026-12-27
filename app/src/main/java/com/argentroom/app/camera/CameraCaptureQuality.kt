@@ -58,6 +58,15 @@ internal data class CameraRawFraming(
     }
 }
 
+/** Area available for the print before the user ceiling. A processed JPEG already
+ * includes digital zoom. Never divide its dimensions a second time. */
+internal fun cameraCropPixels(width: Int, height: Int, rawCrop: Float, square: Boolean): Long {
+    if (width <= 0 || height <= 0 || !rawCrop.isFinite() || rawCrop < 1f) return 0
+    val w = (width / rawCrop.toDouble()).toLong()
+    val h = (height / rawCrop.toDouble()).toLong()
+    return if (square) minOf(w, h).let { it * it } else w * h
+}
+
 /** Exact integer cap, preserving aspect, never enlarging. Null means full rendered size.
  * This works for all aspect ratios, not just 4:3 (or a hard-coded 4000px edge). */
 internal fun cameraPrintDimensions(w: Int, h: Int, limit: Long?): Pair<Int, Int> {

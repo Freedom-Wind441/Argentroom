@@ -64,3 +64,17 @@ __pycache__/
 # Merge/patch leftovers (#359 committed one by accident)
 *.orig
 *.rej
+
+# Legacy README derived art (regenerable; source photographs remain tracked)
+/docs/images/hero-dark.png
+/docs/images/hero-light.png
+/docs/images/chain-dark.png
+/docs/images/chain-light.png
+/docs/images/crop-dark.jpg
+/docs/images/crop-light.jpg
+/docs/images/edit-dark.jpg
+/docs/images/edit-light.jpg
+/docs/images/looks-dark.jpg
+/docs/images/looks-light.jpg
+/docs/images/masks-dark.jpg
+/docs/images/masks-light.jpg

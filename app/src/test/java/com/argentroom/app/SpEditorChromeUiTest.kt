@@ -148,10 +148,10 @@ class SpEditorChromeUiTest {
         action(R.string.sp_stage_camera).assertDoesNotExist()
         action(R.string.sp_stage_print).assertDoesNotExist()
         val rail = compose.onNodeWithTag("rail")
-        for (i in 0..3) rail.performTouchInput {
-            click(androidx.compose.ui.geometry.Offset((i + .5f) * width / 4, centerY))
+        for (i in 0..4) rail.performTouchInput {
+            click(androidx.compose.ui.geometry.Offset((i + .5f) * width / 5, centerY))
         }
-        assertEquals(listOf(SpStage.FILM, SpStage.CAMERA, SpStage.OUTPUT, SpStage.GEOMETRY), selected)
+        assertEquals(listOf(SpStage.FILM, SpStage.CAMERA, SpStage.OUTPUT, SpStage.GEOMETRY, SpStage.FILM_EDGE), selected)
     }
 
     @Test fun fixedRailCommitsOnceAndDoesNotSelectOnCancel() {

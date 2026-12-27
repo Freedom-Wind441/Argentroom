@@ -519,6 +519,9 @@ internal fun EditorScreen(
     val snackbarHost = screen.snackbarHost
     val recipeRepo = remember(ctx) { ctx.appContainer.recipes }
     val recipeKey = remember(sourceUri) { Recipes.keyFor(sourceUri) }
+    // Review 1.4.6 #2: the frame a camera negative carried when this photo was opened, so
+    // "restore this photo's paper" has a real target. Never the app-wide default.
+    var cameraFrameBaseline by remember(recipeKey) { mutableStateOf<FrameSpec?>(null) }
     // Lifecycle-aware like every other collector here, but kept active down to CREATED on
     // purpose: an export that finishes while the app is in the background must still be
     // claimed by this editor. ExportWorkRuntime retains a Finished outcome for only five
@@ -779,6 +782,7 @@ internal fun EditorScreen(
             statusState = statusState,
             offerPreviousEdit = { offerPreviousEdit() },
             onCameraFrameRestored = { frame ->
+                cameraFrameBaseline = frame
                 if (!exportVm.current.inFlight) {
                     // New negative, not a continuation of the old editor's export sheet.
                     exportVm.onAction(ExportAction.SetOptions(exportVm.current.options.copy(
@@ -1146,7 +1150,7 @@ internal fun EditorScreen(
     val comparison = viewerUi.comparison(
         hasFilm = preview != null,
         hasOriginal = beforePreview != null,
-        reserved = toolUi.cropOpen || (activeCategory == Category.FRAME && !exportOptions.frameSpec.isNone),
+        reserved = toolUi.cropOpen || (activeCategory == Category.FRAME && !exportOptions.effectiveFrame(state.filmEdge.active).isNone),
         busy = exportInFlight || decoding,
     )
     // Hardware keyboard shortcuts + Back handling (EditorBackAndShortcuts.kt).
@@ -1191,7 +1195,7 @@ internal fun EditorScreen(
     }
     val photoDateStamp = state.filmEdgeCapture.legacyDate
     // Worded only while the Frame tab is open; the export words its own from the same facts.
-    val frameCaption = if (activeCategory == Category.FRAME) {
+    val frameCaption = if (activeCategory == Category.FRAME && !state.filmEdge.active) {
         rememberFrameCaption(exportOptions.frameSpec.captionLook, sourceUri, state.filmProfile)
     } else null
     // RAW cleanup acts inside the RAW decode, so it is only offered for a RAW.
@@ -1201,6 +1205,8 @@ internal fun EditorScreen(
     // is not duplicated.
     val toolContent: @Composable ColumnScope.(Category) -> Unit = { tool ->
         EditorToolContent(
+            frameCaption = frameCaption,
+            edgeEnabled = sourceRenderAllowed && engine != null && !exportInFlight,
             tool = tool,
             ctx = ctx,
             scope = scope,
@@ -1257,7 +1263,6 @@ internal fun EditorScreen(
                 if (state.cameraOutputFrame != null && !options.useGlobalFrame) state.cameraOutputFrame = options.frameSpec
                 exportVm.onAction(ExportAction.SetOptions(options))
             },
-            frameCaption = frameCaption,
         )
     }
     // The Crop tab draws its frame on the photo only once the preview on screen is the
@@ -1272,7 +1277,7 @@ internal fun EditorScreen(
     SideEffect { cropDraftRef.value = if (toolUi.cropOpen) cropDraft else null }
     // The Frame tab shows the photo with its frame, painted by the export's own renderer.
     val frameCanvasBmp = preview?.takeIf {
-        activeCategory == Category.FRAME && !it.isRecycled && !exportOptions.frameSpec.isNone
+        activeCategory == Category.FRAME && !it.isRecycled && !exportOptions.effectiveFrame(state.filmEdge.active).isNone
     }
     val ownCanvas = cropDraft != null || frameCanvasBmp != null
     val previewRegion: @Composable (controlsBottomInset: Dp, editOpen: Boolean) -> Unit = { panelInset, editOpen ->
@@ -1375,7 +1380,7 @@ internal fun EditorScreen(
     val spStage = com.argentroom.app.silverphase.SpStage.entries.firstOrNull { it.id == spStageId }
     var spMaterials by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val spMaterialOrigins = remember { arrayOfNulls<com.argentroom.app.silverphase.SpOrigin>(2) }
-    var spToolsOpen by rememberSaveable { mutableStateOf(restoredTool?.category != null) }
+    var spToolsOpen by rememberSaveable { mutableStateOf(restoredSpToolsOpen(restoredTool)) }
     var spToolName by rememberSaveable { mutableStateOf(restoredSpToolName(restoredTool)) }
     val spTool = spToolName?.let { n -> Category.entries.firstOrNull { it.name == n } }
     val spReduceMotion = com.argentroom.app.silverphase.LocalSpReduceMotion.current
@@ -1567,8 +1572,35 @@ internal fun EditorScreen(
                 state.straightenDegrees = PARAM_DEFAULTS.straightenDegrees
                 previewTick++
             }
+            // Only the physical rebate and date stamp. The paper override has its own,
+            // separately named reset (spResetEdgePaper); see stageResetItems below.
             com.argentroom.app.silverphase.SpStage.FILM_EDGE -> spResetCategories(Category.DATE_STAMP)
         }
+    }
+    /** Whether "restore this photo's paper" would change anything right now. */
+    fun spEdgePaperDetached(): Boolean {
+        val options = exportVm.current.options
+        val capture = state.cameraOutputFrame ?: return !options.useGlobalFrame
+        val base = cameraFrameBaseline ?: capture
+        return !options.useGlobalFrame || capture != base
+    }
+    /**
+     * Review 1.4.6 #2: restore THIS photo's paper only. An album photo follows the app-wide
+     * default again; a camera negative goes back to the frame it carried when opened. Neither
+     * touches AppSettings.exportFrameSpec or any other photo, and the physical rebate is left
+     * exactly as it is (that has its own reset).
+     */
+    fun spResetEdgePaper() {
+        val options = exportVm.current.options
+        val capture = state.cameraOutputFrame
+        if (capture != null) {
+            val base = cameraFrameBaseline ?: capture
+            state.cameraOutputFrame = base
+            exportVm.onAction(ExportAction.SetOptions(options.copy(border = base.style, frame = base.look, useGlobalFrame = true)))
+        } else {
+            exportVm.onAction(ExportAction.SetOptions(options.copy(useGlobalFrame = true)))
+        }
+        previewTick++
     }
     // C05: the export state carries its own percentage. Observe it in the phone status
     // slot only; reading its ticks here would invalidate the entire editor (#270).
@@ -1585,7 +1617,7 @@ internal fun EditorScreen(
     val spQuickHelp = LocalQuickHelp.current
     val spPhoneBody: @Composable () -> Unit = {
         // Entering / leaving 构图 opens / closes the Android crop tool on the canvas.
-        // The export frame remains in the separate tools drawer.
+        // Both workspaces mount the same film and paper controls in the edge desk.
         LaunchedEffect(spStage) {
             if (spStage == com.argentroom.app.silverphase.SpStage.GEOMETRY) {
                 if (!toolVm.current.cropOpen) toolVm.onAction(EditorToolAction.OpenCrop)
@@ -1595,6 +1627,7 @@ internal fun EditorScreen(
         LaunchedEffect(spStage, spTool, spToolsOpen) {
             val want = when {
                 spToolsOpen && spTool != null -> spTool
+                !spToolsOpen && spStage == com.argentroom.app.silverphase.SpStage.FILM_EDGE -> Category.FRAME
                 else -> null
             }
             if (!spCategorySyncPrimed) {
@@ -1628,6 +1661,20 @@ internal fun EditorScreen(
             onStage = { st -> spMaterials = null; spToolsOpen = false; spToolName = null; spStageId = st.id },
             onClosePanel = { spMaterials = null; spStageId = null },
             onResetStage = ::spResetStage,
+            stageResetItems = { st ->
+                if (st != com.argentroom.app.silverphase.SpStage.FILM_EDGE) null else listOf(
+                    com.argentroom.app.silverphase.SpMenuItem(
+                        ctx.getString(
+                            if (state.cameraOutputFrame != null) R.string.sp_reset_paper_capture
+                            else R.string.sp_reset_paper_follow,
+                        ),
+                        enabled = spEdgePaperDetached(),
+                    ) { spResetEdgePaper() },
+                    com.argentroom.app.silverphase.SpMenuItem(ctx.getString(R.string.sp_reset_film_gate)) {
+                        spResetStage(com.argentroom.app.silverphase.SpStage.FILM_EDGE)
+                    },
+                )
+            },
             tabsEnabled = !exportInFlight && sourceUri != null,
             chromeHidden = viewerUi.chromeHidden,
             backEnabled = !magnifierOpen && !modalOverlayShown && !exportMaskVisible,
@@ -1752,7 +1799,11 @@ internal fun EditorScreen(
                     )
                 },
                 panelContent = { st ->
-                    SpProcessControls(st, spHost, spUi) { kind ->
+                    if (st == com.argentroom.app.silverphase.SpStage.FILM_EDGE) {
+                        CompositionLocalProvider(LocalSliderInteraction provides sliderInteraction) {
+                            toolContent(Category.FRAME)
+                        }
+                    } else SpProcessControls(st, spHost, spUi) { kind ->
                         val photo = sourceUri?.toString() ?: return@SpProcessControls null
                         val frame = screen.beforePreviewState.value?.proofFrame(photo, previewRevision)
                         val displayed = preview
@@ -1832,7 +1883,7 @@ internal fun EditorScreen(
                     } else {
                         com.argentroom.app.silverphase.SpHelp(stringResource(R.string.sp_more_tools_caption))
                         for (section in Stage.entries) {
-                            val cats = categoriesOf(section).filter(::toolShown)
+                            val cats = categoriesOf(section).filter { it != Category.FRAME && toolShown(it) }
                             if (cats.isEmpty()) continue
                             com.argentroom.app.silverphase.SpSectionTitle(stringResource(section.labelRes))
                             for (c in cats) {

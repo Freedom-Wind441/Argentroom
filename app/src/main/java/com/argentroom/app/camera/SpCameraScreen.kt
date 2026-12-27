@@ -436,7 +436,7 @@ private fun SpCameraContent(
                 "camera bound front=$useFront format=${if (capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW_JPEG) "RAW_JPEG" else "JPEG"} " +
                     "preview=${prevRes?.width}x${prevRes?.height} capture=${capRes?.width}x${capRes?.height} " +
                     "lens=${selectedHardware?.id ?: "auto"} ordinaryRaw=${fixedRawGeometry?.first} " +
-                    "maxModeRaw=${selectedHardware?.maximumModeRaw}",
+                    "maxModeRaw=${selectedHardware?.maximumModeRaw} readout=${selectedHardware?.maximumReadout}",
             )
         }
         camera = cam
@@ -571,17 +571,15 @@ private fun SpCameraContent(
         if (lensRefused) { feedback.say(R.string.camera_lens_refused); lensRefused = false }
     }
     val advertisedPixels = remember(selectedHardware, sessionPlan.usesRawDevelop, fixedRawGeometry,
-        imageCapture, zoom?.zoomRatio) {
+        sessionPlan.reason, sessionPlan.confirmedRatio, imageCapture, square) {
         val boundSize = imageCapture?.resolutionInfo?.resolution
-        // Auto logical lens may switch; don't advertise an unrelated lens's
-        // maximum. This is a ceiling choice based on actual bound/advertised
-        // route, not a guarantee of the DNG or JPEG's real detail.
-        val sourcePixels = if (sessionPlan.usesRawDevelop)
-            fixedRawGeometry?.first?.maxOfOrNull { it.first.toLong() * it.second }
-                ?: boundSize?.let { it.width.toLong() * it.height } ?: 0L
-        else selectedHardware?.largestJpeg ?: boundSize?.let { it.width.toLong() * it.height } ?: 0L
-        val factor = if (sessionPlan.reason == "linear_raw_crop") (zoom?.zoomRatio ?: 1f).toDouble() else 1.0
-        (sourcePixels / (factor * factor)).toLong()
+        val factor = if (sessionPlan.reason == "linear_raw_crop") sessionPlan.confirmedRatio ?: 1f else 1f
+        // This upper bound controls which limits can be chosen on rebind. It
+        // never substitutes the maximum-pixel-mode map for an ordinary capture.
+        val candidates = if (sessionPlan.usesRawDevelop) fixedRawGeometry?.first
+            else selectedHardware?.jpegSizes?.map { it.width to it.height }
+        candidates?.maxOfOrNull { (w, h) -> cameraCropPixels(w, h, factor, square) }
+            ?: boundSize?.let { cameraCropPixels(it.width, it.height, factor, square) } ?: 0L
     }
     LaunchedEffect(lens?.issue) {
         lens?.issue?.let {
@@ -619,6 +617,14 @@ private fun SpCameraContent(
     var inspecting by remember(proof?.id, session, resumed) { mutableStateOf(false) }
     val reviewing = inspecting && proof != null
     val adjustable = !busy && !armed && !reviewing && !presetOpen
+    fun selectHardware(choice: CameraHardwareLens?) {
+        if (!adjustable || choice == selectedHardware) return
+        pendingZoomAfterRebind = null
+        pendingExposure = null
+        lensExplicitlyChosen = true
+        lensChoice = choice
+        studioTouch.select()
+    }
     val canShoot = cameraCanExpose(
         streaming, resumed, cameraOpen && imageCapture != null && session != null,
         reviewing || presetOpen || issue || pendingZoomAfterRebind != null || lens == null || lens.adjusting, busy, film != null, developing,
@@ -819,15 +825,7 @@ private fun SpCameraContent(
                         studioTouch.select()
                     },
                     lenses = lensChoices, selectedLens = selectedHardware,
-                    onLens = { choice ->
-                        if (choice != selectedHardware) {
-                            pendingZoomAfterRebind = null
-                            pendingExposure = null
-                            lensExplicitlyChosen = true
-                            lensChoice = choice
-                            studioTouch.select()
-                        }
-                    },
+                    onLens = ::selectHardware,
                     monitor = monitor,
                     onMonitor = {
                         pendingZoomAfterRebind = zoom?.zoomRatio ?: 1f
@@ -853,16 +851,24 @@ private fun SpCameraContent(
                 CameraStatus(
                     drive, developing, active, cameraProgress(active), lens?.exposure, exposureEv, draggingEv, hints,
                     reviewHint = reviewHint,
+                    lensControl = {
+                        if (lensChoices.isNotEmpty()) CameraLensDial(
+                            lensChoices, selectedHardware, adjustable, ::selectHardware,
+                        )
+                    },
                     sourceLabel = when {
-                        !streaming -> null
-                        quick -> stringResource(R.string.cam_quick)
-                        !sessionPlan.rawSupported -> null
-                        sessionPlan.reason == "zoom_unconfirmed" -> "…"
-                        sessionPlan.usesRawDevelop -> formatZoom(sessionPlan.confirmedRatio ?: 1f) + "  ·  DNG" +
-                            (if (sessionPlan.reason == "linear_raw_crop") " / " + stringResource(R.string.camera_linear_crop) else "")
-                        !prefersRaw -> stringResource(R.string.camera_source_jpeg)
-                        rawBindRefused -> stringResource(R.string.camera_source_fallback)
-                        else -> formatZoom(sessionPlan.confirmedRatio ?: 1f) + "  ·  JPEG"
+                        !streaming || sessionPlan.reason == "zoom_unconfirmed" -> "…"
+                        quick -> stringResource(R.string.cam_quick) + " · JPEG"
+                        else -> {
+                            val format = when {
+                                sessionPlan.reason == "linear_raw_crop" -> "DNG · " + stringResource(R.string.camera_linear_crop)
+                                sessionPlan.usesRawDevelop -> "DNG"
+                                else -> "JPEG"
+                            }
+                            val ceiling = outputPixels.pixels?.let { "≤${it / 1_000_000} MP" }
+                                ?: stringResource(R.string.camera_output_highest)
+                            "$format  ·  $ceiling"
+                        }
                     },
                     onResetSensor = if (adjustable && lens != null && !lens.settingExposure) {
                         { lens.setExposure(0) }
@@ -1006,6 +1012,7 @@ private fun SpCameraContent(
             CameraOutputDialog(outputPreset, outputPixels, advertisedPixels,
                 selectedHardware?.maximumModeRaw?.let { it.width.toLong() * it.height }
                     ?.takeIf { it > (selectedHardware?.largestRaw ?: 0L) },
+                boundResolution = imageCapture?.resolutionInfo?.resolution,
                 onDismiss = { presetOpen = false }) { chosen, pixels ->
                 prefs.outputPreset = chosen
                 outputPreset = chosen

@@ -50,6 +50,7 @@ private val cameraFormats = listOf(
 @Composable
 internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: CameraPixelLimit, availablePixels: Long,
     separatelyAdvertisedRawPixels: Long? = null,
+    boundResolution: android.util.Size? = null,
     onDismiss: () -> Unit, onApply: (CameraOutputPreset?, CameraPixelLimit) -> Unit) {
     var draft by remember(current) { mutableStateOf(current ?: CameraOutputPreset()) }
     var limit by remember(pixelLimit) { mutableStateOf(pixelLimit) }
@@ -75,6 +76,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                 Text(stringResource(R.string.camera_output_pixels), style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.camera_output_pixels_note), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                boundResolution?.let {
+                    Text(stringResource(R.string.studio_bound_size, it.width, it.height),
+                        style = MaterialTheme.typography.labelLarge)
+                }
                 separatelyAdvertisedRawPixels?.let {
                     Text(stringResource(R.string.camera_independent_sensor_mode, it / 1_000_000),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

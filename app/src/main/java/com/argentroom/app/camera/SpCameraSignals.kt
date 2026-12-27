@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.argentroom.app.camera
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import com.argentroom.app.silverphase.SpStyle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -23,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,12 +156,26 @@ internal fun cameraProgress(active: SpCameraShot?): Float? {
     return value.takeIf { it.isFinite() && it > 0f }?.coerceIn(0f, .99f)
 }
 
+/**
+ * The share the capture underline's current segment shows, or null while it is unknown.
+ * Stages before developing (exposing, filing, queued) light their whole segment as a stage
+ * marker. The develop segment (stage 2) shows only a real, positive, finite sample from the
+ * owning job: null, zero, NaN and a sample from another run (already null from
+ * [cameraProgress]) are "measuring", never "done" (review 1.4.6 #3).
+ */
+internal fun developFill(stage: Int, progress: Float?): Float? = when {
+    stage != 2 -> 1f
+    progress == null || !progress.isFinite() || progress <= 0f -> null
+    else -> progress.coerceIn(0f, 1f)
+}
+
 @Composable
 internal fun CameraStatus(
     drive: SpDriveState, pending: Int, active: SpCameraShot?, progress: Float?,
     sensor: SensorExposure?, filmEv: Float, dragging: Boolean, hints: Boolean,
     onResetSensor: (() -> Unit)?, onResetFilm: (() -> Unit)?, reviewHint: Boolean = false,
     sourceLabel: String? = null,
+    lensControl: @Composable () -> Unit = {},
 ) {
     val percent = drive.processPercent
     val status = when {
@@ -165,15 +193,64 @@ internal fun CameraStatus(
         pending > 0 -> stringResource(R.string.spcam_developing)
         reviewHint -> stringResource(R.string.camera_drive_inspect_hint)
         hints -> stringResource(R.string.camera_drive_camera_hint)
-        else -> sourceLabel ?: stringResource(R.string.spcam_preview_raw)
+        else -> sourceLabel ?: "…"
     }
     val reduce = LocalSpReduceMotion.current
     val pillEnter = if (reduce) EnterTransition.None else fadeIn(SpMotion.easeOut(140)) + expandHorizontally(SpMotion.smooth028())
     val pillExit = if (reduce) ExitTransition.None else fadeOut(SpMotion.easeOut(100)) + shrinkHorizontally(SpMotion.smooth028())
+    // The underline follows capture, durable filing, then actual worker progress.
+    // Never extrapolate a successful save from a shutter press or a queued job.
+    val stage = when {
+        drive.phase == SpDrivePhase.FILING -> 1
+        drive.busy -> 0
+        active != null -> 2
+        pending > 0 -> 1
+        else -> -1
+    }
+    val currentMark by animateFloatAsState(stage.toFloat(),
+        if (reduce || stage < 0) snap() else SpMotion.easeOut(165), label = "captureStage")
+    // Review 1.4.6 #3: the third segment draws a share only once the owning job has published
+    // a real positive sample. Until then it is an honest "measuring" state: a low-contrast
+    // track that breathes in place (static under Reduce Motion), never a full bar that later
+    // snaps back to 1 %. The fill starts from 0 for each new develop, so it only grows.
+    val measured = developFill(stage, progress)
+    val fillTarget = measured ?: 0f
+    val fill by key(stage, active?.exportId) {
+        animateFloatAsState(
+            fillTarget,
+            if (reduce || measured == null || stage != 2) snap() else SpMotion.easeOut(220),
+            label = "developFill",
+        )
+    }
+    val measuring = stage == 2 && measured == null
+    val breath = if (measuring && !reduce) {
+        rememberInfiniteTransition(label = "developMeasuring").animateFloat(
+            initialValue = .16f, targetValue = .42f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            label = "developBreath",
+        ).value
+    } else .28f
+    val accent = SpStyle.accent
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp)
+            .drawBehind {
+                if (stage < 0) return@drawBehind
+                val step = size.width / 3
+                val x = currentMark.coerceIn(0f, 2f) * step
+                val y = size.height - 2.dp.toPx()
+                if (measuring) {
+                    // Unknown share: the track alone, plus a fixed cap marking the stage start.
+                    drawLine(accent.copy(alpha = breath), Offset(x, y), Offset(x + step, y), 2.dp.toPx())
+                    drawLine(accent, Offset(x, y), Offset(x + 4.dp.toPx(), y), 2.dp.toPx())
+                    return@drawBehind
+                }
+                val fraction = if (stage == 2) fill.coerceIn(0f, 1f) else 1f
+                drawLine(accent.copy(alpha = .25f), Offset(x, y), Offset(x + step, y), 2.dp.toPx())
+                drawLine(accent, Offset(x, y), Offset(x + step * fraction, y), 2.dp.toPx())
+            }.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
+        lensControl()
         AnimatedContent(
             // Carry the old and new keys with their text. Percentages and zoom
             // update in place, but a change of stage still gets a transition.
@@ -186,7 +263,7 @@ internal fun CameraStatus(
                 else -> "format"
             } to status,
             contentKey = { it.first },
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier,
             transitionSpec = spSwapTransition(reduce),
             label = "cameraStatus",
         ) { currentStatus ->
@@ -201,7 +278,7 @@ internal fun CameraStatus(
                 SpPill(
                     stringResource(R.string.camera_drive_sensor_badge, formatSensorEv(sensor.ev)),
                     accent = true,
-                    modifier = Modifier.widthIn(max = 124.dp),
+                    modifier = Modifier,
                     description = stringResource(R.string.camera_drive_sensor_reset),
                     onClick = onResetSensor,
                 )
@@ -215,7 +292,7 @@ internal fun CameraStatus(
             SpPill(
                 stringResource(R.string.spcam_ev_badge, formatEv(filmEv)),
                 accent = true,
-                modifier = Modifier.widthIn(max = 115.dp),
+                modifier = Modifier,
                 description = stringResource(R.string.spcam_ev_reset),
                 onClick = onResetFilm,
             )

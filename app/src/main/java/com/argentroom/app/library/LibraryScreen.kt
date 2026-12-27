@@ -67,7 +67,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -93,6 +92,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.argentroom.app.silverphase.SpOptionRail
+import com.argentroom.app.silverphase.spControlId
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -359,79 +362,80 @@ internal fun LibraryFindBar(
     hasFrames: Boolean = true,
 ) {
     val focus = LocalFocusManager.current
-    Column(Modifier.fillMaxWidth()) {
-        val searchLabel = stringResource(R.string.library_search_hint)
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextField(
-                value = query.text,
-                onValueChange = { onChange(query.copy(text = it.take(MAX_SEARCH_CHARS))) },
-                singleLine = true,
-                placeholder = { Text(searchLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(SpectraIcons.Search, contentDescription = null) },
-                trailingIcon = if (query.text.isEmpty()) null else {
-                    {
-                        IconButton(onClick = { onChange(query.copy(text = "")) }) {
-                            Icon(SpectraIcons.Cancel, contentDescription = stringResource(R.string.library_search_clear))
+    val request = remember { FocusRequester() }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    val editing = searching || query.text.isNotEmpty()
+    fun closeSearch() {
+        focus.clearFocus()
+        searching = false
+        if (query.text.isNotEmpty()) onChange(query.copy(text = ""))
+    }
+    androidx.activity.compose.BackHandler(enabled = editing) { closeSearch() }
+    val searchLabel = stringResource(R.string.library_search_hint)
+    val filters: @Composable (Modifier) -> Unit = { modifier ->
+        SpOptionRail(
+            options = LIBRARY_FILTER_CHIPS.map { (filter, label) -> filter to stringResource(label) },
+            current = query.filter,
+            modifier = modifier.spControlId("ar_library_filters"),
+            labelStyle = MaterialTheme.typography.labelMedium,
+            repeatSelection = true,
+            onSelect = { filter ->
+                onChange(query.copy(filter = if (query.filter == filter) null else filter))
+            },
+        )
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (editing) {
+                LaunchedEffect(searching) { if (searching) request.requestFocus() }
+                TextField(
+                    value = query.text,
+                    onValueChange = { onChange(query.copy(text = it.take(MAX_SEARCH_CHARS))) },
+                    singleLine = true,
+                    placeholder = { Text(searchLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = {
+                        IconButton(onClick = ::closeSearch) {
+                            Icon(SpectraIcons.Cancel, contentDescription = stringResource(
+                                if (query.text.isEmpty()) R.string.screen_close else R.string.library_search_clear))
                         }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                shape = RoundedCornerShape(18.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ),
-                modifier = Modifier.weight(1f).semantics { contentDescription = searchLabel },
-            )
-            LiquidToolbarRow(alignment = Alignment.CenterVertically) {
-                LibraryViewToggle(query, onChange)
-                LibrarySortMenu(query, onChange, onSlideshow = onSlideshow, hasFrames = hasFrames)
-            }
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            LIBRARY_FILTER_CHIPS.forEach { (filter, label) ->
-                val selected = query.filter == filter
-                FilterChip(
-                    selected = selected,
-                    border = null,
-                    shape = androidx.compose.foundation.shape.CircleShape,
-                    colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ),
-                    onClick = { onChange(query.copy(filter = if (selected && filter != null) null else filter)) },
-                    label = { Text(stringResource(label)) },
-                    leadingIcon = if (selected && filter != null) {
-                        { Icon(SpectraIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                    } else {
-                        null
                     },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ),
+                    modifier = Modifier.weight(1f).focusRequester(request).semantics { contentDescription = searchLabel },
                 )
+            } else {
+                filters(Modifier.weight(1f))
+                StudioIconAction(onClick = { searching = true }) {
+                    Icon(SpectraIcons.Search, contentDescription = searchLabel)
+                }
             }
+            LibraryViewToggle(query, onChange)
+            LibrarySortMenu(query, onChange, onSlideshow = onSlideshow, hasFrames = hasFrames)
         }
+        if (editing) filters(Modifier.fillMaxWidth().padding(top = 6.dp))
     }
 }
 
 private const val MAX_SEARCH_CHARS = 80
-internal val CELL_CORNER = 8.dp
+internal val CELL_CORNER = 4.dp
 
+/**
+ * Most-used first: on a 390dp phone the first chips are the only ones seen without a swipe,
+ * and "find what I just edited" / "my phone JPEGs" beat RAW for most people (design 1.4.6
+ * §图库). The persisted filter is stored by enum name, so reordering never changes a saved query.
+ */
 private val LIBRARY_FILTER_CHIPS: List<Pair<LibraryFilter?, Int>> = listOf(
     null to R.string.library_filter_all,
-    LibraryFilter.RAW to R.string.library_filter_raw,
-    LibraryFilter.PHOTO to R.string.library_filter_photo,
     LibraryFilter.EDITED to R.string.library_filter_edited,
+    LibraryFilter.PHOTO to R.string.library_filter_photo,
+    LibraryFilter.RAW to R.string.library_filter_raw,
     LibraryFilter.NOT_EDITED to R.string.library_filter_not_edited,
 )
 

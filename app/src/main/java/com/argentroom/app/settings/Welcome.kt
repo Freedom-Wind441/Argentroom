@@ -44,6 +44,9 @@ import com.argentroom.app.silverphase.SpGlyph
 import com.argentroom.app.silverphase.SpGlyphIcon
 import com.argentroom.app.silverphase.SpOptionRail
 import com.argentroom.app.silverphase.spControlId
+import com.argentroom.app.silverphase.SpRevealText
+import com.argentroom.app.silverphase.spAurora
+import com.argentroom.app.silverphase.spGlow
 import com.argentroom.app.ui.Darkroom
 import com.argentroom.app.ui.Dropdown
 import com.argentroom.app.ui.StudioBarContrast
@@ -93,7 +96,7 @@ private fun rememberPlates(): LightTable? {
  * the same physical orientation as the comparison divider. */
 @Composable
 private fun ProofWindow(plates: LightTable?, lesson: Lesson, selected: Boolean, modifier: Modifier) {
-    val frame = RoundedCornerShape(18.dp)
+    val frame = RoundedCornerShape(SpDesign.cardRadius)
     Box(
         modifier.aspectRatio(PLATE_RATIO)
             .clip(frame).background(MaterialTheme.colorScheme.surfaceContainer)
@@ -110,7 +113,7 @@ private fun ProofWindow(plates: LightTable?, lesson: Lesson, selected: Boolean, 
             val b = rememberLeasedImage(plates.film) ?: return@Box
             val reveal = animateFloatAsState(
                 targetValue = if (lesson == Lesson.EXPORT || selected) 1f else 0f,
-                animationSpec = if (LocalSpReduceMotion.current) snap() else tween(320),
+                animationSpec = if (LocalSpReduceMotion.current) snap() else com.argentroom.app.silverphase.SpMotion.easeInOut(260),
                 label = "firstLightReveal",
             )
             val caption = stringResource(R.string.guide_neon)
@@ -146,11 +149,13 @@ private fun FirstLightControls(
             modifier = Modifier.fillMaxWidth().testTag("first_light.pages").semantics { stateDescription = page },
             onSelect = onLesson,
         )
-        Text(
+        // Each lesson's title develops in like the plate above it (static with Reduce Motion).
+        SpRevealText(
             stringResource(lesson.title),
             style = if (denseType) MaterialTheme.typography.titleLarge.copy(lineHeight = 25.sp) else MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold, color = colors.onSurface,
             modifier = Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
+            key = lesson,
         )
         val explanation = if (lesson == Lesson.EXPORT && format == ExportFormat.PNG) R.string.guide_png else lesson.body
         Text(
@@ -225,7 +230,10 @@ internal fun WelcomeFlow(
         StudioBarContrast(dark = true)
         val colors = MaterialTheme.colorScheme
         Box(
-            Modifier.fillMaxSize().background(colors.surface).safeDrawingPadding(),
+            // Safelight ambience behind the copy only; the teaching plate stays untinted.
+            Modifier.fillMaxSize().background(colors.surface)
+                .spAurora(listOf(colors.primary, colors.tertiary, colors.secondary), intensity = .11f)
+                .safeDrawingPadding(),
             contentAlignment = Alignment.TopCenter,
         ) {
             val font = LocalDensity.current.fontScale.coerceIn(1f, 2f)
@@ -257,6 +265,7 @@ internal fun WelcomeFlow(
                     val minPlateHeight = if (font >= 1.4f) 104.dp else 138.dp
                     val maxPlateHeight = maxOf(minPlateHeight, minOf(maxHeight * .58f, maxHeight - copyRoom))
                     val scroll = rememberScrollState()
+                    LaunchedEffect(lesson) { scroll.scrollTo(0) }
                     val controls: @Composable () -> Unit = {
                         FirstLightControls(
                             lesson, { lesson = it }, selected, { selected = it }, format, { format = it },
@@ -283,12 +292,12 @@ internal fun WelcomeFlow(
                         // Keep a small top inset on short/large-type devices; no fixed text
                         // heights, and the whole panel still scrolls past the pinned actions.
                         val plateHeight = minOf(minOf(maxWidth, 486.dp) / PLATE_RATIO, maxPlateHeight)
-                        val reserve = 260.dp * font
+                        val reserve = (if (startScreen == null) 248.dp else 334.dp) * font
                         val inset = ((maxHeight - plateHeight - reserve) / 2).coerceIn(if (font >= 1.4f) 4.dp else 8.dp, 68.dp)
                         Column(
                             Modifier.widthIn(max = 486.dp).fillMaxSize().verticalScroll(scroll)
                                 .padding(top = inset, bottom = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (font >= 1.4f) 8.dp else 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (font >= 1.4f) 8.dp else 14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             ProofWindow(plates, lesson, selected, Modifier.heightIn(max = maxPlateHeight))
@@ -314,7 +323,9 @@ internal fun WelcomeFlow(
                             if (lesson == Lesson.EXPORT) onFinish() else lesson = Lesson.entries[lesson.ordinal + 1]
                         },
                         contentPadding = actionPadding,
-                        modifier = Modifier.weight(1.35f).heightIn(min = 52.dp).testTag("first_light.primary"),
+                        modifier = Modifier.weight(1.35f).heightIn(min = 52.dp)
+                            .spGlow(colors.primary, ButtonDefaults.shape)
+                            .testTag("first_light.primary"),
                     ) {
                         Text(stringResource(when {
                             onPick != null -> R.string.editor_open_photo
