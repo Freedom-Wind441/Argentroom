@@ -110,6 +110,15 @@ struct DecodeOptions {
     // decoded-pixel limit is these bytes over the decode's measured peak per pixel
     // (raw_decode_budget.h) instead of the fixed MemAvailable tiers. 0 = the tiers.
     std::uint64_t admittedBytes = 0;
+
+    // Explicit native-host research path. The synchronous caller may compute
+    // the exact existing area-reduction geometry after actual LibRaw usable
+    // crop and any existing nearest-step proxy reduction. No callback means
+    // the original decoder behavior (all current JNI callers). No change to
+    // demosaic, pre-decode admission, source samples, descriptor or cleanup.
+    using AreaTarget = bool (*)(const void*,int,int,int*,int*) noexcept;
+    AreaTarget areaTarget = nullptr;
+    const void* areaTargetContext = nullptr;
 };
 
 // Stable decode status codes. These cross to Kotlin (RawDecoder.DecodeStatus)
@@ -397,6 +406,10 @@ struct DecodeResult {
     DecodedFloatBuffer rgb;       // size == width * height * 3
     int width = 0;
     int height = 0;
+    // Nonzero only when the explicit exact row reduction was used. Preserve
+    // actual geometry before the caller's independent pixel ceiling.
+    int areaSourceWidth = 0;
+    int areaSourceHeight = 0;
     std::string colorSpace = "ProPhoto RGB";
     bool ok = false;
     std::string error;            // populated when ok == false

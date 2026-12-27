@@ -24,6 +24,9 @@
 #include "raw_input_snapshot.h"
 #include "raw_decode_budget.h"
 #include "raw_cleanup.h"
+#if defined(SFRAW_ENABLE_EXACT_ROW_COLOUR)
+#include "raw_exact_area_rows.h"
+#endif
 #include "raw_inset_crop.h"
 #include "dng_illuminant_profile.h"
 
@@ -3051,64 +3054,109 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
     result.descriptor.outputSubsampleStep = step;
     result.width = ow;
     result.height = oh;
-    result.rgb.allocateUninitialized(static_cast<size_t>(ow) * oh * 3U);
-    mAllocate = phaseMs();
-    for (int oy = 0; oy < oh; ++oy) {
-        if (cancellationRequested(options)) return cancellationFailure();
-        const size_t srow =
-            (static_cast<size_t>(cropY) + static_cast<size_t>(oy) * step) * bitmapW +
-            static_cast<size_t>(cropX);
-        for (int ox = 0; ox < ow; ++ox) {
-            const size_t si = (srow + static_cast<size_t>(ox) * step) * 3;
-            const size_t di = (static_cast<size_t>(oy) * ow + ox) * 3;
-            if (image->bits == 16) {
-                result.rgb[di] = static_cast<float>(src16[si]) * processedScale;
-                result.rgb[di + 1] =
-                    static_cast<float>(src16[si + 1]) * processedScale;
-                result.rgb[di + 2] =
-                    static_cast<float>(src16[si + 2]) * processedScale;
-            } else {
-                result.rgb[di] = static_cast<float>(src8[si]) * processedScale;
-                result.rgb[di + 1] =
-                    static_cast<float>(src8[si + 1]) * processedScale;
-                result.rgb[di + 2] =
-                    static_cast<float>(src8[si + 2]) * processedScale;
+#if defined(SFRAW_ENABLE_EXACT_ROW_COLOUR)
+    int tw=ow,th=oh;
+    const bool streamed=options.areaTarget!=nullptr && options.chromaNoiseReduction==0.0f &&
+        options.areaTarget(options.areaTargetContext,ow,oh,&tw,&th) &&
+        tw>0&&th>0&&tw<=ow&&th<=oh&&(tw<ow||th<oh);
+    if(streamed){
+        if(cancellationRequested(options))return cancellationFailure();
+        // Only the already processed, precision-validated LibRaw bitmap is
+        // consumed here. Exactly the old normalized float32 -> CAT float32
+        // -> tint float32 -> ProPhoto float32 per-source-pixel boundaries.
+        // Area sums still visit source pixels in row-major order for EACH
+        // destination pixel. No averaging before nonlinear/rounded colour
+        // operations and no changed WB/geometry/AE/film seed.
+        result.rgb.allocateUninitialized(static_cast<size_t>(tw)*th*3U);
+        mAllocate=phaseMs();
+        const auto loadRow=[&](int iy,float* row,size_t count){
+            if(count!=static_cast<size_t>(ow)*3U||cancellationRequested(options))return false;
+            const size_t srow=(static_cast<size_t>(cropY)+static_cast<size_t>(iy)*step)*bitmapW+static_cast<size_t>(cropX);
+            for(int ox=0;ox<ow;++ox){
+                const size_t si=(srow+static_cast<size_t>(ox)*step)*3,di=static_cast<size_t>(ox)*3;
+                if(image->bits==16){
+                    row[di]=static_cast<float>(src16[si])*processedScale;
+                    row[di+1]=static_cast<float>(src16[si+1])*processedScale;
+                    row[di+2]=static_cast<float>(src16[si+2])*processedScale;
+                }else{
+                    row[di]=static_cast<float>(src8[si])*processedScale;
+                    row[di+1]=static_cast<float>(src8[si+1])*processedScale;
+                    row[di+2]=static_cast<float>(src8[si+2])*processedScale;
+                }
+            }
+            return applyAcesWhiteBalance(row,static_cast<size_t>(ow),options) &&
+                aces2065ToProPhotoRGBImpl(row,static_cast<size_t>(ow),options.cancelFlag);
+        };
+        const auto areaStatus=exact_area_rows::reduce(result.rgb.data(),result.rgb.size(),ow,oh,tw,th,
+            loadRow,[&](){return cancellationRequested(options);});
+        if(areaStatus==exact_area_rows::Result::cancelled)return cancellationFailure();
+        if(areaStatus!=exact_area_rows::Result::ok){
+            DecodeResult failed;failed.status=SFRAW_ERR_FORMAT;failed.error="invalid exact RAW row area geometry";return failed;
+        }
+        image.reset();mCopy=phaseMs(); // includes WB, matrix and area integration
+        result.areaSourceWidth=ow;result.areaSourceHeight=oh;result.width=tw;result.height=th;
+    }else
+#endif
+    {
+        result.rgb.allocateUninitialized(static_cast<size_t>(ow) * oh * 3U);
+        mAllocate = phaseMs();
+        for (int oy = 0; oy < oh; ++oy) {
+            if (cancellationRequested(options)) return cancellationFailure();
+            const size_t srow =
+                (static_cast<size_t>(cropY) + static_cast<size_t>(oy) * step) * bitmapW +
+                static_cast<size_t>(cropX);
+            for (int ox = 0; ox < ow; ++ox) {
+                const size_t si = (srow + static_cast<size_t>(ox) * step) * 3;
+                const size_t di = (static_cast<size_t>(oy) * ow + ox) * 3;
+                if (image->bits == 16) {
+                    result.rgb[di] = static_cast<float>(src16[si]) * processedScale;
+                    result.rgb[di + 1] =
+                        static_cast<float>(src16[si + 1]) * processedScale;
+                    result.rgb[di + 2] =
+                        static_cast<float>(src16[si + 2]) * processedScale;
+                } else {
+                    result.rgb[di] = static_cast<float>(src8[si]) * processedScale;
+                    result.rgb[di + 1] =
+                        static_cast<float>(src8[si + 1]) * processedScale;
+                    result.rgb[di + 2] =
+                        static_cast<float>(src8[si + 2]) * processedScale;
+                }
             }
         }
-    }
-    mCopy = phaseMs();
-    image.reset();
+        mCopy = phaseMs();
+        image.reset();
 
-    if (!applyAcesWhiteBalance(result.rgb.data(), static_cast<size_t>(ow) * oh,
-                               options)) {
-        return cancellationFailure();
-    }
-    mAdapt = phaseMs();
+        if (!applyAcesWhiteBalance(result.rgb.data(), static_cast<size_t>(ow) * oh,
+                                   options)) {
+            return cancellationFailure();
+        }
+        mAdapt = phaseMs();
 
-    // Final colourspace conversion: linear ACES2065-1 -> linear ProPhoto RGB, the
-    // engine's input space (raw_file_processor.py's output_colorspace step). Done
-    // AFTER the ACES-space white-balance adaptation, matching the oracle order.
-    // Without this the buffer was tagged ACES but read as ProPhoto downstream
-    // (spektra_jni hardcodes the engine input to ProPhoto), so every native RAW
-    // decode ran through the wrong primaries.
-    if (!aces2065ToProPhotoRGBImpl(result.rgb.data(),
-                                   static_cast<size_t>(ow) * oh,
-                                   options.cancelFlag)) {
-        return cancellationFailure();
-    }
-    mColour = phaseMs();
-    if (cancellationRequested(options)) return cancellationFailure();
-    if (options.chromaNoiseReduction > 0.0f &&
-        !cleanup::reduceChromaNoise(result.rgb.data(), ow, oh,
-                                    options.chromaNoiseReduction,
-                                    options.cancelFlag)) {
-        return cancellationFailure();
-    }
+        // Final colourspace conversion: linear ACES2065-1 -> linear ProPhoto RGB, the
+        // engine's input space (raw_file_processor.py's output_colorspace step). Done
+        // AFTER the ACES-space white-balance adaptation, matching the oracle order.
+        // Without this the buffer was tagged ACES but read as ProPhoto downstream
+        // (spektra_jni hardcodes the engine input to ProPhoto), so every native RAW
+        // decode ran through the wrong primaries.
+        if (!aces2065ToProPhotoRGBImpl(result.rgb.data(),
+                                       static_cast<size_t>(ow) * oh,
+                                       options.cancelFlag)) {
+            return cancellationFailure();
+        }
+        mColour = phaseMs();
+        if (cancellationRequested(options)) return cancellationFailure();
+        if (options.chromaNoiseReduction > 0.0f &&
+            !cleanup::reduceChromaNoise(result.rgb.data(), ow, oh,
+                                        options.chromaNoiseReduction,
+                                        options.cancelFlag)) {
+            return cancellationFailure();
+        }
+    } // no requested row reduction or spatial chroma clean-up must keep old route
 
 #ifdef __ANDROID__
     __android_log_print(ANDROID_LOG_INFO, "sfraw",
         "decoded %dx%d (halfSize=%d) -> %dx%d (maxLongEdge=%d, step=%d)",
-        fullW, fullH, options.halfSize ? 1 : 0, ow, oh, options.maxLongEdge, step);
+        fullW, fullH, options.halfSize ? 1 : 0, result.width, result.height, options.maxLongEdge, step);
     __android_log_print(ANDROID_LOG_INFO, "sfraw",
         "decode phases ms: io=%.3f open=%.3f unpack=%.3f process=%.3f "
         "memimg=%.3f output_alloc=%.3f copy=%.3f adapt=%.3f colour=%.3f "

@@ -68,6 +68,67 @@ struct ImageGuard {
 };
 uint8_t display_byte(float v) {return ar_display::byte(v);}
 }
+#if defined(AR_ENABLE_RAW)
+namespace {
+// Same existing portable pixel-cap plan, evaluated on the *actual* post
+// LibRaw usable/proxy geometry. Both the early and late paths call this.
+bool raw_area_plan(const ARRawOptions* raw,int w,int h,int& nw,int& nh,const char*& reason){
+    double factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(w)*h)),
+                           double(raw->edge_ceiling)/std::max(w,h)});
+    if(raw->crop_active){
+        double center[]={.5,.5},size[]={raw->crop_size_x,raw->crop_size_y};
+        int row,col,ch,cw;spk::crop_box(h,w,center,size,&row,&col,&ch,&cw);
+        if(cw<1||ch<1){reason="crop has no source pixels";return false;}
+        const double budget=raw->preview?12'000'000.:double(max_pixels);
+        const int edge=raw->preview?4096:16000;
+        factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(cw)*ch)),
+                   double(raw->edge_ceiling)/std::max(cw,ch),
+                   std::sqrt(budget/(double(w)*h)),double(edge)/std::max(w,h)});
+    }
+    nw=std::max(1,int(std::floor(w*factor)));nh=std::max(1,int(std::floor(h*factor)));
+    if(raw->crop_active){
+        const double center[]={.5,.5},size[]={raw->crop_size_x,raw->crop_size_y};
+        auto retained=[&](int width,int height){
+            int row,col,ch,cw;spk::crop_box(height,width,center,size,&row,&col,&ch,&cw);
+            return std::pair<int,int>(cw,ch);
+        };
+        auto fits=[&](int width,int height) {
+            const auto box=retained(width,height);
+            return uint64_t(box.first)*box.second<=uint64_t(raw->pixel_ceiling)&&
+                std::max(box.first,box.second)<=raw->edge_ceiling;
+        };
+        if(!fits(nw,nh)){
+            // Integer crop rounding can overshoot a continuous scale by
+            // a pixel row/column. Find the largest actual admissible
+            // source size; never advertise a ceiling that we exceed.
+            double lo=0.,hi=factor;
+            for(int i=0;i<36;i++){
+                double mid=(lo+hi)*.5;
+                int x=std::max(1,int(std::floor(w*mid))),y=std::max(1,int(std::floor(h*mid)));
+                if(fits(x,y))lo=mid;else hi=mid;
+            }
+            nw=std::max(1,int(std::floor(w*lo)));nh=std::max(1,int(std::floor(h*lo)));
+        }
+        const auto actual=retained(nw,nh);
+        if(actual.first<1||actual.second<1||!fits(nw,nh))
+            {reason="crop cannot fit the requested real pixel ceiling";return false;}
+    }
+    return nw>0&&nh>0&&nw<=w&&nh<=h;
+}
+#if defined(AR_EXPERIMENT_RAW_ROW_COLOUR)
+bool select_early_raw_area(const void* context,int w,int h,int* nw,int* nh) noexcept{
+    if(!context||!nw||!nh)return false;
+    const char* reason="invalid exact area";
+    try{
+        if(!raw_area_plan(static_cast<const ARRawOptions*>(context),w,h,*nw,*nh,reason))return false;
+        // Avoid extra per-row control overhead for a near-identity reduction.
+        // The default (no macro) retains the proven late compaction route.
+        return uint64_t(*nw)*(*nh)*4 <= uint64_t(w)*h*3;
+    }catch(...){return false;}
+}
+#endif
+}
+#endif
 namespace {
 const ARProfileMeta& profile_meta(ARContext* context,const std::string& id){
     auto found=context->profileMeta.find(id);
@@ -372,6 +433,9 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
         d.maxLongEdge=d.halfSize?(raw->crop_active?static_cast<int>(std::min(4096.,std::ceil(raw->edge_ceiling/extent))):raw->edge_ceiling):0;
         d.cancelFlag=cancel?&cancel->cancelled:nullptr;
         d.inputScratchFd=scratch_fd;d.admittedBytes=raw->admitted_bytes;
+#if defined(AR_EXPERIMENT_RAW_ROW_COLOUR)
+        d.areaTarget=select_early_raw_area;d.areaTargetContext=raw;
+#endif
         // Deep preview may exceed a particular device's qualified full
         // sensor budget. Retry only a normal memory rejection with the real
         // half-size RAW path, on a seekable regular source and a verified
@@ -390,7 +454,7 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
                 r=argentroom::decodeFromFd(source_fd,d);
             }
         }
-        if(info) *info=ARRawInfo{r.width,r.height,r.descriptor.effectiveBitsPerSample,
+        if(info) *info=ARRawInfo{r.areaSourceWidth>0?r.areaSourceWidth:r.width,r.areaSourceHeight>0?r.areaSourceHeight:r.height,r.descriptor.effectiveBitsPerSample,
           r.descriptor.processedBitsPerSample,static_cast<int>(r.descriptor.pixelLayout),
           static_cast<int>(r.descriptor.packing),r.descriptor.containerCompression,
           r.descriptor.halfSizeRequested?1:0,r.descriptor.outputSubsampleStep,r.status,r.librawCode,
@@ -404,45 +468,14 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
         if(r.width<1||r.height<1||r.rgb.size()!=static_cast<uint64_t>(r.width)*r.height*3u)
             return fail(SPK_ERR_INTERNAL,"invalid native RAW geometry");
         int w=r.width,h=r.height;
-        double factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(w)*h)),
-                               double(raw->edge_ceiling)/std::max(w,h)});
-        if(raw->crop_active){
-            double center[]={.5,.5},size[]={raw->crop_size_x,raw->crop_size_y};
-            int row,col,ch,cw;spk::crop_box(h,w,center,size,&row,&col,&ch,&cw);
-            if(cw<1||ch<1)return fail(SPK_ERR_BAD_ARGS,"crop has no source pixels");
-            const double budget=raw->preview?12'000'000.:double(max_pixels);
-            const int edge=raw->preview?4096:16000;
-            factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(cw)*ch)),
-                       double(raw->edge_ceiling)/std::max(cw,ch),
-                       std::sqrt(budget/(double(w)*h)),double(edge)/std::max(w,h)});
-        }
-        int nw=std::max(1,int(std::floor(w*factor))),nh=std::max(1,int(std::floor(h*factor)));
-        if(raw->crop_active){
-            const double center[]={.5,.5},size[]={raw->crop_size_x,raw->crop_size_y};
-            auto retained=[&](int width,int height){
-                int row,col,ch,cw;spk::crop_box(height,width,center,size,&row,&col,&ch,&cw);
-                return std::pair<int,int>(cw,ch);
-            };
-            auto fits=[&](int width,int height) {
-                const auto box=retained(width,height);
-                return uint64_t(box.first)*box.second<=uint64_t(raw->pixel_ceiling)&&
-                    std::max(box.first,box.second)<=raw->edge_ceiling;
-            };
-            if(!fits(nw,nh)){
-                // Integer crop rounding can overshoot a continuous scale by
-                // a pixel row/column. Find the largest actual admissible
-                // source size; never advertise a ceiling that we exceed.
-                double lo=0.,hi=factor;
-                for(int i=0;i<36;i++){
-                    double mid=(lo+hi)*.5;
-                    int x=std::max(1,int(std::floor(w*mid))),y=std::max(1,int(std::floor(h*mid)));
-                    if(fits(x,y))lo=mid;else hi=mid;
-                }
-                nw=std::max(1,int(std::floor(w*lo)));nh=std::max(1,int(std::floor(h*lo)));
-            }
-            const auto actual=retained(nw,nh);
-            if(actual.first<1||actual.second<1||!fits(nw,nh))
-                return fail(SPK_ERR_BAD_ARGS,"crop cannot fit the requested real pixel ceiling");
+        const int sourceW=r.areaSourceWidth>0?r.areaSourceWidth:w,sourceH=r.areaSourceHeight>0?r.areaSourceHeight:h;
+        int nw=0,nh=0;const char* reason="invalid native RAW resize geometry";
+        if(!raw_area_plan(raw,sourceW,sourceH,nw,nh,reason))return fail(SPK_ERR_BAD_ARGS,reason);
+        if(r.areaSourceWidth>0||r.areaSourceHeight>0){
+            // The exact early geometry must agree with the original plan;
+            // never resample it twice or publish inconsistent metadata.
+            if(r.areaSourceWidth<1||r.areaSourceHeight<1||nw!=w||nh!=h)
+                return fail(SPK_ERR_INTERNAL,"native RAW row area geometry mismatch");
         }
         // Fractional-area linear resampling, no source enlargement or proxy export.
         // DecodeResult owns this transient allocation exclusively. Compact
