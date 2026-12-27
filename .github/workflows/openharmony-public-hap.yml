@@ -11,8 +11,6 @@ jobs:
     if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/openharmony-public-hap'
     runs-on: ubuntu-24.04
     timeout-minutes: 65
-    env:
-      OHOS_PUBLIC_WORK: ${{ runner.temp }}/oh7-public
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -23,6 +21,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           df -h .
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "OHOS_PUBLIC_WORK=$RUNNER_TEMP/oh7-public" >> "$GITHUB_ENV"
           node --version
           java --version
           cmake --version
