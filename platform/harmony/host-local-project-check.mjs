@@ -35,7 +35,7 @@ try{
  };
  export const cryptoFramework={createMd:()=>{let h=crypto.createHash('sha256');return {
    update:async b=>h.update(b.data),digest:async()=>({data:h.digest()})};}};
- export const buffer=Buffer;export const util={generateRandomUUID:crypto.randomUUID};
+ export const buffer=Buffer;export const util={generateRandomUUID:crypto.randomUUID,TextEncoder:class {encodeInto(s){return new TextEncoder().encode(s);}}};
  `;
  fs.writeFileSync(path.join(root,'shim.mjs'),shim);
  const originalModel=fs.readFileSync(new URL('./entry/src/main/ets/model/NativeProjects.ets',import.meta.url),'utf8');

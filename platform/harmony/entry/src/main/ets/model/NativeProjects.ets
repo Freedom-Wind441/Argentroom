@@ -164,8 +164,8 @@ export class NativeProjects {
     }
     // Commit one small receipt only after the source is durable and verified.
     // A failed overwrite leaves the earlier committed recipe untouched.
-    const json=Uint8Array.from(buffer.from(JSON.stringify(record),'utf8'));
-    const receipt=Uint8Array.from(buffer.from((await digestBytes(json))+'\n','utf8'));
+    const json=new util.TextEncoder().encodeInto(JSON.stringify(record));
+    const receipt=new util.TextEncoder().encodeInto((await digestBytes(json))+'\n');
     if(receipt.byteLength+json.byteLength>MAX_RECORD){throw new Error('工程配方超出上限');}
     const part=this.records+'/'+util.generateRandomUUID()+'.part';
     let committed=false;

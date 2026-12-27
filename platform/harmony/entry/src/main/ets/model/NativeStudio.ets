@@ -10,7 +10,7 @@ import { buffer, util } from '@kit.ArkTS';
 import native from 'libentry.so';
 import { Recipe, RenderResult, CameraProjectProjection } from 'libentry.so';
 import { CameraProjects, PortableCameraDocument } from './CameraProjects';
-import { NativeProjects, LocalProject } from './NativeProjects';
+import { NativeProjects, LocalProject, LocalSource } from './NativeProjects';
 import { jpegOrientation } from './JPEGOrientation';
 import { mustUseRAW } from './PhotoKind';
 
@@ -222,7 +222,8 @@ export class NativeStudio {
     return document;
   }
   async saveLocalProject(document:Document,recipe:Recipe,pixelCeiling:number,copy:boolean):Promise<Document>{
-    const project=await this.localProjects.save(document,recipe,pixelCeiling,copy?'':document.localID??'');
+    const source:LocalSource={path:document.path,name:document.name,sha256:document.sha256,raw:document.raw,portableID:document.portableID};
+    const project=await this.localProjects.save(source,recipe,pixelCeiling,copy?'':document.localID??'');
     return this.localProjectDocument(project);
   }
   async openCaptured(id: string): Promise<Document> {
