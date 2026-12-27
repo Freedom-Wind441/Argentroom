@@ -75,7 +75,7 @@ The [material catalogue](app/src/main/assets/silverphase/stock_catalog.json) lis
 
 ## Inside the darkroom
 
-**1.4.8**　Retain a real editable negative and its verified print relationship before publishing. Tap the latest camera image to review the saved print in the system photo viewer, or hold it to enter the explicit original-edit workflow. The original archive is available from the Library, and RAW scene white balance can be selected before the shutter. Device-dependent maximum-resolution Bayer RAW and [indoor DNG input calibration](docs/RAW_DNG.md) remain opt-in experiments; ordinary capture and the original as-shot input remain the defaults. See the [release notes](docs/releases/v1.4.8.md).
+**1.4.9**　Restore genuine DNG capture when Android records the focal-length metadata in the primary TIFF directory; never silently publish JPEG after an explicit RAW request. Highest output attempts a compatible public native maximum RAW readout and reports actual dimensions. Portable original + recipe projects, batch verified backup/restore, genuine original contacts and capture receipts; sharper deep-crop comparisons, source-domain gray-point WB and exact ARM64 JPEG ingress. Historical recipes, physical film assets and default as-shot RAW calibration stay intact. Native multi-platform sources remain previews; the official downloadable install package is Android ARM64 only. See the [release notes](docs/releases/v1.4.9.md).
 
 **Shoot now, develop later.** Tap to meter in the camera. Development starts after the shutter. When the gallery recognises a camera print, reopen the retained source and try a different treatment.
 

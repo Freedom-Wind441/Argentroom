@@ -1,5 +1,14 @@
 # Changelog
 
+## Argentroom v1.4.9 (versionCode 48)
+
+- Restore genuine DNG selection when Android writes focal metadata in the primary TIFF directory. Keep actual contradictory framing checks; never publish a JPEG on an explicitly requested RAW shutter.
+- Highest output attempts a compatible public native maximum RAW readout and reports actual ordinary RAW dimensions when unavailable. Durable high-resolution shutter recovery and truthful capture receipts.
+- Portable original + non-destructive recipe packages, individually or in batches, with verified backups and non-overwriting restore; source-safe look synchronization.
+- Sharper deep-crop original comparison, real archived-original contacts, source-domain gray-point white balance, and optional exact-area RAW preview.
+- Exact ARM64 JPEG orientation ingress optimization; targeted LibRaw ordinary Olympus / Canon CR3 corrections.
+- [Release notes / 中文说明](docs/releases/v1.4.9.md).
+
 ## Argentroom v1.4.8 (versionCode 47)
 
 - Durable camera-original and print transactions; verified recovery and independent print recipes.
