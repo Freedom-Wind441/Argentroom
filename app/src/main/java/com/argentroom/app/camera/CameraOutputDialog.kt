@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -78,11 +79,12 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
     fun edgeChange(value: CameraOutputPreset) {
         draft = if (value.canStamp) value else value.copy(stamp = CameraStamp.NONE)
     }
+    val availableHeight = LocalConfiguration.current.screenHeightDp.dp
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.camera_output_title)) },
         text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).imePadding().verticalScroll(rememberScrollState()),
+            Column(Modifier.fillMaxWidth().heightIn(max = (availableHeight * .70f).coerceIn(140.dp, 540.dp)).imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CameraOutputReceipt(draft, limit, availablePixels)
                 if (onSavedSetupsChange != null) {
@@ -241,26 +243,58 @@ private fun CameraOutputReceipt(draft: CameraOutputPreset, limit: CameraPixelLim
             maximumFractionDigits = 1
         }.format(it.toDouble() / 1_000_000)
     }
-    Surface(shape = RoundedCornerShape(18.dp), color = colors.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // The actual selected gate proportion, not a synthetic photography preview.
+    // Landscape schematic of the same measured gate lengths in model/overscan.cpp,
+    // not the actual orientation/crop of the photograph still to be taken.
+    val gateAspect = if (!draft.filmEdge) 1.5f else when (draft.format) {
+        "135" -> 36.25f / 24.3f
+        "135_half" -> 24f / 18f
+        "120_645" -> 56f / 41.5f
+        "120_6x6" -> 1f
+        "120_6x7" -> 69.5f / 56f
+        "120_6x8" -> 76f / 56f
+        "120_6x9" -> 84f / 56f
+        "135_xpan" -> 65f / 24f
+        "120_6x12" -> 112f / 56f
+        "120_6x17" -> 168f / 56f
+        else -> 1.5f
+    }
+    val perforated = draft.format in setOf("135", "135_half", "135_xpan")
+    val aspect by animateFloatAsState(gateAspect,
+        animationSpec = if (reduce) SpMotion.snap() else SpMotion.smooth028(.001f), label = "captureGate")
+    val frameName = cameraFormats.firstOrNull { it.first == draft.format }?.second
+    Surface(shape = RoundedCornerShape(18.dp), color = colors.surfaceContainerHighest,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = .55f))) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Canvas(Modifier.size(width = 64.dp, height = 56.dp)) {
                     // This is an abstract contact-frame symbol. The inner frame is
                     // simply inset when there is a physical film edge; no scene pixels.
-                    val inset = 3.dp.toPx() + 5.dp.toPx() * edge.coerceIn(0f, 1f)
+                    val inset = 3.dp.toPx() + 4.dp.toPx() * edge.coerceIn(0f, 1f)
                     val radius = CornerRadius(5.dp.toPx())
+                    drawRoundRect(colors.surface, size = size, cornerRadius = radius)
                     drawRoundRect(colors.outlineVariant, size = size, cornerRadius = radius,
-                        style = Stroke(1.5.dp.toPx()))
-                    drawRoundRect(colors.primaryContainer, topLeft = Offset(inset, inset),
-                        size = Size((size.width - inset*2).coerceAtLeast(0f), (size.height - inset*2).coerceAtLeast(0f)),
-                        cornerRadius = CornerRadius(3.dp.toPx()))
-                    if (edge > 0f) {
-                        val r = 1.3.dp.toPx()
+                        style = Stroke(1.dp.toPx()))
+                    val roomW = (size.width - inset*2).coerceAtLeast(0f)
+                    val roomH = (size.height - inset*2).coerceAtLeast(0f)
+                    val w = minOf(roomW, roomH * aspect)
+                    val h = w / aspect
+                    val at = Offset((size.width-w)/2, (size.height-h)/2)
+                    drawRoundRect(colors.primaryContainer, topLeft = at, size = Size(w,h),
+                        cornerRadius = CornerRadius(2.dp.toPx()))
+                    drawRoundRect(colors.primary.copy(alpha=.65f), topLeft = at, size = Size(w,h),
+                        cornerRadius = CornerRadius(2.dp.toPx()), style = Stroke(1.dp.toPx()))
+                    if (edge > 0f && perforated) {
+                        val r = 1.25.dp.toPx()
                         for (i in 1..5) {
                             val x = size.width * i / 6f
-                            drawCircle(colors.onSurfaceVariant.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, inset/2))
-                            drawCircle(colors.onSurfaceVariant.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, size.height-inset/2))
+                            drawCircle(colors.primary.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, inset/2))
+                            drawCircle(colors.primary.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, size.height-inset/2))
                         }
+                    } else if (edge > 0f) {
+                        val rail = colors.primary.copy(alpha = .45f * edge.coerceIn(0f, 1f))
+                        drawLine(rail, Offset(inset, inset/2), Offset(size.width-inset, inset/2), strokeWidth = 1.dp.toPx())
+                        drawLine(rail, Offset(inset, size.height-inset/2), Offset(size.width-inset, size.height-inset/2), strokeWidth = 1.dp.toPx())
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -270,6 +304,10 @@ private fun CameraOutputReceipt(draft: CameraOutputPreset, limit: CameraPixelLim
                         Text(if (value != null) stringResource(R.string.camera_output_reported_ceiling, value)
                             else stringResource(R.string.camera_output_ceiling_unknown),
                             style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                    }
+                    if (draft.filmEdge && frameName != null) {
+                        Text(stringResource(frameName), style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant)
                     }
                 }
             }

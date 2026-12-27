@@ -1,6 +1,6 @@
 <resources>
     <string name="camera_output_setups_title">Saved output recipes</string>
-    <string name="camera_output_setups_note">Save a local combination of edge, metadata, pixel ceiling and glow. Only Apply changes the next shutter.</string>
+    <string name="camera_output_setups_note">Save edge, metadata, pixel ceiling and glow. The next shutter changes only after Apply.</string>
     <string name="camera_output_save_setup">Save setup</string>
     <string name="camera_output_delete_setup">Remove setup</string>
     <string name="camera_output_setup_name">Recipe name</string>
@@ -8,5 +8,8 @@
     <string name="camera_output_replace_named">Replace saved recipe</string>
     <string name="camera_output_reported_ceiling">Up to %1$s MP*</string>
     <string name="camera_output_ceiling_unknown">Awaiting a capture stream</string>
-    <string name="camera_output_receipt_note">*Estimate from reported route capacity before physical edges. Actual capture and crop determine final size. The frame symbol is a settings illustration, not a rendered photo.</string>
+    <string name="camera_output_receipt_note">*Estimated photo pixels before borders. Capture and crop settle the final size; frame is schematic.</string>
+    <string name="camera_roll_search_title">Find a film</string>
+    <string name="camera_roll_search_hint">Film, ISO, EI or type</string>
+    <string name="camera_roll_search_note">Local catalogue only. A roll is loaded only when you select it.</string>
 </resources>

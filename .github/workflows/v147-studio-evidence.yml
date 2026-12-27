@@ -48,8 +48,11 @@ jobs:
             --tests '*UpdatePermissionUiTest' --tests '*SettingsScreenUiTest' \
             --tests '*CameraOutputBankTest' --tests '*CameraOutputPrefsTest' \
             --tests '*CameraOutputRecipesUiTest' --tests '*CameraCaptureQualityTest' \
+            --tests '*CameraRollSearchUiTest' --tests '*SpCameraBenchUiTest' \
             --tests '*LibraryLayoutTest' --tests '*LibraryViewModelTest' \
             --tests '*LibraryStudioUiTest' --tests '*FilmProfileMetadataTest' \
+            --tests '*SkinSegmentationTest' --tests '*SkinFieldsTest' \
+            --tests '*SkinNativeResourcesTest' --tests '*SkinModelStoreTest' \
             --tests '*StudioComparisonTest' --tests '*ExportSheetUiTest' --stacktrace
       - name: Upload screenshots and actual results bound to this commit
         if: always()

@@ -23,6 +23,8 @@ import com.argentroom.engine.IoParams
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SkinFieldsTest {
@@ -105,5 +107,25 @@ class SkinFieldsTest {
         val left = IoParams(crop = true, cropCenter = 0.25f to 0.5f, cropSize = 0.5f to 0.5f)
         val boundLeft = listOf(skinMask).withSkinField(left, entry = SkinFieldEntry(key, field, 400, 200))
         assertEquals(1f, boundLeft[0].mask.alphaAt(0.9f, 0.5f), 1e-6f)
+    }
+    @Test fun oldMaskStatusAndResultsCannotOverwriteTheNewPhoto() {
+        val state=SkinFieldPublication()
+        val next=SkinSourceKey("content://second","JPEG",0)
+        state.activate(key)
+        assertTrue(state.advance(key,SkinFieldStatus.Finding))
+        state.activate(next)
+        assertFalse(state.advance(key,SkinFieldStatus.Downloading(.5f)))
+        assertFalse(state.advance(key,SkinFieldStatus.Unavailable))
+        assertFalse(state.complete(key,SkinFieldEntry(key,field,4,2)))
+        assertEquals(SkinFieldStatus.Idle,state.status)
+        assertNull(state.current())
+        assertTrue(state.advance(next,SkinFieldStatus.Finding))
+        state.cancel(key)
+        assertEquals(SkinFieldStatus.Finding,state.status)
+        val made=SkinFieldEntry(next,field,4,2)
+        assertTrue(state.complete(next,made))
+        state.cancel(key)
+        assertSame(made,state.current())
+        assertEquals(SkinFieldStatus.Ready(true),state.status)
     }
 }

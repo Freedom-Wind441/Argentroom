@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import com.argentroom.app.silverphase.LocalSpReduceMotion
 import java.io.File
@@ -67,6 +69,7 @@ class CameraOutputRecipesUiTest {
         val preset=CameraOutputPreset(stamp=CameraStamp.DATA)
         val bank=CameraOutputBank.save(emptyList(),"纪实",preset,CameraPixelLimit.MP12)!!
         var applied=false
+        RuntimeEnvironment.setFontScale(2f)
         compose.setContent {
             SpektraTheme(dark=true,dynamicColor=false) {
                 CompositionLocalProvider(LocalDensity provides Density(1f,2f), LocalSpReduceMotion provides true) {
@@ -77,6 +80,7 @@ class CameraOutputRecipesUiTest {
                 }
             }
         }
+        compose.onNodeWithText(app.getString(R.string.camera_output_title), useUnmergedTree = true).assertHeightIsAtLeast(34.dp)
         compose.onNodeWithText("纪实").performScrollTo().assertIsDisplayed().performClick()
         proof("camera-output-recipes-large")
         compose.onNodeWithText(app.getString(R.string.camera_output_apply)).assertIsDisplayed().performClick()

@@ -179,4 +179,60 @@ class SkinSegmentationTest {
         assertEquals(0f, l[1], 0f)
         assertEquals(0.7152f, l[2], 1e-6f)
     }
+    @Test fun boundedGuideIsBitExactToLegacyNearestAndLumaForEveryShape() {
+        for ((w,h) in listOf(7 to 4, 4 to 7, 1024 to 1024, 2048 to 1537, 1537 to 2048, 1 to 4099)) {
+            val pixels = IntArray(w*h) { i -> (i*1664525 + 1013904223) xor 0xFF000000.toInt() }
+            val (actual,gw,gh)=SkinSegmentation.boundedLumaGuide(pixels,w,h,1024)
+            val expected = if (maxOf(w,h)<=1024) SkinSegmentation.luma(pixels) else {
+                val sampled=IntArray(gw*gh)
+                for(y in 0 until gh) for(x in 0 until gw) {
+                    val sy=((y+0.5f)*h/gh).toInt().coerceIn(0,h-1)
+                    val sx=((x+0.5f)*w/gw).toInt().coerceIn(0,w-1)
+                    sampled[y*gw+x]=pixels[sy*w+sx]
+                }
+                SkinSegmentation.luma(sampled)
+            }
+            assertEquals(expected.size, actual.size)
+            assertTrue("Guide changed for ${w}x$h", actual.indices.all { actual[it].toRawBits()==expected[it].toRawBits() })
+        }
+    }
+    @Test fun optimizedSoftmaxRetainsLegacyFloatProbabilities() {
+        val size = 32
+        val count = SkinModelSpec.NUM_CLASSES
+        val box=Letterbox.fit(size,size,size)
+        val logits = FloatArray(size*size*count) { i -> ((i * 7331) % 2003 - 1001) / 37f }
+        logits[2]=Float.NaN
+        val field=SkinSegmentation.toSkinField(logits,box,size)
+        for (y in 0 until size) for(x in 0 until size) {
+            val base=(y*size+x)*count
+            val values=logits.copyOfRange(base,base+count)
+            val finite=values.all{it.isFinite()}
+            val max=values.maxOrNull()!!
+            var sum=0f
+            for(v in values)sum+=kotlin.math.exp(v-max)
+            for ((cls,channel) in listOf(SemanticClass.FACE_SKIN to SkinModelSpec.CHANNEL_FACE_SKIN,
+                    SemanticClass.BODY_SKIN to SkinModelSpec.CHANNEL_BODY_SKIN)) {
+                val expected=if(finite) kotlin.math.exp(values[channel]-max)/sum else 0f
+                val actual=field.sample(setOf(cls),(x+.5f)/size,(y+.5f)/size)
+                assertEquals(expected.toRawBits(),actual.toRawBits())
+            }
+        }
+    }
+    @Test fun semanticFingerprintMatchesLegacyByteBufferAcrossChunkBoundaries() {
+        val w=137
+        val h=263
+        val face=FloatArray(w*h){ i -> Float.fromBits(0x3e800000 + (i%349)) }
+        val body=FloatArray(w*h){ i -> if(i==16384) -0f else if(i==16385) Float.fromBits(0x7fc00017) else 0f }
+        val planes=mapOf(SemanticClass.FACE_SKIN to face, SemanticClass.BODY_SKIN to body)
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        val bytes=java.nio.ByteBuffer.allocate(4*w*h)
+        digest.update("${w}x$h".toByteArray())
+        for(cls in SemanticClass.entries){
+            val plane=planes[cls]?:continue
+            digest.update(cls.wire.toByteArray())
+            bytes.clear();bytes.asFloatBuffer().put(plane);digest.update(bytes.array())
+        }
+        val expected=digest.digest().joinToString(""){"%02x".format(it)}
+        assertEquals(expected,SemanticField(w,h,planes).fingerprint())
+    }
 }

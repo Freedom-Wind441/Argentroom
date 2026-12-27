@@ -22,7 +22,6 @@ import com.argentroom.app.masks.SemanticField
 import com.argentroom.app.masks.SkinModelSpec
 import com.argentroom.app.masks.SkinSegmentation
 import com.argentroom.app.masks.SkinSegmenter
-import kotlin.math.max
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -38,11 +37,13 @@ internal class LiteRtSkinSegmenter(
         val model: CompiledModel,
         val inputs: List<TensorBuffer>,
         val outputs: List<TensorBuffer>,
-    )
+        val lease: SkinNativeResources,
+    ) {
+        val input = FloatArray(SkinModelSpec.INPUT_SIZE * SkinModelSpec.INPUT_SIZE * 3)
+    }
 
     private val lock = Mutex()
     private var loaded: Loaded? = null
-    private val input = FloatArray(SkinModelSpec.INPUT_SIZE * SkinModelSpec.INPUT_SIZE * 3)
 
     override suspend fun segment(argb: IntArray, width: Int, height: Int): SemanticField? =
         withContext(dispatcher) {
@@ -51,12 +52,12 @@ internal class LiteRtSkinSegmenter(
                     val model = load() ?: return@runCatching null
                     coroutineContext.ensureActive()
                     val box = Letterbox.fit(width, height)
-                    SkinSegmentation.fillInput(argb, box, input)
-                    model.inputs[0].writeFloat(input)
+                    SkinSegmentation.fillInput(argb, box, model.input)
+                    model.inputs[0].writeFloat(model.input)
                     model.model.run(model.inputs, model.outputs)
                     val coarse = SkinSegmentation.toSkinField(model.outputs[0].readFloat(), box)
                     coroutineContext.ensureActive()
-                    val (guide, gw, gh) = guideFor(argb, width, height)
+                    val (guide, gw, gh) = SkinSegmentation.boundedLumaGuide(argb, width, height, MAX_GUIDE)
                     SkinSegmentation.refine(coarse, guide, gw, gh)
                 }.onFailure { t ->
                     if (t is kotlinx.coroutines.CancellationException) throw t
@@ -69,39 +70,42 @@ internal class LiteRtSkinSegmenter(
      * Release the model and its buffers. Takes the same lock as [segment], so it waits for a running
      * inference to finish instead of freeing native memory under it. A later [segment] loads them again.
      */
-    suspend fun close() = lock.withLock {
-        val l = loaded ?: return@withLock
+    suspend fun close() = withContext(dispatcher) { lock.withLock { releaseLoaded() } }
+
+    /** Memory pressure must not free an in-flight inference or wait for it. */
+    suspend fun closeIfIdle(): Boolean = withContext(dispatcher) {
+        if (!lock.tryLock()) return@withContext false
+        try {
+            releaseLoaded()
+            true
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    private fun releaseLoaded() {
+        val l = loaded ?: return
         loaded = null
-        l.inputs.forEach { it.close() }
-        l.outputs.forEach { it.close() }
-        l.model.close()
+        l.lease.close()
     }
 
     private suspend fun load(): Loaded? {
         loaded?.let { return it }
         val file = store.ensure() ?: return null
-        val model = CompiledModel.create(file.absolutePath, CompiledModel.Options(Accelerator.CPU), null)
-        return Loaded(model, model.createInputBuffers(), model.createOutputBuffers()).also { loaded = it }
-    }
-
-    /**
-     * Luma guide for the edge refine, at most [MAX_GUIDE] px on the long side (nearest sampling):
-     * past that the refine costs more than it shows, and the field is bilinear-sampled anyway.
-     */
-    private fun guideFor(argb: IntArray, w: Int, h: Int): Triple<FloatArray, Int, Int> {
-        val long = max(w, h)
-        if (long <= MAX_GUIDE) return Triple(SkinSegmentation.luma(argb), w, h)
-        val gw = max(1, (w.toLong() * MAX_GUIDE / long).toInt())
-        val gh = max(1, (h.toLong() * MAX_GUIDE / long).toInt())
-        val small = IntArray(gw * gh)
-        for (y in 0 until gh) {
-            val sy = ((y + 0.5f) * h / gh).toInt().coerceIn(0, h - 1)
-            for (x in 0 until gw) {
-                val sx = ((x + 0.5f) * w / gw).toInt().coerceIn(0, w - 1)
-                small[y * gw + x] = argb[sy * w + sx]
-            }
+        val lease = SkinNativeResources { Diag.w("skin runtime close failed: ${it.javaClass.simpleName}") }
+        try {
+            val model = CompiledModel.create(file.absolutePath, CompiledModel.Options(Accelerator.CPU), null)
+            lease.own { model.close() }
+            val inputs = model.createInputBuffers()
+            inputs.forEach { buffer -> lease.own { buffer.close() } }
+            val outputs = model.createOutputBuffers()
+            outputs.forEach { buffer -> lease.own { buffer.close() } }
+            return Loaded(model, inputs, outputs, lease).also { loaded = it }
+        } catch (t: Throwable) {
+            // A failed input/output allocation must not retain an already compiled model.
+            lease.close()
+            throw t
         }
-        return Triple(SkinSegmentation.luma(small), gw, gh)
     }
 
     private companion object {

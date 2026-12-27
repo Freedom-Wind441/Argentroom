@@ -70,29 +70,17 @@ internal sealed interface SkinFieldStatus {
     data object Unavailable : SkinFieldStatus
 }
 
-internal object SkinFields {
-    private val SKIN = setOf(SemanticClass.FACE_SKIN, SemanticClass.BODY_SKIN)
-
-    /** For the Masks panel. Written from worker threads too; Compose snapshot state allows that. */
+/** One synchronized publication boundary. An old request can neither publish a field
+ * nor leave its progress/error badge on a newly selected photo. */
+internal class SkinFieldPublication {
     var status: SkinFieldStatus by mutableStateOf(SkinFieldStatus.Idle)
         private set
-
-    /** Bumped by [retry]; the editor keys its compute effect on it. */
     var retryToken: Int by mutableIntStateOf(0)
         private set
+    private var activeKey: SkinSourceKey? = null
+    private var entry: SkinFieldEntry? = null
 
-    @Volatile private var activeKey: SkinSourceKey? = null
-    @Volatile private var entry: SkinFieldEntry? = null
-
-    private val computeLock = Mutex()
-    private var segmenter: LiteRtSkinSegmenter? = null
-    private var store: SkinModelStore? = null
-
-    /**
-     * The editor now shows [key]. Called during composition, before any render effect for the new
-     * photo starts, so a render never binds the previous photo's skin.
-     */
-    fun activate(key: SkinSourceKey) {
+    @Synchronized fun activate(key: SkinSourceKey) {
         if (key == activeKey) return
         activeKey = key
         if (entry?.key != key) {
@@ -100,15 +88,48 @@ internal object SkinFields {
             status = SkinFieldStatus.Idle
         }
     }
-
-    /** The field for the active photo, or null while there is none. */
-    fun current(): SkinFieldEntry? = entry?.takeIf { it.key == activeKey }
-
-    fun retry() {
+    @Synchronized fun isActive(key: SkinSourceKey) = key == activeKey
+    @Synchronized fun current(): SkinFieldEntry? = entry?.takeIf { it.key == activeKey }
+    @Synchronized fun advance(key: SkinSourceKey, next: SkinFieldStatus): Boolean {
+        if (key != activeKey) return false
+        status = next
+        return true
+    }
+    @Synchronized fun complete(key: SkinSourceKey, made: SkinFieldEntry): Boolean {
+        if (key != activeKey || made.key != key) return false
+        entry = made
+        status = SkinFieldStatus.Ready(made.field != null)
+        return true
+    }
+    @Synchronized fun cancel(key: SkinSourceKey) {
+        if (key == activeKey && status !is SkinFieldStatus.Ready) status = SkinFieldStatus.Idle
+    }
+    @Synchronized fun retry() {
         if (status == SkinFieldStatus.Unavailable) {
             status = SkinFieldStatus.Idle
             retryToken++
         }
+    }
+}
+
+internal object SkinFields {
+    private val SKIN = setOf(SemanticClass.FACE_SKIN, SemanticClass.BODY_SKIN)
+    private val publication = SkinFieldPublication()
+    val status: SkinFieldStatus get() = publication.status
+    val retryToken: Int get() = publication.retryToken
+    private val computeLock = Mutex()
+    private var segmenter: LiteRtSkinSegmenter? = null
+    private var store: SkinModelStore? = null
+
+    /** Activate before the new photo's first render; no stale field or progress. */
+    fun activate(key: SkinSourceKey) = publication.activate(key)
+    fun current(): SkinFieldEntry? = publication.current()
+    fun retry() = publication.retry()
+
+    /** Never instantiate an unused model in response to memory pressure. */
+    suspend fun releaseIdleRuntime(): Boolean {
+        val loaded = synchronized(runtimeLock) { segmenter } ?: return true
+        return loaded.closeIfIdle()
     }
 
     /**
@@ -121,47 +142,44 @@ internal object SkinFields {
         dispatchers: AppDispatchers,
         loadArgb: suspend () -> Triple<IntArray, Int, Int>,
     ): Boolean = computeLock.withLock {
-        if (key != activeKey) return@withLock false
+        if (!publication.isActive(key)) return@withLock false
         if (current() != null) return@withLock false
         val (store, segmenter) = runtime(context, dispatchers)
         try {
             if (store.cached() == null) {
-                status = SkinFieldStatus.Downloading(0f)
+                if (!publication.advance(key, SkinFieldStatus.Downloading(0f))) return@withLock false
                 val total = SkinModelStore.Pin.SELFIE_MULTICLASS.sizeBytes.toFloat()
                 var shownPercent = 0
                 val file = store.ensure { done ->
                     val percent = (done * 100f / total).toInt().coerceIn(0, 100)
                     if (percent != shownPercent) {
                         shownPercent = percent
-                        status = SkinFieldStatus.Downloading(percent / 100f)
+                        publication.advance(key, SkinFieldStatus.Downloading(percent / 100f))
                     }
                 }
                 if (file == null) {
-                    status = SkinFieldStatus.Unavailable
+                    publication.advance(key, SkinFieldStatus.Unavailable)
                     return@withLock false
                 }
             }
-            status = SkinFieldStatus.Finding
+            if (!publication.advance(key, SkinFieldStatus.Finding)) return@withLock false
             val (argb, w, h) = loadArgb()
             val raw = segmenter.segment(argb, w, h)
             if (raw == null) {
-                status = SkinFieldStatus.Unavailable
+                publication.advance(key, SkinFieldStatus.Unavailable)
                 return@withLock false
             }
             // The presence scan and the fingerprint hash read every cell: off the main thread.
             val made = withContext(dispatchers.default) {
                 SkinFieldEntry(key, raw.takeIf { it.peak(SKIN) >= PRESENCE }, w, h)
             }
-            if (key != activeKey) return@withLock false
-            entry = made
-            status = SkinFieldStatus.Ready(made.field != null)
-            true
+            publication.complete(key, made)
         } catch (c: CancellationException) {
-            if (status !is SkinFieldStatus.Ready) status = SkinFieldStatus.Idle
+            publication.cancel(key)
             throw c
         } catch (t: Exception) {
             Diag.w("skin field failed: ${t.javaClass.simpleName}")
-            status = SkinFieldStatus.Unavailable
+            publication.advance(key, SkinFieldStatus.Unavailable)
             false
         }
     }

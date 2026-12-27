@@ -122,9 +122,17 @@ object SkinSegmentation {
                 }
                 if (finite) {
                     var sum = 0f
-                    for (c in 0 until k) sum += exp(logits[base + c] - maxLogit)
-                    face[i] = exp(logits[base + SkinModelSpec.CHANNEL_FACE_SKIN] - maxLogit) / sum
-                    body[i] = exp(logits[base + SkinModelSpec.CHANNEL_BODY_SKIN] - maxLogit) / sum
+                    var faceExp = 0f
+                    var bodyExp = 0f
+                    for (c in 0 until k) {
+                        val v = exp(logits[base + c] - maxLogit)
+                        sum += v
+                        if (c == SkinModelSpec.CHANNEL_FACE_SKIN) faceExp = v
+                        if (c == SkinModelSpec.CHANNEL_BODY_SKIN) bodyExp = v
+                    }
+                    // Same exponent, sum order and division; no redundant skin exponentiation.
+                    face[i] = faceExp / sum
+                    body[i] = bodyExp / sum
                 }
                 i++
             }
@@ -156,9 +164,36 @@ object SkinSegmentation {
     }
 
     /** Rec. 709 luma (0..1) of packed ARGB pixels, the guide for [refine]. */
-    fun luma(argb: IntArray): FloatArray = FloatArray(argb.size) { i ->
-        val p = argb[i]
+    fun luma(argb: IntArray): FloatArray = FloatArray(argb.size) { i -> lumaOf(argb[i]) }
+
+    private fun lumaOf(p: Int): Float =
         (0.2126f * ch(p, 16) + 0.7152f * ch(p, 8) + 0.0722f * ch(p, 0)) / 255f
+
+    /** Same centre-nearest guide as LiteRt's historical two-buffer path. Use bounded
+     * scratch rows (64 KiB at the 1024-pixel production cap) to preserve contiguous
+     * luma conversion and avoid a second full image or per-pixel coordinate division. */
+    internal fun boundedLumaGuide(argb: IntArray, w: Int, h: Int, limit: Int): Triple<FloatArray, Int, Int> {
+        require(w > 0 && h > 0 && limit > 0 && w.toLong() * h == argb.size.toLong())
+        val long = max(w, h)
+        if (long <= limit) return Triple(luma(argb), w, h)
+        val gw = max(1, (w.toLong() * limit / long).toInt())
+        val gh = max(1, (h.toLong() * limit / long).toInt())
+        // Keep the former float expression/order, not a new rounding rule.
+        val sx = IntArray(gw) { x -> ((x + 0.5f) * w / gw).toInt().coerceIn(0, w - 1) }
+        val guide = FloatArray(gw * gh)
+        val rows = minOf(16, gh)
+        val scratch = IntArray(gw * rows)
+        var y0 = 0
+        while (y0 < gh) {
+            val n = minOf(rows, gh - y0)
+            for (y in 0 until n) {
+                val row = ((y0 + y + 0.5f) * h / gh).toInt().coerceIn(0, h - 1) * w
+                for (x in 0 until gw) scratch[y * gw + x] = argb[row + sx[x]]
+            }
+            for (i in 0 until n * gw) guide[y0 * gw + i] = lumaOf(scratch[i])
+            y0 += n
+        }
+        return Triple(guide, gw, gh)
     }
 
     private fun lerp2(p00: Int, p01: Int, p10: Int, p11: Int, shift: Int, tx: Float, ty: Float): Float {
