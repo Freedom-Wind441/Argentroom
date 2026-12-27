@@ -174,16 +174,34 @@ internal fun SettingsScreen(
             stringResource(R.string.github_update_heading),
             buildList<@Composable () -> Unit> {
                     add {
+                        val stableLabel = stringResource(R.string.github_update_channel_stable)
+                        val betaLabel = stringResource(R.string.github_update_channel_beta)
+                        ChoiceRow(
+                            title = stringResource(R.string.github_update_channel_title),
+                            icon = MaterialSymbols.SystemUpdate,
+                            selected = updateUi.channel,
+                            options = ReleaseChannel.entries,
+                            display = { if (it == ReleaseChannel.STABLE) stableLabel else betaLabel },
+                            note = stringResource(R.string.github_update_channel_warning),
+                            enabled = updateUi.channelSwitchEnabled,
+                            onSelect = { onUpdateAction(UpdateAction.SetChannel(it)) },
+                        )
+                    }
+                    add {
                         val detail = when (updateUi.status) {
                             UpdateStatus.IDLE -> updateUi.currentVersion?.let { stringResource(R.string.update_dialog_current, it) }
                             UpdateStatus.CHECKING -> stringResource(R.string.screen_settings_checking)
                             UpdateStatus.UP_TO_DATE -> stringResource(R.string.screen_settings_up_to_date, updateUi.currentVersion.orEmpty())
+                            UpdateStatus.WAITING_FOR_STABLE -> stringResource(R.string.github_update_wait_for_newer)
                             UpdateStatus.FAILED -> stringResource(R.string.screen_settings_update_check_failed)
                             UpdateStatus.AVAILABLE -> stringResource(if (updateUi.ready) R.string.github_update_ready_tag
                                 else R.string.screen_settings_update_available_tag, updateUi.latestTag.orEmpty())
                         }
+                        val shownDetail = if (updateUi.stableFallback) {
+                            stringResource(R.string.github_update_beta_unavailable, detail.orEmpty())
+                        } else detail
                         NavRow(title = stringResource(R.string.screen_settings_check_updates),
-                            supporting = detail, supportingLive = true, icon = MaterialSymbols.SystemUpdate,
+                            supporting = shownDetail, supportingLive = true, icon = MaterialSymbols.SystemUpdate,
                             enabled = updateUi.status != UpdateStatus.CHECKING,
                             onClick = { onUpdateAction(UpdateAction.CheckNow) })
                     }
@@ -759,11 +777,14 @@ private fun <T> ChoiceRow(
     display: (T) -> String,
     onSelect: (T) -> Unit,
     icon: ImageVector? = null,
+    note: String? = null,
+    enabled: Boolean = true,
 ) {
     var open by remember { mutableStateOf(false) }
     NavRow(
         title = title,
         supporting = display(selected),
+        enabled = enabled,
         onClick = { open = true },
         icon = icon,
         trailing = MaterialSymbols.ChevronRight,
@@ -774,6 +795,8 @@ private fun <T> ChoiceRow(
             title = { Text(title) },
             text = {
                 Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
+                    if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(bottom = 12.dp))
                     options.forEach { option ->
                         Row(
                             Modifier

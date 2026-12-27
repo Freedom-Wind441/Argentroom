@@ -18,6 +18,7 @@ class UpdateControllerTest {
     private val file = File("private-verified.apk")
     private var now = 1_000_000_000L
     private val prefs = object : UpdatePrefs {
+        override var channel = ReleaseChannel.STABLE
         override var autoCheck = false; override var autoDownload = false
         override var lastAutoCheckMillis = 0L; override var lastAttemptMillis = 0L
         override var skippedTag: String? = null; override var prepared: PreparedRelease? = null
@@ -31,10 +32,17 @@ class UpdateControllerTest {
         var opened = 0; var settings = 0; val policies = mutableListOf<Boolean>()
         var wait: CompletableDeferred<Unit>? = null; var waitCheck: CompletableDeferred<Unit>? = null
         var oldProgress: ((Long)->Unit)? = null
-        override fun currentVersion() = "1.3.10"
+        var installed = "1.3.10"
+        var waitNonCancellableCheck: CompletableDeferred<Unit>? = null
+        val channels = mutableListOf<ReleaseChannel>()
+        override fun currentVersion() = installed
         override fun canSelfUpdate() = enabled
-        override suspend fun fetchLatest(currentVersion: String): UpdateInfo? {
-            fetches++; waitCheck?.await(); return latest.takeIf { online }
+        override suspend fun fetchLatest(currentVersion: String, channel: ReleaseChannel): UpdateInfo? {
+            fetches++; channels.add(channel)
+            val captured = latest
+            waitCheck?.await()
+            waitNonCancellableCheck?.let { withContext(NonCancellable) { it.await() } }
+            return captured.takeIf { online }
         }
         override suspend fun cached(tag: String, asset: ApkAsset) = file.takeIf { hasCache }
         override suspend fun download(tag: String, asset: ApkAsset, unmetered: Boolean,
@@ -179,5 +187,94 @@ class UpdateControllerTest {
         c.onAction(UpdateAction.SetAutoCheck(true)); c.onAction(UpdateAction.CheckNow); assertEquals(1,b.fetches)
         c.onAction(UpdateAction.SetAutoCheck(false)); b.waitCheck!!.complete(Unit)
         assertEquals(UpdateStatus.IDLE,c.state.value.status); assertNull(c.state.value.offer); assertNull(c.state.value.notice)
+    }
+    @Test fun switchingChannelDoesNotChangeNetworkConsentAndRechecksOnlyWhenAllowed() {
+        val b = Fake(); val c = create(b)
+        c.onAction(UpdateAction.SetChannel(ReleaseChannel.BETA))
+        assertEquals(0,b.fetches); assertFalse(prefs.autoCheck); assertFalse(prefs.autoDownload)
+        assertEquals(ReleaseChannel.BETA,c.state.value.channel)
+        b.latest=info.copy(prerelease=true)
+        c.onAction(UpdateAction.CheckNow)
+        assertEquals(listOf(ReleaseChannel.BETA),b.channels)
+        assertTrue(c.state.value.offer!!.info.prerelease)
+        // Reopening the same channel is idempotent.
+        c.onAction(UpdateAction.SetChannel(ReleaseChannel.BETA)); assertEquals(1,b.fetches)
+        c.onAction(UpdateAction.SetChannel(ReleaseChannel.STABLE))
+        assertNull(c.state.value.offer); assertNull(c.state.value.latestTag)
+        assertNull(prefs.savedNotes); assertEquals(1,b.fetches)
+        c.onAction(UpdateAction.CheckNow)
+        assertEquals(listOf(ReleaseChannel.BETA,ReleaseChannel.STABLE),b.channels)
+        assertNull(c.state.value.offer) // even a bad backend must not offer beta to Stable
+    }
+
+    @Test fun switchingBackFromNewerBetaNeverOffersDowngradeOrUninstall() {
+        prefs.channel=ReleaseChannel.BETA
+        val b=Fake().apply {
+            installed="1.4.10"
+            latest=info.copy(latestTag="v1.4.9",currentVersion=installed,isNewer=false,apk=null)
+        }
+        val c=create(b)
+        c.onAction(UpdateAction.SetChannel(ReleaseChannel.STABLE))
+        c.onAction(UpdateAction.CheckNow)
+        assertEquals(UpdateStatus.WAITING_FOR_STABLE,c.state.value.status)
+        c.onAction(UpdateAction.ShowOffer)
+        assertFalse(c.state.value.offer!!.canInstallInApp)
+        c.onAction(UpdateAction.Install)
+        assertEquals(0,b.installs+b.downloads)
+        b.latest=info.copy(latestTag="v1.4.10",currentVersion=b.installed,isNewer=false,apk=null)
+        c.onAction(UpdateAction.CheckNow)
+        assertEquals(UpdateStatus.UP_TO_DATE,c.state.value.status)
+    }
+
+    @Test fun lateBetaMetadataCannotRestoreOfferAfterSwitchingToStable() {
+        prefs.channel=ReleaseChannel.BETA; prefs.autoCheck=true
+        val wait=CompletableDeferred<Unit>()
+        val b=Fake().apply { latest=info.copy(prerelease=true); waitNonCancellableCheck=wait }
+        val c=create(b)
+        c.onAction(UpdateAction.AutoCheck)
+        assertEquals(listOf(ReleaseChannel.BETA),b.channels)
+        b.latest=info.copy(prerelease=false)
+        b.waitNonCancellableCheck=null
+        c.onAction(UpdateAction.SetChannel(ReleaseChannel.STABLE))
+        assertNull(c.state.value.offer); assertNull(c.state.value.notice)
+        wait.complete(Unit)
+        assertEquals(listOf(ReleaseChannel.BETA,ReleaseChannel.STABLE),b.channels)
+        c.onAction(UpdateAction.ShowOffer)
+        assertFalse(c.state.value.offer!!.info.prerelease)
+        assertFalse(prefs.savedNotes!!.prerelease)
+    }
+
+    @Test fun switchingWhileBetaDownloadCancelsAndInvalidatesPreparedCache() {
+        prefs.channel=ReleaseChannel.BETA; prefs.autoCheck=true; prefs.autoDownload=true
+        val b=Fake().apply { latest=info.copy(prerelease=true); wait=CompletableDeferred() }
+        val c=create(b)
+        c.onAction(UpdateAction.AutoCheck)
+        assertEquals(1,b.downloads); val late=b.oldProgress!!
+        b.latest=null
+        c.onAction(UpdateAction.SetChannel(ReleaseChannel.STABLE))
+        b.wait!!.complete(Unit); late(100)
+        assertNull(prefs.prepared); assertNull(c.state.value.offer)
+        assertFalse(c.state.value.ready); assertFalse(b.hasCache)
+        assertTrue(prefs.autoCheck); assertTrue(prefs.autoDownload)
+        assertEquals(0,b.installs+b.verifies)
+    }
+
+    @Test fun stableRejectsPreparedBetaAfterRestart() {
+        prefs.channel=ReleaseChannel.STABLE
+        prefs.prepared=PreparedRelease(tag,100,"a".repeat(64),prerelease=true)
+        prefs.savedNotes=SavedReleaseNotes(tag,"Beta only",prerelease=true)
+        val b=Fake().apply { hasCache=true; online=false }
+        val c=create(b); c.onAction(UpdateAction.AutoCheck); c.onAction(UpdateAction.ShowOffer)
+        assertNull(prefs.prepared); assertFalse(b.hasCache); assertNull(c.state.value.offer)
+        assertEquals(0,b.downloads+b.installs+b.fetches)
+    }
+
+    @Test fun betaListFailureCanShowExplicitStableFallback() {
+        prefs.channel=ReleaseChannel.BETA
+        val b=Fake().apply { latest=info.copy(stableFallback=true) }
+        val c=create(b); c.onAction(UpdateAction.CheckNow)
+        assertTrue(c.state.value.stableFallback)
+        assertFalse(c.state.value.offer!!.info.prerelease)
+        assertTrue(c.state.value.offer!!.canInstallInApp)
     }
 }

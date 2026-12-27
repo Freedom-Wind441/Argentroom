@@ -218,6 +218,15 @@ class SettingsScreenUiTest {
             UpdateAction.SetAutoCheck(false)), calls.updates)
     }
 
+    @Test fun directUpdateChannelOffersExplicitBetaChoiceAndWarning() {
+        val calls = show(update = UpdateUiState(enabled = true, autoCheck = false))
+        compose.onNodeWithText(str(R.string.github_update_channel_stable)).assertExists()
+        click(R.string.github_update_channel_title)
+        compose.onNodeWithText(str(R.string.github_update_channel_warning)).assertExists()
+        compose.onNodeWithText(str(R.string.github_update_channel_beta)).performClick()
+        assertEquals(listOf(UpdateAction.SetChannel(ReleaseChannel.BETA)), calls.updates)
+    }
+
     @Test fun offlineSettingsDoNotOfferNetworkChecks() {
         val calls = show()
         compose.onNodeWithText(str(R.string.screen_settings_check_updates)).assertDoesNotExist()

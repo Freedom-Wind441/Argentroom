@@ -30,6 +30,7 @@ class UpdatePermissionUiTest {
         prefFile.edit().clear().putBoolean("auto_check",true).commit() // unrelated legacy bit must not opt in
         val prefs=SharedUpdatePrefs.create(app)
         assertTrue(prefs.autoCheck); assertFalse(prefs.autoDownload)
+        assertEquals(ReleaseChannel.STABLE,prefs.channel) // backward-compatible default
         prefs.autoCheck=false // explicit choice survives restart rather than being overwritten by the new default
         assertFalse(SharedUpdatePrefs.create(app).autoCheck)
         val tag="v1.3.11"
@@ -41,7 +42,7 @@ class UpdatePermissionUiTest {
             val file=File(app.cacheDir,"test.apk")
             override fun currentVersion()="1.3.10"
             override fun canSelfUpdate()=true
-            override suspend fun fetchLatest(currentVersion:String)=info
+            override suspend fun fetchLatest(currentVersion:String, channel:ReleaseChannel)=info
             override suspend fun cached(tag:String,asset:ApkAsset)=file.takeIf { downloads>0 }
             override suspend fun download(tag:String,asset:ApkAsset,unmetered:Boolean,onProgress:(Long)->Unit):DownloadResult {
                 downloads++; return DownloadResult.Ok(file)
@@ -78,5 +79,27 @@ class UpdatePermissionUiTest {
             assertEquals(PreparedRelease(tag,1024,"c".repeat(64)),restored.prepared)
             assertFalse(restored.autoCheck)
         } finally { scope.cancel(); prefFile.edit().clear().commit() }
+    }
+    @Test fun channelMigrationClearsOldRecordsAndKeepsNetworkConsent() {
+        val app=RuntimeEnvironment.getApplication()
+        val raw=app.getSharedPreferences(SharedUpdatePrefs.FILE,0)
+        raw.edit().clear().putString("github_verified_asset_v2","v1.4.6|100|${"a".repeat(64)}").commit()
+        try {
+            val prefs=SharedUpdatePrefs.create(app)
+            assertEquals(ReleaseChannel.STABLE,prefs.channel)
+            assertEquals(PreparedRelease("v1.4.6",100,"a".repeat(64)),prefs.prepared)
+            prefs.autoCheck=false
+            prefs.channel=ReleaseChannel.BETA
+            assertNull(prefs.prepared)
+            prefs.prepared=PreparedRelease("v1.4.7",100,"a".repeat(64),true)
+            prefs.savedNotes=SavedReleaseNotes("v1.4.7","beta",true)
+            val restored=SharedUpdatePrefs.create(app)
+            assertEquals(ReleaseChannel.BETA,restored.channel)
+            assertFalse(restored.autoCheck);assertFalse(restored.autoDownload)
+            assertTrue(restored.prepared!!.prerelease);assertTrue(restored.savedNotes!!.prerelease)
+            restored.channel=ReleaseChannel.STABLE
+            assertNull(restored.prepared);assertNull(restored.savedNotes)
+            assertFalse(restored.autoCheck)
+        } finally { raw.edit().clear().commit() }
     }
 }

@@ -112,6 +112,13 @@ internal fun UpdateDialog(offer: UpdateOffer, onAction: (UpdateAction) -> Unit) 
                         }
                     }
                 }
+                if (offer.info.prerelease) Text(stringResource(R.string.github_update_beta_release_warning),
+                    color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                if (AppUpdater.isNewer(offer.info.latestTag, offer.info.currentVersion))
+                    Text(stringResource(R.string.github_update_wait_for_newer),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (offer.info.stableFallback) Text(stringResource(R.string.github_update_beta_unavailable, ""),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 if (offer.info.notesCached) Text(stringResource(R.string.github_update_notes_cached),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                 ReleaseNotesView(

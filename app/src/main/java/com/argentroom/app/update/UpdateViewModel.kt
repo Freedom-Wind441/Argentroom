@@ -23,6 +23,16 @@ import kotlinx.coroutines.withContext
 
 /** SharedPreferences-backed [UpdatePrefs]; its own file, never in the backup allowlist. */
 internal class SharedUpdatePrefs(private val prefs: SharedPreferences) : UpdatePrefs {
+    override var channel: ReleaseChannel
+        get() = ReleaseChannel.fromStored(prefs.getString(KEY_CHANNEL, null))
+        set(v) {
+            if (v == channel) return
+            // Publish the channel and discard old-channel records atomically; on
+            // process death no Beta offer can be restored under Stable.
+            prefs.edit().putString(KEY_CHANNEL, v.name).remove(KEY_SKIPPED)
+                .remove("github_verified_asset_v2").remove("github_notes_tag_v1")
+                .remove("github_notes_text_v1").remove("github_notes_beta_v1").apply()
+        }
     override var autoCheck: Boolean
         get() = prefs.getBoolean(KEY_AUTO, true)
         set(v) { prefs.edit().putBoolean(KEY_AUTO, v).apply() }
@@ -43,23 +53,24 @@ internal class SharedUpdatePrefs(private val prefs: SharedPreferences) : UpdateP
         get() {
             val raw = prefs.getString("github_verified_asset_v2", null) ?: return null
             val parts = raw.takeIf { it.length <= 140 }?.split('|') ?: return null
-            if (parts.size != 3) return null
-            return PreparedRelease(parts[0], parts[1].toLongOrNull() ?: return null, parts[2])
+            if (parts.size !in 3..4 || (parts.size == 4 && parts[3] !in setOf("true", "false"))) return null
+            return PreparedRelease(parts[0], parts[1].toLongOrNull() ?: return null, parts[2], parts.getOrNull(3) == "true")
         }
         set(v) { prefs.edit().putString("github_verified_asset_v2",
-            v?.let { "${it.tag}|${it.size}|${it.sha}" }).apply() }
+            v?.let { "${it.tag}|${it.size}|${it.sha}|${it.prerelease}" }).apply() }
 
     override var savedNotes: SavedReleaseNotes?
         get() {
             val tag = prefs.getString("github_notes_tag_v1", null)?.takeIf(AppUpdater::validTag) ?: return null
             val text = prefs.getString("github_notes_text_v1", null)
                 ?.takeIf { it.length <= AppUpdater.MAX_NOTES_CHARS + 2 } ?: return null
-            return SavedReleaseNotes(tag, text)
+            return SavedReleaseNotes(tag, text, prefs.getBoolean("github_notes_beta_v1", false))
         }
         set(value) {
             if (value != null && (!AppUpdater.validTag(value.tag) || value.notes.length > AppUpdater.MAX_NOTES_CHARS + 2)) return
             prefs.edit().putString("github_notes_tag_v1", value?.tag)
-                .putString("github_notes_text_v1", value?.notes).apply()
+                .putString("github_notes_text_v1", value?.notes)
+                .putBoolean("github_notes_beta_v1", value?.prerelease == true).apply()
         }
 
     companion object {
@@ -69,6 +80,7 @@ internal class SharedUpdatePrefs(private val prefs: SharedPreferences) : UpdateP
         fun create(context: Context): SharedUpdatePrefs =
             SharedUpdatePrefs(context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE))
 
+        private const val KEY_CHANNEL = "github_release_channel_v1"
         private const val KEY_AUTO = "github_auto_check_opt_in_v2"
         private const val KEY_LAST = "last_auto_check_ms"
         private const val KEY_SKIPPED = "skipped_tag"
@@ -104,8 +116,8 @@ internal class AndroidUpdateBackend(
 
     override suspend fun cached(tag: String, asset: ApkAsset) = downloader.cached(tag, asset)
 
-    override suspend fun fetchLatest(currentVersion: String): UpdateInfo? =
-        if (channelEnabled) AppUpdater.checkForUpdate(app, io) else null
+    override suspend fun fetchLatest(currentVersion: String, channel: ReleaseChannel): UpdateInfo? =
+        if (channelEnabled) AppUpdater.checkForUpdate(app, io, channel) else null
 
     override suspend fun download(tag: String, asset: ApkAsset, unmetered: Boolean,
         onProgress: (Long) -> Unit): DownloadResult = withContext(io) {

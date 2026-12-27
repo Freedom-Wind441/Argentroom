@@ -277,6 +277,48 @@ class AppUpdaterTest {
             "/zy839971925-zyy/Argentroom/releases/tag/v0.9.1"))
     }
 
+    @Test fun betaIncludesStableAndPrereleaseButNeverDraftsForeignOrAmbiguousAssets() {
+        fun release(tag: String, beta: Boolean = true, draft: Boolean = false): org.json.JSONObject =
+            org.json.JSONObject(validBody(tag = tag, prerelease = beta, draft = draft))
+                .put("assets", org.json.JSONArray().put(apkAsset(name = AppUpdater.apkName(tag),
+                    url = AppUpdater.apkDownloadUrl(tag))))
+        fun select(vararg entries: org.json.JSONObject): UpdateInfo? {
+            val body = org.json.JSONArray(entries.toList()).toString().toByteArray()
+            return AppUpdater.evaluateBetaResponse("1.4.6", 200, "application/json", body.size.toLong(),
+                ByteArrayInputStream(body))
+        }
+        val stable = release("v1.4.6", false)
+        val beta = release("v1.4.10")
+        val foreign = release("v9.0.0").put("html_url", "https://github.com/other/project/releases/tag/v9.0.0")
+        val invalid = release("v7.0.0").put("assets", org.json.JSONArray())
+        val draft = release("v8.0.0", draft = true)
+        val duplicate = release("v6.0.0")
+        val suffix = release("v10.0.0-nightly")
+        val result = select(beta, release("v1.4.9"), stable, foreign, invalid, draft, duplicate, duplicate, suffix)!!
+        assertEquals("v1.4.10", result.latestTag)
+        assertTrue(result.prerelease); assertTrue(result.isNewer)
+        assertEquals(AppUpdater.apkName("v1.4.10"), result.apk!!.name)
+        assertEquals("v1.4.10", select(beta)!!.latestTag) // prerelease-only listing
+        assertFalse(select(stable)!!.prerelease) // stable fallback in the list
+        assertEquals("v1.5.0", select(beta, release("v1.5.0", false))!!.latestTag)
+        assertNull(select(draft, foreign, invalid, duplicate, duplicate, suffix))
+        assertFalse(select(release("v1.4.6"))!!.isNewer) // identical promotion needs no install
+        assertNull(response(body = beta.toString())) // Stable endpoint never accepts beta
+    }
+
+    @Test fun betaResponsesAreBoundedAndCannotAuthorizeOverflowTagsOrMissingDigest() {
+        fun evaluate(bytes: ByteArray, length: Long = bytes.size.toLong(), type: String = "application/json") =
+            AppUpdater.evaluateBetaResponse("1.4.6", 200, type, length, ByteArrayInputStream(bytes))
+        val empty = "[]".toByteArray()
+        assertNull(evaluate(empty, AppUpdater.MAX_BETA_RESPONSE_BYTES + 1L))
+        assertNull(evaluate(ByteArray(AppUpdater.MAX_BETA_RESPONSE_BYTES + 1), -1L))
+        assertNull(evaluate(empty, type = "text/html"))
+        assertNull(evaluate("[${(0..AppUpdater.BETA_PAGE_SIZE).joinToString(",") { "{}" }}]".toByteArray()))
+        assertFalse(AppUpdater.validTag("v2147483648.1.0"))
+        assertEquals(1, AppUpdater.compareVersions("v1.4.10", "v1.4.9"))
+        assertEquals(0, AppUpdater.compareVersions("v1.4.10", "1.4.10"))
+    }
+
     private fun apkAsset(
         name: String = "Argentroom-v0.9.1.apk",
         url: String = "https://github.com/zy839971925-zyy/Argentroom/releases/download/v0.9.1/Argentroom-v0.9.1.apk",
