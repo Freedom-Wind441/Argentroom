@@ -44,7 +44,9 @@ class MaskSemanticTest {
         fun pixels()=ByteBuffer.allocateDirect(31*19*3*4).order(ByteOrder.nativeOrder()).apply {
             val f=asFloatBuffer();for(i in 0 until f.capacity())f.put(i,.12f+(i%61)*.011f)
         }
-        fun raw(b:ByteBuffer)=ByteArray(b.capacity()).also{b.duplicate().clear().get(it)}
+        fun raw(b:ByteBuffer)=ByteArray(b.capacity()).also { bytes ->
+            val copy=b.duplicate();copy.clear();copy.get(bytes)
+        }
         val legacy=LocalAdjustment(Mask(listOf(Mask.Component(BlendMode.ADD,skin,true)),invert=true),
             TierADelta(exposureEv=4f,highlights=100f,clarity=100f))
         val a=pixels();val b=pixels();val untouched=pixels()
