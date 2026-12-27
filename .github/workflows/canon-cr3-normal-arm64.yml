@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Real Canon CR3 normal arithmetic ARM64 native evidence
+on:
+  push:
+    branches: ['research/canon-cr3-defined-arithmetic']
+    paths: ['.github/workflows/canon-cr3-normal-arm64.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/canon-cr3-defined-arithmetic'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 202b6201c6c79521127340a2f1c5768f297ed16a
+          path: reference
+          persist-credentials: false
+      - name: Pinned source and unchanged ordinary CC0 CR3 specimens
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C reference rev-parse HEAD)" = 202b6201c6c79521127340a2f1c5768f297ed16a
+          mkdir -p evidence "$RUNNER_TEMP/cr3"
+          uname -a | tee evidence/host.log
+          clang++ --version | tee -a evidence/host.log
+          cd "$RUNNER_TEMP/cr3"
+          curl -fL --retry 3 --connect-timeout 30 --max-time 240 'https://raw.pixls.us/getfile.php/6585/nice/Canon%20-%20EOS%20R8%20-%203:2.CR3' -o canon_r8.cr3
+          curl -fL --retry 3 --connect-timeout 30 --max-time 240 'https://raw.pixls.us/getfile.php/6587/nice/Canon%20-%20EOS%20R8%20-%203:2.CR3' -o canon_r8_compact.cr3
+          printf '%s\n' '7d5c6dbb11ff7e6ee58715d90a20f5d801e8b103f4711ff6ea329ceafcef254c  canon_r8.cr3' 'df33cf394573645ce03dea1b2e9f0b5cc2b7734e9e3391ee7114151414cf2812  canon_r8_compact.cr3' > "$GITHUB_WORKSPACE/evidence/original.sha256"
+          sha256sum -c "$GITHUB_WORKSPACE/evidence/original.sha256" | tee "$GITHUB_WORKSPACE/evidence/source-before.log"
+      - name: Same host and compiler, old production reference and corrected sanitizer build
+        run: |
+          set -euo pipefail
+          cp candidate/lib/libraw/src/test/host/{test_crx_normal_arithmetic.cpp,crx_normal_target.cmake} reference/lib/libraw/src/test/host/
+          printf '\ninclude("${CMAKE_CURRENT_LIST_DIR}/crx_normal_target.cmake")\n' >> reference/lib/libraw/src/test/host/CMakeLists.txt
+          for route in reference candidate; do
+            sanitizer=OFF
+            if test "$route" = candidate; then sanitizer=ON; fi
+            cmake -S "$route/lib/libraw/src/test/host" -B "$RUNNER_TEMP/$route" -G Ninja \
+              -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DSFRAW_HOST_ENABLE_SANITIZERS="$sanitizer" -DSFRAW_HOST_ENABLE_OPENMP=OFF \
+              | tee "evidence/$route-configure.log"
+            cmake --build "$RUNNER_TEMP/$route" --parallel 4 --target sfraw_crx_normal_arithmetic_test \
+              | tee "evidence/$route-build.log"
+            file "$RUNNER_TEMP/$route/sfraw_crx_normal_arithmetic_test" | tee -a evidence/host.log
+          done
+      - name: Actual full 24MP output byte parity and typed ordinary truncated-file result
+        run: |
+          set -euo pipefail
+          export LC_ALL=C OMP_NUM_THREADS=1 ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1
+          SRC="$RUNNER_TEMP/cr3"
+          BASE="$RUNNER_TEMP/reference/sfraw_crx_normal_arithmetic_test"
+          FIX="$RUNNER_TEMP/candidate/sfraw_crx_normal_arithmetic_test"
+          for name in canon_r8.cr3 canon_r8_compact.cr3; do
+            "$BASE" "$SRC/$name" "$SRC/old.f32"
+            "$FIX" "$SRC/$name" "$SRC/new.f32"
+            test "$(stat -c %s "$SRC/old.f32")" = 288000000
+            cmp "$SRC/old.f32" "$SRC/new.f32"
+            sha256sum "$SRC/old.f32" "$SRC/new.f32"
+            rm "$SRC/old.f32" "$SRC/new.f32"
+            echo "FULL REAL $name byte-identical; corrected native sanitizer completed"
+          done 2>&1 | tee evidence/full-parity.log
+          head -c "$(( $(stat -c %s "$SRC/canon_r8.cr3") / 2 ))" "$SRC/canon_r8.cr3" > "$SRC/truncated.cr3"
+          code=0
+          "$FIX" "$SRC/truncated.cr3" "$SRC/partial.f32" > evidence/truncated.log 2>&1 || code=$?
+          cat evidence/truncated.log
+          test "$code" = 4
+          test ! -e "$SRC/partial.f32"
+          cd "$SRC"
+          sha256sum -c "$GITHUB_WORKSPACE/evidence/original.sha256" | tee "$GITHUB_WORKSPACE/evidence/source-after.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: canon-cr3-arm64-${{ github.sha }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn

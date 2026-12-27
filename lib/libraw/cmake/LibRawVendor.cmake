@@ -18,8 +18,11 @@ set(SFRAW_LIBRAW_SOURCE_DIR "" CACHE PATH
 
 set(_SFRAW_LIBRAW_PATCH_DIR "${CMAKE_CURRENT_LIST_DIR}/../patches")
 set(_SFRAW_LIBRAW_PATCHED_TREE_SHA256
+    "465af22ee1057f858298a927840fc4cba1a6ea27a6ebed41613cd0003c3136dd")
+# The exact former audited tree is admitted only for patch 28 migration.
+set(_SFRAW_LIBRAW_PATCHED_TREE_SHA256_27
     "7f42e268705a558f000ec6c97cd763b9a2f38f340bac76f4ceb5a1029e0a68a3")
-# The exact former audited tree is admitted only for patch 27 migration.
+# The exact 26-patch tree is admitted only for migration via patch 27.
 set(_SFRAW_LIBRAW_PATCHED_TREE_SHA256_26
     "29be40072fe3b05cba3e7768e4d8cacafbc2c18e5d962a13cbba855ff0b3745d")
 # Exact aggregate shipped by the immediately preceding 25-patch resolver.
@@ -70,7 +73,8 @@ set(_SFRAW_LIBRAW_PATCHES
     "${_SFRAW_LIBRAW_PATCH_DIR}/0024-define-xtrans-negative-index-arithmetic.patch"
     "${_SFRAW_LIBRAW_PATCH_DIR}/0025-define-icc-s15fixed16-conversion.patch"
     "${_SFRAW_LIBRAW_PATCH_DIR}/0026-harden-lossy-dng-jpeg-loader.patch"
-    "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch")
+    "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch"
+    "${_SFRAW_LIBRAW_PATCH_DIR}/0028-define-crx-next-symbol-arithmetic.patch")
 
 # Multi-config generators can emit a shipping configuration even though
 # CMAKE_BUILD_TYPE is empty. Treat them as shipping-capable and normalize the
@@ -338,6 +342,10 @@ function(sfraw_resolve_libraw out_var)
         "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch"
         "1e6760e5406a7980e8c24f93b34e00e5ceccd2e635e9382168d59b68e848f1c6"
         "Olympus terminal lookahead compatibility patch")
+    _sfraw_verify_file_sha256(
+        "${_SFRAW_LIBRAW_PATCH_DIR}/0028-define-crx-next-symbol-arithmetic.patch"
+        "cf9d5e1b761b393941f05a58125f5f568e024755055b1666468a2b4b73a65c70"
+        "Canon CRX next-symbol arithmetic patch")
 
     sfraw_is_shipping_config(_shipping_config)
     if (_shipping_config)
@@ -398,6 +406,12 @@ function(sfraw_resolve_libraw out_var)
     if (_already_patched)
         message(STATUS "sfraw: existing LibRaw tree matches the audited aggregate")
     else ()
+        _sfraw_tree_has_expected_aggregate(
+            "${_source_dir}" "${_SFRAW_LIBRAW_PATCHED_TREE_SHA256_27}"
+            _is_exact_27_patch_tree)
+        if (_is_exact_27_patch_tree)
+            message(STATUS "sfraw: migrating exact audited 27-patch tree to patch 28")
+        else ()
         _sfraw_tree_has_expected_aggregate(
             "${_source_dir}" "${_SFRAW_LIBRAW_PATCHED_TREE_SHA256_26}"
             _is_exact_26_patch_tree)
@@ -491,6 +505,10 @@ function(sfraw_resolve_libraw out_var)
         _sfraw_apply_patch(
             "${_source_dir}"
             "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch")
+        endif ()
+        _sfraw_apply_patch(
+            "${_source_dir}"
+            "${_SFRAW_LIBRAW_PATCH_DIR}/0028-define-crx-next-symbol-arithmetic.patch")
     endif ()
 
     file(GLOB_RECURSE _patch_artifacts
@@ -825,6 +843,10 @@ function(sfraw_resolve_libraw out_var)
             "found ${_size_initializer_count}")
     endif ()
 
+    _sfraw_assert_contains(
+        "${_source_dir}/src/decoders/crx.cpp"
+        "const uint32_t nextMagnitude"
+        "defined Canon CRX next-symbol arithmetic")
     _sfraw_verify_patched_tree("${_source_dir}")
 
     set(${out_var} "${_source_dir}" PARENT_SCOPE)

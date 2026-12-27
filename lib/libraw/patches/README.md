@@ -16,7 +16,7 @@ Upstream baseline:
 - annotated tag object: `24fa7e5463cbf8b8615dbd2b16c933a294d52400`
 - peeled commit: `b93f6e45c194f5df9b02a43b1af9a54b4f41f33f`
 - tag signature: none; the archive hash is therefore the shipping trust anchor
-- audited patched-tree aggregate: `7f42e268705a558f000ec6c97cd763b9a2f38f340bac76f4ceb5a1029e0a68a3`
+- audited patched-tree aggregate: `465af22ee1057f858298a927840fc4cba1a6ea27a6ebed41613cd0003c3136dd`
   over the resolver's sorted 100-file source/header manifest
 
 Patch order:
@@ -147,6 +147,17 @@ Patch order:
     the final partially available word is zero-filled only for prefetch,
     and any attempt to consume synthetic padding is rejected. Existing
     metadata, arithmetic and decoder-work protections remain unchanged.
+
+28. `0028-define-crx-next-symbol-arithmetic.patch`
+    (`cf9d5e1b761b393941f05a58125f5f568e024755055b1666468a2b4b73a65c70`)
+    defines the doubled adjacent-symbol difference and its magnitude in unsigned
+    32-bit arithmetic. Ordinary EOS R8 CR3 triggered the preceding negative
+    signed left shift under UBSan; the final right-shifted estimate remains in
+    the representable signed range for the unchanged predictor. The complete
+    6000 × 4000 RGB float32 outputs for two licensed R8 CR3/C-RAW specimens
+    are byte-identical between the prior production calculation and corrected
+    release/sanitized calculations. The original file hashes remain unchanged.
+    Upstream CRLF source bytes and the exact mixed-EOL patch are preserved.
 
 Patch 0021 deliberately preserves ordered first-match decoding rather than
 requiring a prefix-free codebook: Panasonic S5M2 metadata contains an 8-bit

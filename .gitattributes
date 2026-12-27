@@ -1,4 +1,6 @@
 lib/libraw/patches/*.patch text eol=lf -whitespace
+# The untouched upstream crx.cpp uses CRLF; preserve this audited mixed-EOL patch.
+lib/libraw/patches/0028-define-crx-next-symbol-arithmetic.patch -text -whitespace
 lib/libraw/patches/README.md text eol=lf
 lib/libraw/cmake/LibRawVendor.cmake text eol=lf
 lib/libraw/compliance/license-route.txt text eol=lf

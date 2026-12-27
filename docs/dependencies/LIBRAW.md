@@ -10,7 +10,7 @@ Status: implemented for ticket [Patch LibRaw to 0.22.2 and add hostile-RAW regre
 | Official archive | `https://www.libraw.org/data/LibRaw-0.22.2.tar.gz` |
 | Archive size | `1,682,962` bytes |
 | Archive SHA-256 | `de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa` |
-| Audited patched-tree SHA-256 | `7f42e268705a558f000ec6c97cd763b9a2f38f340bac76f4ceb5a1029e0a68a3` over the sorted 100-file source/header manifest |
+| Audited patched-tree SHA-256 | `465af22ee1057f858298a927840fc4cba1a6ea27a6ebed41613cd0003c3136dd` over the sorted 100-file source/header manifest |
 | Annotated Git tag object | `24fa7e5463cbf8b8615dbd2b16c933a294d52400` |
 | Peeled release commit | `b93f6e45c194f5df9b02a43b1af9a54b4f41f33f` |
 | Signature | The annotated tag is not signed; the official URL plus archive SHA-256 is the shipping trust anchor. |
@@ -61,6 +61,7 @@ The complete manifest and patch hashes are in
 | `0025-define-icc-s15fixed16-conversion.patch` | Rounds generated ICC XYZ coefficients in the signed domain before defined s15Fixed16 word encoding, preserving negative ACES matrix entries without floating-to-unsigned undefined behavior. |
 | `0026-harden-lossy-dng-jpeg-loader.patch` | Hardens the lossy-JPEG DNG loader reached once libjpeg-turbo is linked: the tile-stream bound of 0006, 8-bit single-scan Huffman JPEG tiles only, no decompressor leak on a libjpeg error, `MapPolynomial` clamped before the `ushort` conversion, a defined default curve for every plane, and the legacy Kodak JPEG loader kept unreachable (`LIBRAW_NO_KODAK_JPEG`). |
 | `0027-preserve-olympus-terminal-lookahead.patch` | Preserves all earlier bounds while separating deterministic machine-word lookahead from actual consumed source bits. Real OM-1/OM-1 II decompression and the preceding E-M1 II reference are byte-identical to the official ordinary decoder. |
+| `0028-define-crx-next-symbol-arithmetic.patch` | Defines the existing CRX next-symbol estimate in uint32 arithmetic, avoiding a negative signed shift on a genuine EOS R8 CR3 without changing ordinary image bytes. |
 
 Panasonic C8 codebooks are intentionally decoded in metadata order. Requiring a
 prefix-free table would reject a real S5M2 table whose 8-bit entry shadows two
@@ -380,3 +381,25 @@ The resolver verified exact 26→27 migration, fresh checksummed release archive
 patching, and idempotent repeat configuration with the new 100-file manifest.
 Use `AR_OLYMPUS_TEST_FIXTURES` to point the optional portable host test at the three
 SHA-verified normal files. The originals remain immutable.
+
+
+### Patch 0028: ordinary Canon EOS R8 CR3 arithmetic
+
+The CC0 EOS R8 files `canon_r8.cr3` and `canon_r8_compact.cr3` in
+`platform/common/tests/raw-specimens-cc0.json` are the two checked specimens.
+The previous `crxDecodeSymbolL1` next-symbol calculation left-shifts a signed
+negative difference (observed on the untouched ordinary RAW under UBSan).
+The new expression takes the two's-complement difference, doubling and
+magnitude in uint32 arithmetic, with a final unsigned right shift by one.
+Its range fits the unchanged predictor's int32 parameter. No prediction,
+compression or color model changes are made.
+
+Linux x86_64 A/B, with the same input and full output geometry: the entire
+6000 × 4000 linear RGB float32 result (288,000,000 B) matches the prior
+production computation and the corrected sanitizer-enabled computation for
+both files: `64ec4449ec2dba57f34bf2a45d862d7586ded90906006656d6b62eb146c5196b`
+and `3465e3e5885a806b04fbc414b87bda01dfb77269674d578073b334bcfc1ec1f1`.
+A half-length ordinary copy fails through the existing typed I/O path without
+an output. This is evidence for the named ordinary specimens, not qualification
+of every CR3 variant or an overall memory-safety claim; the old sanitizer
+failure is recorded separately rather than suppressed.
