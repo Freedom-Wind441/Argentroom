@@ -78,8 +78,9 @@ ignore-scripts=true
 NPM
 export NPM_CONFIG_USERCONFIG="$PWD/.npmrc" NPM_CONFIG_FETCH_RETRIES=2 NPM_CONFIG_FETCH_TIMEOUT=60000
 npm install --package-lock-only --ignore-scripts --no-audit --no-fund | tee ../evidence/hvigor-resolution.log
+cp package-lock.json ../evidence/hvigor-package-lock.json
 python3 - <<'PY'
-import json,urllib.parse
+import json,urllib.parse,base64,hashlib,pathlib,subprocess,tarfile,tempfile
 d=json.load(open("package-lock.json"))["packages"]
 expected={
  "node_modules/@ohos/hvigor":"sha512-UfUhz5q0EbL5JcQBGCD14glDW0J6eCPCWJ/l/WZx+hUsh0NPK6XcrYkkDm+fsd60zEn3rMkXq/B2J431+Nastw==",
@@ -87,12 +88,57 @@ expected={
 }
 for name,value in expected.items():
     assert d[name]["version"]=="6.26.20" and d[name]["integrity"]==value,name
+def external(entry):
+    url=urllib.parse.urlparse(entry.get("resolved",""))
+    return (url.scheme=="https" and url.hostname in {"registry.npmjs.org","repo.harmonyos.com"}
+            and entry.get("integrity","").startswith(("sha512-","sha256-")))
+bundled=0
+parents={}
 for name,entry in d.items():
     if not name:continue
-    url=urllib.parse.urlparse(entry.get("resolved",""))
-    assert url.scheme=="https" and url.hostname in {"registry.npmjs.org","repo.harmonyos.com"},(name,url)
-    assert entry.get("integrity","").startswith(("sha512-","sha256-")),(name,entry.get("integrity"))
+    if external(entry):continue
+    # Bundled packages are physically included in the integrity-covered
+    # parent tarball, not fetched from an independent registry URL.
+    assert entry.get("inBundle") is True and not entry.get("resolved"),(name,entry)
+    ancestor=name
+    while "/node_modules/" in ancestor:
+        ancestor=ancestor.rsplit("/node_modules/",1)[0]
+        parent=d.get(ancestor,{})
+        if external(parent):break
+        assert parent.get("inBundle") is True,(name,ancestor,parent)
+    else:raise AssertionError(("bundle lacks integrity-covered ancestor",name))
+    parents.setdefault(ancestor,[]).append(name)
+    bundled+=1
+# Do not let lockfile annotations alone stand in for proof that a bundled
+# dependency belongs to a verified external ancestor. Inspect those exact
+# tarballs without executing or extracting their code.
+for owner,names in parents.items():
+    entry=d[owner]
+    with tempfile.TemporaryDirectory() as work:
+        archive=pathlib.Path(work)/"parent.tgz"
+        subprocess.run(["curl","-fsSL","--retry","2","--connect-timeout","20","--max-time","180",
+                        "--max-filesize","268435456",entry["resolved"],"-o",str(archive)],check=True)
+        algorithm,expected=entry["integrity"].split("-",1)
+        assert algorithm in {"sha256","sha512"} and " " not in expected
+        digest=hashlib.new(algorithm)
+        with archive.open("rb") as stream:
+            for part in iter(lambda:stream.read(1024*1024),b""):digest.update(part)
+        assert base64.b64encode(digest.digest()).decode()==expected,(owner,"tarball integrity")
+        with tarfile.open(archive,"r:gz") as tar:
+            members={}
+            for member in tar:
+                if member.name.endswith("/package.json"):
+                    assert member.name not in members,(owner,member.name)
+                    members[member.name]=member
+            for name in names:
+                suffix=name[len(owner)+1:]
+                wanted="package/"+suffix+"/package.json"
+                member=members.get(wanted)
+                assert member and member.isfile() and 0<member.size<1024*1024,(name,"missing bundled manifest")
+                with tar.extractfile(member) as f: actual=json.load(f)
+                assert actual["version"]==d[name]["version"],(name,actual.get("version"),d[name]["version"])
+        print(owner,"verified actual bundle members",len(names))
+print("bundled entries covered by their verified parent tarball:",bundled)
 print("Official Hvigor roots and registry-only locked dependency integrity verified",len(d)-1)
 PY
-cp package-lock.json ../evidence/hvigor-package-lock.json
 npm ci --ignore-scripts --no-audit --no-fund | tee ../evidence/hvigor-install.log
