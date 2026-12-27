@@ -1,0 +1,4 @@
+0739fedf9d04e251334b610c1475e13736e5489a7a99fb92201b799beb773bef  Argentroom-v1.4.8.apk
+22e70dcdfd154a3d243e03e2c2d61e148600398da9db97714604dbd1c76274b3  Argentroom-v1.4.8-libraw-source-relink.zip
+f20414d9582298f202d860fd506872b64f69c148d455d4e9dce85b8ffe94e182  Argentroom-v1.4.8-app.spdx.json
+85801f19beda57af4ae34e40129ac4f9e9dc6d83b06338877d58c10f3efc0c73  Argentroom-v1.4.8-libraw.spdx.json
