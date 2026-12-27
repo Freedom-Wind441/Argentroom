@@ -40,3 +40,20 @@
 | σ 8.00 | 240.537 ms | 130.416 ms |
 
 这些数据没有覆盖整张照片导出时间、真机功耗、热降频或 GPU。没有高通或联发科实机数据。
+
+## 实际验证
+
+- [八组界面对照与复现方法](PRODUCT_146_COMPARISON.md)。1.4.5 基线在独立工作树加入同一宿主测试，原产品源码不变。
+- Linux 主机编译并运行 `test_edge_fast`、`test_fast_route`，两者通过。g++ 非指定参考工具链，后者跳过了精确路线的 golden digest。800T 无颗粒的快速与精确路线比较，ΔE2000 平均 0.0043、p99 0.0126。此值不能评价真实底片还原准确度。
+- NDK r28c 的 aarch64-linux-android24-clang++ 成功编译 `fast_blur.cpp` 和 `scanning.cpp` 两个改动单元。未运行设备端原生测试、签名或发布任务。
+- 基线的长时间分带扫描 test_band_seam_sweep 按收尾要求提前停止，未计为通过。
+- 首次候选编译时绑定流尺寸文案晚于资源生成，报缺少 studio_bound_size。重新生成资源后 Debug Kotlin、测试 Kotlin、8 个测试类共 38 项通过，0 失败，0 跳过。编辑器工作区 3、编辑控件 9、导出面板 7、边框 5、底栏策略 2、拍摄像素 4、相机会话 7、截图 1。未跑全量测试。
+
+```sh
+ARGENTROOM_STUDIO_PROOFS=1 ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+  --tests '*StudioComparisonTest' --tests '*FrameStyleProofTest' --tests '*ExportSheetUiTest' \
+  --tests '*EditorWorkspaceTest' --tests '*SpEditorChromeUiTest' --tests '*CameraCaptureQualityTest' \
+  --tests '*SpCameraSessionPolicyTest' --tests '*FrostDockPolicyTest'
+```
+
+实际使用与仓库版本匹配的本地 Gradle 9.6.1、JDK 21，单次 Gradle 进程内执行 Kotlin 编译。上面给出用仓库 wrapper 复现的命令。
