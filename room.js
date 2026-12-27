@@ -38,37 +38,7 @@
   });
   all('a', menu).forEach(link => link.addEventListener('click', () => menu.close()));
 
-  // A quiet opening frame. Change scenes only on an explicit gesture.
-  const covers = all('.cinema img'), thumbs = all('.thumbnails button');
-  const hero = $('#top'), counter = $('.counter'), reel = $('.reel');
-  let current = 0;
-  const pointerMotion = matchMedia('(hover:hover) and (pointer:fine) and (min-width:941px)');
-  const cinema = $('.cinema');
-  let pendingPan = 0;
-  function pan(x,y) {
-    cancelAnimationFrame(pendingPan);
-    pendingPan = requestAnimationFrame(() => {
-      cinema.style.setProperty('--pan-x', x + 'px');
-      cinema.style.setProperty('--pan-y', y + 'px');
-    });
-  }
-  hero.addEventListener('pointermove', e => {
-    if (!quiet && pointerMotion.matches && e.pointerType === 'mouse')
-      pan((.5 - e.clientX/innerWidth)*12, (.5 - e.clientY/innerHeight)*8);
-  },{passive:true});
-  hero.addEventListener('pointerleave',() => pan(0,0));
-  function goCover(value) {
-    current = wrap(value, covers.length);
-    frame(covers, current);
-    hero.classList.toggle('summer',current === 2);
-    press(thumbs, current);
-    counter.style.setProperty('--frame', current * 100 + '%');
-    $('b', counter).textContent = num(current + 1);
-    animate($('b', counter), [{opacity: 0, transform:'translateY(5px)'}, {opacity:1, transform:'none'}], 320);
-  }
-  thumbs.forEach((el,i) => el.onclick = () => goCover(i));
-  $('.reel-prev').onclick = () => goCover(current - 1);
-  $('.reel-next').onclick = () => goCover(current + 1);
+  const hero = $('#top');
   function arrows(element, action) {
     element.addEventListener('keydown', e => {
       if (e.target.matches('input,select') || e.altKey || e.metaKey || e.ctrlKey) return;
@@ -78,7 +48,6 @@
       }
     });
   }
-  arrows(reel, direction => goCover(current + direction));
   function swipe(element, action) {
     let start;
     element.addEventListener('touchstart', e => {
@@ -92,7 +61,60 @@
       if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy)*1.55) action(dx < 0 ? 1 : -1);
     }, {passive:true});
   }
-  swipe(hero, direction => goCover(current + direction));
+
+  // Four owner-supplied, full-frame camera prints. Anchors remain useful without JS.
+  const plateLinks = all('[data-plate]'), plateOpen = $('#plate-open'), fieldView = $('#field-viewer');
+  let plateIndex = 0, plateSerial = 0;
+  async function showPlate(n) {
+    const next = wrap(n, plateLinks.length), id = ++plateSerial, link = plateLinks[next];
+    const img = new Image(); img.src = link.href;
+    try { await img.decode(); } catch { if (!img.complete || !img.naturalWidth) return; }
+    if (id !== plateSerial) return; // a slower request must not reverse a newer choice
+    const direction = next === 0 && plateIndex === 3 ? 1 : next === 3 && plateIndex === 0 ? -1 : Math.sign(next - plateIndex);
+    plateIndex = next;
+    const data = link.dataset, count = num(next + 1) + ' / ' + num(plateLinks.length);
+    for (const pic of [$('#plate-image'), ...(fieldView.open ? [$('#field-full-image')] : [])]) {
+      pic.width=img.naturalWidth; pic.height=img.naturalHeight; pic.src = link.href; pic.alt = data.alt;
+      if (direction) animate(pic, [{opacity:.35, transform:'translateX('+direction*13+'px)'},{opacity:1,transform:'none'}],290);
+    }
+    plateOpen.href = link.href; plateOpen.setAttribute('aria-label','放大查看：'+data.title);
+    $('#plate-title').textContent = $('#field-view-title').textContent = data.title;
+    $('#plate-en').textContent = data.en;
+    $('#plate-count').textContent = $('#field-count').textContent = count;
+    $('#field-legend').textContent = data.legend;
+    plateLinks.forEach((a,i)=>i === next ? a.setAttribute('aria-current','true') : a.removeAttribute('aria-current'));
+  }
+  // Preserve open-in-new-tab, the context menu and plain image URLs.
+  const normalClick = e => !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0;
+  plateLinks.forEach((link,i)=>link.addEventListener('click',e=>{
+    if (!normalClick(e)) return; e.preventDefault(); showPlate(i);
+  }));
+  plateOpen.addEventListener('click',e=>{
+    if (!normalClick(e) || typeof fieldView.showModal !== 'function') return;
+    e.preventDefault(); const full = $('#field-full-image');
+    const selected=$('#plate-image'); full.width=selected.naturalWidth||1079; full.height=selected.naturalHeight||1440;
+    full.src = plateOpen.href; full.alt = plateLinks[plateIndex].dataset.alt;
+    fieldView.showModal();
+    if (!quiet) {
+      const from=plateOpen.getBoundingClientRect(), to=full.getBoundingClientRect();
+      if (from.width && to.width && to.height) animate(full,[
+        {opacity:.25,transform:'translate('+((from.x+from.width/2)-(to.x+to.width/2))+'px,'+((from.y+from.height/2)-(to.y+to.height/2))+'px) scale('+Math.min(1,from.height/to.height)+')'},
+        {opacity:1,transform:'none'}],310);
+    }
+  });
+  fieldView.addEventListener('close',()=>{ $('#field-full-image').removeAttribute('src'); plateOpen.focus({preventScroll:true}); });
+  let pendingPlate=0;
+  const stepPlate=dir=>{ pendingPlate=(fieldView.open ? pendingPlate : plateIndex)+dir; showPlate(pendingPlate); };
+  plateOpen.addEventListener('click',()=>{ pendingPlate=plateIndex; });
+  $('#field-prev').onclick=()=>stepPlate(-1); $('#field-next').onclick=()=>stepPlate(1);
+  arrows(fieldView,stepPlate); swipe($('.field-full'),stepPlate);
+  const strip = $('.plate-strip');
+  strip.addEventListener('keydown',e=>{
+    const target=plateLinks.indexOf(e.target);
+    if (target<0 || !['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+    e.preventDefault(); const i=e.key==='Home'?0:e.key==='End'?plateLinks.length-1:wrap(target+(e.key==='ArrowLeft'?-1:1),plateLinks.length);
+    plateLinks[i].focus({preventScroll:true}); showPlate(i);
+  });
 
   // Original aspect ratios and print borders matter. Only the lake is registered.
   const scenes = [
@@ -545,38 +567,6 @@
   swipe($('.phone'), dir => showStep(step + dir));
   showStep(0);
 
-  // The published APK remains available if GitHub is offline or rate-limits the request.
-  // Follow only the repository's stable release and exact release asset naming scheme.
-  const apk = $('#apk');
-  async function updateDownload() {
-    const repo = 'zy839971925-zyy/Argentroom';
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5500);
-    try {
-      const response = await fetch('https://api.github.com/repos/' + repo + '/releases/latest', {
-        signal:controller.signal, credentials:'omit', referrerPolicy:'no-referrer', redirect:'error'
-      });
-      if (!response.ok) return;
-      const release = await response.json();
-      const tag = release.tag_name;
-      if (release.draft || release.prerelease || !/^v\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(tag)) return;
-      const rank = v => v.slice(1).split('.').reduce((total,n) => total * 10000 + Number(n),0);
-      if (rank(tag) <= rank($('span',apk).textContent)) return;
-      const filename = 'Argentroom-' + tag + '.apk';
-      const url = 'https://github.com/' + repo + '/releases/download/' + tag + '/' + filename;
-      if (!release.assets.some(a => a.name === filename && a.browser_download_url === url && a.state === 'uploaded')) return;
-      apk.href = url;
-      $('span',apk).textContent = tag;
-    } catch { /* Keep the pinned build and the link to Releases. */ }
-    finally { clearTimeout(timeout); }
-  }
-  if (location.protocol === 'https:' && location.hostname === 'zy839971925-zyy.github.io') {
-    const releaseWatcher = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) { releaseWatcher.disconnect(); updateDownload(); }
-    }, {rootMargin:'900px 0px'});
-    releaseWatcher.observe(apk);
-  }
-
   // One scroll read per frame. Geometry is remeasured only if the layout changes.
   const links = all('#bar nav a[href^="#"]');
   const chapters = [...links.map(link => $(link.hash)), $('#download')];
@@ -622,12 +612,6 @@
     selectProjection(phase);
     bar.classList.toggle('solid',y > Math.min(100, sizes.hero*.12));
     bar.style.setProperty('--progress',clamp(y / Math.max(1,sizes.height-vh)));
-    if (y <= sizes.hero + 24 || quiet) {
-      const delta = quiet ? 0 : y;
-      hero.style.setProperty('--drift',delta * .27 + 'px');
-      hero.style.setProperty('--lift',delta * -.095 + 'px');
-      hero.style.setProperty('--fade',clamp(1 - delta/sizes.hero * 1.62));
-    }
     if (quiet || (y + vh > sizes.table - 20 && y < sizes.table + sizes.tableH + 20)) {
       const d = clamp((y + vh - sizes.table)/(vh+sizes.tableH));
       table.style.setProperty('--scroll',quiet ? '0px' : (d-.5)*.28*sizes.tableH + 'px');
