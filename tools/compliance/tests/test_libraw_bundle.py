@@ -1043,6 +1043,63 @@ class LibRawBundleCliTest(unittest.TestCase):
                     with self.assertRaisesRegex(BUNDLE_TOOL.BundleError, expected):
                         BUNDLE_TOOL._read_bundle_members(bundle)
 
+    def test_actual_pinned_libraw_patch_paths_include_only_twentieth_crx_path(self) -> None:
+        repo_root = SCRIPT.parents[2]
+        pins = BUNDLE_TOOL._load_pins(repo_root)
+        self.assertEqual("0.22.2", pins.version)
+        self.assertEqual(28, len(pins.patches))
+        self.assertEqual((
+            "internal/var_defines.h",
+            "libraw/libraw_const.h",
+            "libraw/libraw_internal.h",
+            "src/decoders/crx.cpp",
+            "src/decoders/decoders_dcraw.cpp",
+            "src/decoders/decoders_libraw_dcrdefs.cpp",
+            "src/decoders/dng.cpp",
+            "src/decoders/fp_dng.cpp",
+            "src/decoders/load_mfbacks.cpp",
+            "src/decoders/olympus14.cpp",
+            "src/decoders/pana8.cpp",
+            "src/demosaic/xtrans_demosaic.cpp",
+            "src/metadata/canon.cpp",
+            "src/metadata/identify.cpp",
+            "src/metadata/makernotes.cpp",
+            "src/metadata/tiff.cpp",
+            "src/postprocessing/postprocessing_aux.cpp",
+            "src/postprocessing/postprocessing_utils_dcrdefs.cpp",
+            "src/utils/utils_libraw.cpp",
+            "src/x3f/x3f_parse_process.cpp",
+        ), BUNDLE_TOOL._modified_paths(repo_root, pins))
+
+    def test_new_exact_dated_notices_are_path_bound_and_fail_closed(self) -> None:
+        legacy = (
+            b" * Modified by Spektrafilm Android contributors, 2026-08-30; see the\n"
+            b" * corresponding source distribution's bundled patch manifest.\n"
+        )
+        crx = BUNDLE_TOOL.CRX_MODIFICATION_PATH
+        olympus = BUNDLE_TOOL.OLYMPUS_MODIFICATION_PATH
+        new_crx = BUNDLE_TOOL.CRX_MODIFICATION_NOTICE
+        new_olympus = b"\n".join(BUNDLE_TOOL.OLYMPUS_MODIFICATION_NOTICE) + b"\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / crx).parent.mkdir(parents=True)
+            (root / crx).write_bytes(new_crx + b"\r\n")
+            (root / olympus).write_bytes(legacy + new_olympus)
+            BUNDLE_TOOL._verify_modification_notices(root, (crx, olympus))
+            for bad in (legacy, new_crx.replace(b"2026-12-27", b"2026-12-26"),
+                        new_crx + b"\n" + new_crx, new_crx + b"\n" + legacy):
+                with self.subTest(bad=bad):
+                    (root / crx).write_bytes(bad + b"\n")
+                    with self.assertRaisesRegex(BUNDLE_TOOL.BundleError, "exact dated Argentroom CRX"):
+                        BUNDLE_TOOL._verify_modification_notices(root, (crx,))
+            (root / olympus).write_bytes(legacy)
+            with self.assertRaisesRegex(BUNDLE_TOOL.BundleError, "exact dated Argentroom Olympus"):
+                BUNDLE_TOOL._verify_modification_notices(root, (olympus,))
+            wrong = root / "src/decoders/another.cpp"
+            wrong.write_bytes(new_crx + b"\n")
+            with self.assertRaisesRegex(BUNDLE_TOOL.BundleError, "exact dated contributor notice"):
+                BUNDLE_TOOL._verify_modification_notices(root, ("src/decoders/another.cpp",))
+
     def test_bundle_carries_exact_archive_inventory_notices_and_sidecar_sbom(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

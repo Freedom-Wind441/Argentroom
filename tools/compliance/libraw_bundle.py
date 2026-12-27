@@ -56,8 +56,20 @@ PROJECT_LICENSE_BUNDLE_PATH = "release/LICENSE.GPL-3.0"
 LICENSING_REPOSITORY_PATH = Path("docs/LICENSING.md")
 LICENSING_BUNDLE_PATH = "release/docs/LICENSING.md"
 AUDITED_FILE_COUNT = 100
-MODIFIED_FILE_COUNT = 19
-MODIFICATION_DATE = "2026-09-01"
+# Patch 0028 introduces crx.cpp as the twentieth independently changed
+# upstream file. Verify the pinned patch series and patched-tree aggregate
+# as before; the newly modified path has its own dated contributor notice.
+MODIFIED_FILE_COUNT = 20
+MODIFICATION_DATE = "2026-12-27"
+CRX_MODIFICATION_PATH = "src/decoders/crx.cpp"
+CRX_MODIFICATION_NOTICE = (
+    b" * Argentroom local modification (2026-12-27): define next-symbol integer arithmetic."
+)
+OLYMPUS_MODIFICATION_PATH = "src/decoders/olympus14.cpp"
+OLYMPUS_MODIFICATION_NOTICE = (
+    b" * Modified by Argentroom contributors, 2026-12-27: real camera tail lookahead",
+    b" * with exact source-bit consumption; see the bundled patch manifest.",
+)
 MAX_ARCHIVE_FILES = 20_000
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_BUNDLE_FILES = 20_000
@@ -1256,8 +1268,11 @@ def _modified_paths(repo_root: Path, pins: Pins) -> tuple[str, ...]:
 
 
 def _verify_modification_notices(source_root: Path, modified_paths: Sequence[str]) -> None:
-    # Patches are authored on different dates; each file carries its own dated
-    # notice (0001-0023 stamp 2026-08-30, 0024/0025 stamp 2026-09-01).
+    # Existing hardening notices remain mandatory on the original nineteen
+    # modified files. Only the exact 0028 CRX path uses a dated Argentroom
+    # notice instead. Patch 0027 adds its own dated notice to an already
+    # modified file; require both at that path. Accept CRLF line endings,
+    # without normalizing or altering any upstream source bytes.
     first = re.compile(
         rb"Modified by Spektrafilm Android contributors, "
         rb"[0-9]{4}-[0-9]{2}-[0-9]{2}; see the"
@@ -1269,10 +1284,26 @@ def _verify_modification_notices(source_root: Path, modified_paths: Sequence[str
             data = path.read_bytes()
         except OSError as error:
             raise BundleError(f"cannot read modified LibRaw file {relative}: {error}") from error
+        lines = data.splitlines()
+        if relative == CRX_MODIFICATION_PATH:
+            if (lines.count(CRX_MODIFICATION_NOTICE) != 1 or
+                    first.findall(data) or second in data):
+                raise BundleError(
+                    f"modified LibRaw file lacks the exact dated Argentroom CRX notice: {relative}"
+                )
+            continue
         if len(first.findall(data)) != 1 or data.count(second) != 1:
             raise BundleError(
                 f"modified LibRaw file lacks the exact dated contributor notice: {relative}"
             )
+        if relative == OLYMPUS_MODIFICATION_PATH:
+            a, b = OLYMPUS_MODIFICATION_NOTICE
+            if lines.count(a) != 1 or lines.count(b) != 1 or not any(
+                lines[i:i+2] == [a, b] for i in range(len(lines)-1)
+            ):
+                raise BundleError(
+                    f"modified LibRaw file lacks the exact dated Argentroom Olympus notice: {relative}"
+                )
 
 
 def _modifications_text(
@@ -1284,11 +1315,14 @@ def _modifications_text(
         f"- Upstream version: `{pins.version}`",
         f"- Modification date: `{MODIFICATION_DATE}`",
         "- Contributor: `Spektrafilm Android contributors`",
+        "- Additional contributor: `Argentroom contributors` (patches 0027–0028)",
         f"- Recorded license route: `{route}`",
         f"- Patched-tree SHA-256: `{pins.patched_tree_sha256}`",
         "",
-        "The dated notice in each modified upstream file refers to the ordered patch",
-        "manifest bundled at `relink/lib/libraw/patches/README.md`.",
+        "The dated notices in each modified upstream file identify the local changes.",
+        "The original hardening notices and the later Argentroom Olympus/CRX",
+        "notices remain in their respective files. The corresponding ordered patch",
+        "manifest is bundled at `relink/lib/libraw/patches/README.md`.",
         "",
         f"## Modified upstream files ({len(modified_paths)})",
         "",
