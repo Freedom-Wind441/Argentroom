@@ -1504,6 +1504,21 @@ std::atomic<int> g_print_raw_fault_band{0};
 // so a step of 1000 never lands on another channel's or sublayer's seed.
 constexpr int kBandGrainSeedStep = 1000;
 
+// Fixed gain is consumed exactly at the existing auto-exposure stage. No
+// creative/manual exposure field is changed or reordered.
+bool valid_auto_meter_lock(const spk_params* p) {
+    if(p->auto_exposure==0)return true;
+    if(p->auto_exposure_locked==0)
+        return !p->auto_exposure_method||std::strcmp(p->auto_exposure_method,"spot_point")!=0;
+    return p->auto_exposure_locked == 1 && p->auto_exposure_method &&
+        (std::strcmp(p->auto_exposure_method,"adaptive_matrix")==0||
+         std::strcmp(p->auto_exposure_method,"spot_point")==0) &&
+        std::isfinite(p->auto_exposure_lock_ev) && std::abs(p->auto_exposure_lock_ev) <= 6.0f;
+}
+bool meter_is_locked(const spk_params* p) {
+    return p->auto_exposure != 0 && p->auto_exposure_locked == 1;
+}
+
 void preprocess_geometry(const spk_image* in, const spk_params* p,
                          PreprocessedInput* out, int* width, int* height,
                          double* pixel_size_um,
@@ -1542,7 +1557,7 @@ void preprocess_geometry(const spk_image* in, const spk_params* p,
         out->direct = true;
         out->gain = 1.0;
         if (p->auto_exposure != 0) {
-            const double ev = spk::measure_auto_exposure_ev_f32(
+            const double ev = meter_is_locked(p) ? p->auto_exposure_lock_ev : spk::measure_auto_exposure_ev_f32(
                 in->data, w, h, spk::AeColorSpace::kProPhotoRGB,
                 /*apply_cctf_decoding=*/p->input_cctf_decoding != 0, method,
                 known);
@@ -1567,7 +1582,12 @@ void preprocess_geometry(const spk_image* in, const spk_params* p,
 
     // Auto-exposure (pipeline._preprocess -> FilmingStage.auto_exposure). Runs on
     // the original geometry, BEFORE crop_and_rescale. No-op when off.
-    if (p->auto_exposure != 0) {
+    if (p->auto_exposure != 0 && meter_is_locked(p)) {
+        const double gain=std::pow(2.0,double(p->auto_exposure_lock_ev));
+        spk::parallel_for(0,static_cast<int>(src.size()),[&](int lo,int hi){
+            for(int i=lo;i<hi;++i)src[i]*=gain;
+        });
+    } else if (p->auto_exposure != 0) {
         spk::apply_auto_exposure(src.data(), w, h,
                                  spk::AeColorSpace::kProPhotoRGB,
                                  /*apply_cctf_decoding=*/p->input_cctf_decoding != 0,
@@ -4619,6 +4639,7 @@ BandPlan plan_band_render(spk_engine* eng, const spk_image* in, const spk_params
 // direct form meters it.
 double band_auto_exposure_gain(const spk_image* in, const spk_params* p) {
     if (p->auto_exposure == 0) return 1.0;
+    if (meter_is_locked(p)) return std::pow(2.0,double(p->auto_exposure_lock_ev));
     spk::AeMethod method = spk::AeMethod::kCenterWeighted;
     bool known = true;
     if (p->auto_exposure_method != nullptr) {
@@ -5733,7 +5754,7 @@ spk_status spk_simulate_cancellable(spk_engine* eng, const spk_image* in,
     // spk_simulate_tap. `in` is read for width/height just below, so guard it
     // (and its data) here rather than relying on the run_* callees.
     if (out) *out = {};
-    if (!eng || !p || !out || !valid_rgb_shape(in)) {
+    if (!eng || !p || !out || !valid_rgb_shape(in) || !valid_auto_meter_lock(p)) {
         return timing.finish(SPK_ERR_BAD_ARGS);
     }
     if (cancellation_requested(cancel, cancel_user_data)) {
@@ -5827,7 +5848,7 @@ spk_status spk_simulate_preview_cancellable(spk_engine* eng, const spk_image* in
     clear_last_error_message();
     spk::ScopedRenderTiming timing(spk::RTK_PREVIEW);
     if (out) *out = {};
-    if (!eng || !p || !out || !valid_rgb_shape(in)) {
+    if (!eng || !p || !out || !valid_rgb_shape(in) || !valid_auto_meter_lock(p)) {
         return timing.finish(SPK_ERR_BAD_ARGS);
     }
     if (cancellation_requested(cancel, cancel_user_data)) {
@@ -5864,6 +5885,14 @@ spk_status spk_simulate_preview_cancellable(spk_engine* eng, const spk_image* in
     // fire here — preview GPU use is governed solely by gpu_preview above. Clear
     // gpu_export on the preview copy so the two toggles stay independent.
     pp.gpu_export = 0;
+    if (pp.auto_exposure && !pp.auto_exposure_locked && pp.auto_exposure_method &&
+        std::strcmp(pp.auto_exposure_method,"adaptive_matrix")==0) {
+        double ev=0.0;
+        const spk_status st=spk_meter_exposure_ev_cancellable(eng,in,&pp,&ev,cancel,cancel_user_data);
+        if(st!=SPK_OK)return timing.finish(st);
+        pp.auto_exposure_locked=1;
+        pp.auto_exposure_lock_ev=static_cast<float>(ev);
+    }
     p = &pp;
     int max_size = p->preview_max_size > 0 ? p->preview_max_size : 640;
     int longest = in->width > in->height ? in->width : in->height;
@@ -5906,7 +5935,7 @@ spk_status spk_simulate_tap(spk_engine* eng, const spk_image* in,
                             spk_image* out) {
     clear_last_error_message();
     spk::ScopedRenderTiming timing(spk::RTK_TAP);
-    if (!out || !p || !tap_name || !in) {
+    if (!out || !p || !tap_name || !in || !valid_auto_meter_lock(p)) {
         return timing.finish(SPK_ERR_BAD_ARGS);
     }
 
@@ -5995,13 +6024,17 @@ spk_status spk_meter_exposure_ev_cancellable(spk_engine* eng,
                                              spk_cancel_check cancel,
                                              void* cancel_user_data) {
     clear_last_error_message();
-    if (!eng || !p || !out_ev || !valid_rgb_shape(in)) return SPK_ERR_BAD_ARGS;
+    if (!eng || !p || !out_ev || !valid_rgb_shape(in) || !valid_auto_meter_lock(p)) return SPK_ERR_BAD_ARGS;
     if (!supported_input_color_space(p->input_color_space)) return SPK_ERR_BAD_ARGS;
     if (cancellation_requested(cancel, cancel_user_data)) return SPK_ERR_CANCELLED;
 
     // AE off => the render applies no gain, so the caller's gain is unity (0 EV).
     *out_ev = 0.0;
     if (p->auto_exposure == 0) return SPK_OK;
+    if (meter_is_locked(p)) {
+        *out_ev=p->auto_exposure_lock_ev;
+        return SPK_OK;
+    }
 
     const int w = in->width, h = in->height;
 

@@ -381,6 +381,7 @@ internal fun frameExposureGain(e: SpektraEngine, full: LinearImage, params: Spek
     val key = FrameExposureKey(
         method = params.camera.autoExposureMethod,
         inputCctfDecoding = params.io.inputCctfDecoding,
+        locked=params.camera.autoExposureLocked,lockEv=params.camera.autoExposureLockEv,
     )
     FrameExposureCache.lookup(full, key)?.let { return it }
     val gain = e.exposureGain(full, params)
@@ -391,7 +392,8 @@ internal fun frameExposureGain(e: SpektraEngine, full: LinearImage, params: Spek
 }
 
 /** The metering inputs besides the pixels: what [frameExposureGain] caches on. */
-internal data class FrameExposureKey(val method: String, val inputCctfDecoding: Boolean)
+internal data class FrameExposureKey(val method: String, val inputCctfDecoding: Boolean,
+    val locked:Boolean=false,val lockEv:Float=0f)
 
 /** One-entry cache of the last whole-frame meter, held weakly so it never pins a source. */
 internal object FrameExposureCache {

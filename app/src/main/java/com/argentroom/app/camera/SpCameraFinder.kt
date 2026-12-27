@@ -46,7 +46,7 @@ internal fun BoxScope.CameraFinder(
     onDragging: (Boolean) -> Unit, onZoom: (Float, LensPinch) -> Unit,
     onBounds: (Rect) -> Unit, onRetry: () -> Unit,
     countdown: Int, onCancel: () -> Unit, curtain: Long?,
-    square: Boolean = false, instruments: @Composable BoxScope.() -> Unit = {}, preview: @Composable () -> Unit,
+    square: Boolean = false, spotMeter: Boolean = false, instruments: @Composable BoxScope.() -> Unit = {}, preview: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val studioTouch = rememberSpHaptics()
@@ -72,7 +72,7 @@ internal fun BoxScope.CameraFinder(
     val actions = if (inputEnabled && lens != null) listOf(
         CustomAccessibilityAction(stringResource(R.string.camera_drive_focus_center)) { meter(centre(), false); true },
         CustomAccessibilityAction(stringResource(R.string.camera_drive_focus_hold)) { meter(centre(), true); true },
-        CustomAccessibilityAction(stringResource(R.string.camera_drive_focus_clear)) { lens.release(); true },
+        CustomAccessibilityAction(stringResource(R.string.camera_drive_focus_clear)) { lens.release();lens.clearFilmSpot();true },
         CustomAccessibilityAction(stringResource(R.string.camera_drive_film_down)) { setEv(ev - .5f); true },
         CustomAccessibilityAction(stringResource(R.string.camera_drive_film_up)) { setEv(ev + .5f); true },
         CustomAccessibilityAction(stringResource(R.string.spcam_ev_reset)) { setEv(0f); true },
@@ -96,7 +96,7 @@ internal fun BoxScope.CameraFinder(
             .clip(RoundedCornerShape(2.dp))
             .onGloballyPositioned { onBounds(it.boundsInRoot()) }
             .onSizeChanged {
-                if (frame != IntSize.Zero && frame != it) lens?.release()
+                if (frame != IntSize.Zero && frame != it) { lens?.release();lens?.clearFilmSpot() }
                 frame = it
             }
             .semantics {
@@ -166,7 +166,7 @@ internal fun BoxScope.CameraFinder(
             GridOverlay(grid)
             if (showLevel) LevelOverlay(rotation)
             FocusOverlay(
-                lens?.point ?: if (dragging) centre() else null,
+                lens?.point ?: if (dragging) centre() else if(spotMeter)lens?.filmSpotOffset() else null,
                 reading ?: FocusReading.METERED, frame,
                 lens?.focusSequence ?: 0, dragging, ev, rotation, reduce,
                 sensorEv = if (!dragging && lens?.point != null) lens.exposure?.ev else null,

@@ -309,6 +309,7 @@ internal fun SimulationSection(
     onOpenPrintCurves: () -> Unit,
     onFilmProfileChange: (String) -> Unit,
     onPrintProfileChange: (String) -> Unit,
+    onMeteringMethod:(String?)->Unit,
     photoDateStamp: String? = null,
     filmPreviewHost: StockPreviewHost? = null,
     printPreviewHost: StockPreviewHost? = null,
@@ -369,9 +370,14 @@ internal fun SimulationSection(
                     autoExposure = s.autoExposure,
                     autoExposureMethod = s.autoExposureMethod,
                     methods = com.argentroom.app.look.editorMeters,
-                    onAutoExposureChange = { s.autoExposure = it },
-                    onMethodChange = { s.autoExposureMethod = it },
+                    onAutoExposureChange = { if(!it)onMeteringMethod(null) else s.autoExposure=true },
+                    onMethodChange = onMeteringMethod,
                 )
+                if(s.autoExposure&&s.meteringAnchor?.method==s.autoExposureMethod){
+                    InstrumentTooltip(stringResource(R.string.meter_locked_ev,requireNotNull(s.meteringAnchor).ev))
+                    InstrumentTooltip(stringResource(R.string.meter_anchor_hint))
+                    OutlinedButton(onClick={onMeteringMethod(s.autoExposureMethod)}){Text(stringResource(R.string.meter_remeter))}
+                }
             }
             SimPart.FILM_FORMAT -> {
                 Instrument(InstrumentKind.LENS_GRID, stringResource(R.string.editor_sim_film_format), s.filmFormatMm,

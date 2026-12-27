@@ -746,6 +746,8 @@ bool marshal_params(JNIEnv* env, jobject params, spk_params* out, ParamStorage* 
         read_float(env, camera, "getExposureCompensationEv",
                    &out->exposure_compensation_ev);
         read_bool_i32(env, camera, "getAutoExposure", &out->auto_exposure);
+        read_bool_i32(env,camera,"getAutoExposureLocked",&out->auto_exposure_locked);
+        read_float(env,camera,"getAutoExposureLockEv",&out->auto_exposure_lock_ev);
         // Forward the metering method string (e.g. "center_weighted"). The owned
         // copy in `store` keeps the pointer valid for the duration of the call;
         // empty/null leaves the spk_default_params value (engine -> center_weighted).

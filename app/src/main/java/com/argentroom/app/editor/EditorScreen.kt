@@ -1208,6 +1208,58 @@ internal fun EditorScreen(
     // RAW cleanup acts inside the RAW decode, so it is only offered for a RAW.
     val isRawSource = sourceKind == SourceKind.RAW
     fun toolShown(c: Category) = c != Category.RAW_CLEANUP || isRawSource
+    fun chooseEditorMeter(method:String?){
+        if(method=="spot_point"){
+            toolVm.onAction(EditorToolAction.PickExposure)
+            return
+        }
+        if(method=="adaptive_matrix"){
+            val e=engineState.value ?: return
+            val anchor=screen.beforePreviewState.value
+                ?.graySamplingAnchor(sourceUri?.toString(),sourceKind.name,previewRevision)
+                ?.takeIf{it.matchesCurrent(session,ctx,toolUi.cropOpen)}
+            val source=session.source.value
+            val frozen=runCatching{session.snapshot()}.getOrNull()
+            if(anchor==null||frozen==null){
+                scope.launch{scope.showEditorMessage(screen.snackbarHost,ctx.getString(R.string.meter_wait_reference))}
+                return
+            }
+            val ticket=screen.grayPointGate.begin(screen.metadataEpoch.longValue,source,frozen)
+            val params=state.toParams().let{p->p.copy(camera=p.camera.copy(
+                autoExposure=true,autoExposureMethod="adaptive_matrix",autoExposureLocked=false,autoExposureLockEv=0f))}
+            scope.launch{
+                fun current()=runCatching{
+                    !anchor.frame.retired&&screen.grayPointGate.accepts(ticket,screen.metadataEpoch.longValue,
+                        session.source.value,session.snapshot())&&anchor.matchesCurrent(session,ctx,toolVm.current.cropOpen)
+                }.getOrDefault(false)
+                try{
+                    if(!current())return@launch
+                    val lease=screen.sourceCache.acquire(anchor.frame)?:return@launch
+                    val ev=lease.use{withContext(dispatchers.default){
+                        currentCoroutineContext().ensureActive()
+                        e.meterExposureEv(it.image,params).toFloat()
+                    }}
+                    currentCoroutineContext().ensureActive()
+                    if(!current())return@launch
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot{
+                        state.meteringAnchor=com.argentroom.app.look.ExposureMeterAnchor("adaptive_matrix",ev)
+                        state.autoExposureMethod="adaptive_matrix"
+                        state.autoExposure=true
+                    }
+                    status=ctx.getString(R.string.meter_locked_ev,ev)
+                    previewTick++
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(failure:Throwable){
+                    Diag.w("adaptive meter failed: ${failure.javaClass.simpleName}")
+                    if(current())scope.showEditorMessage(screen.snackbarHost,ctx.getString(R.string.camera_spot_unreliable))
+                }
+            }
+            return
+        }
+        screen.grayPointGate.invalidate()
+        if(method==null||method !in com.argentroom.engine.AUTO_EXPOSURE_METHODS)state.autoExposure=false
+        else{state.autoExposure=true;state.autoExposureMethod=method}
+    }
     // One tool's controls, shared by every branch so the per-tool `when` below
     // is not duplicated.
     val toolContent: @Composable ColumnScope.(Category) -> Unit = { tool ->
@@ -1238,6 +1290,7 @@ internal fun EditorScreen(
             printGroups = printGroups,
             onOpenFilmCurves = onOpenFilmCurves,
             onOpenPrintCurves = onOpenPrintCurves,
+            onMeteringMethod=::chooseEditorMeter,
             stockPreviewHost = ::stockPreviewHost,
             presetPreviewHost = { presetPreviewHost(presetPreviewVm) },
             checkpointEditorSession = ::checkpointEditorSession,
@@ -1347,15 +1400,16 @@ internal fun EditorScreen(
     val cropBmp = preview
     val sampleMask = state.localAdjustments.getOrNull(toolUi.maskIndex)?.mask
     val maskGeometryShown = toolUi.maskGeometryOpen && cropBmp != null && sampleMask?.hasSemantic == false
-    val wbReference=screen.beforePreviewState.value.takeIf{sourceRenderAllowed&&toolUi.sampleOpen&&toolUi.sampleWb}
+    val sourceSample=toolUi.sampleWb||toolUi.sampleExposure
+    val wbReference=screen.beforePreviewState.value.takeIf{sourceRenderAllowed&&toolUi.sampleOpen&&sourceSample}
     val wbAnchor=wbReference?.graySamplingAnchor(sourceUri?.toString(),sourceKind.name,previewRevision)
         ?.takeIf{it.matchesCurrent(session,ctx,toolUi.cropOpen)}
     val sampleReady = sourceRenderAllowed && toolUi.sampleOpen && cropBmp != null && (
-        (toolUi.sampleWb&&wbAnchor!=null) ||
-            (!toolUi.sampleWb&&sampleMask != null && !sampleMask.hasSemantic &&
+        (sourceSample&&wbAnchor!=null) ||
+            (!sourceSample&&sampleMask != null && !sampleMask.hasSemantic &&
                 (if (toolUi.sampleLuminance) sampleMask.luminanceRange != null else sampleMask.colorRange != null))
         )
-    val grayWaiting=sourceRenderAllowed&&toolUi.sampleOpen&&toolUi.sampleWb&&!sampleReady
+    val grayWaiting=sourceRenderAllowed&&toolUi.sampleOpen&&sourceSample&&!sampleReady
     // #181: a full-screen tool overlay is modal. Compose overlays share the window, so the
     // chrome beneath would otherwise stay reachable by TalkBack explore-by-touch.
     val modalOverlayShown = magnifierOpen || maskGeometryShown || sampleReady || grayWaiting
@@ -1511,15 +1565,7 @@ internal fun EditorScreen(
             session.params.antihalationMode = if (mode in com.argentroom.engine.ANTIHALATION_MODES) mode else "profile"
         }
         override fun setExtendedDynamicRange(on: Boolean) { session.params.extendedDynamicRange = on }
-        override fun setMeteringMethod(method: String?) {
-            val s = session.params
-            if (method == null || method !in com.argentroom.engine.AUTO_EXPOSURE_METHODS) {
-                s.autoExposure = false
-            } else {
-                s.autoExposure = true
-                s.autoExposureMethod = method
-            }
-        }
+        override fun setMeteringMethod(method:String?){chooseEditorMeter(method)}
         override fun interaction(active: Boolean) {
             if (active) spSliderInteraction.onChange(null) else spSliderInteraction.onFinished()
         }

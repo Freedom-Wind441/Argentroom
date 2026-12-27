@@ -182,6 +182,7 @@ class ParamsState {
     // properly-exposed render comes out balanced instead of skewed (e.g. a tungsten stock going blue).
     var autoExposure by cameraGroup.field({ it.autoExposure }) { copy(autoExposure = it) }
     var autoExposureMethod by cameraGroup.field({ it.autoExposureMethod }) { copy(autoExposureMethod = it) }
+    var meteringAnchor by cameraGroup.field({it.meteringAnchor}){copy(meteringAnchor=it)}
     var filmFormatMm by cameraGroup.field({ it.filmFormatMm }) { copy(filmFormatMm = it) }
     var cameraLensBlurUm by cameraGroup.field({ it.cameraLensBlurUm }) { copy(cameraLensBlurUm = it) }
     // Silverphase camera tone (engine runtime/params.h CameraToneParams): -100..100 each,
@@ -496,6 +497,14 @@ class ParamsState {
         exposureCompensationEv = p.camera.exposureCompensationEv
         autoExposure = p.camera.autoExposure
         autoExposureMethod = p.camera.autoExposureMethod
+        meteringAnchor = if(p.camera.autoExposureLocked)
+            runCatching{ExposureMeterAnchor(p.camera.autoExposureMethod,p.camera.autoExposureLockEv,
+                p.camera.meteringPoint?.first,p.camera.meteringPoint?.second,p.camera.meteringPointRotation)}.getOrNull()
+            else null
+        if(autoExposureMethod=="spot_point"&&meteringAnchor==null){
+            autoExposure=false
+            autoExposureMethod="center_weighted"
+        }
         filmFormatMm = p.camera.filmFormatMm
         cameraLensBlurUm = p.camera.lensBlurUm
         cameraToneHighlights = p.camera.toneHighlights
@@ -665,6 +674,11 @@ class ParamsState {
             exposureCompensationEv = exposureCompensationEv,
             autoExposure = autoExposure,
             autoExposureMethod = autoExposureMethod,
+            autoExposureLocked = meteringAnchor?.method==autoExposureMethod,
+            autoExposureLockEv = meteringAnchor?.takeIf{it.method==autoExposureMethod}?.ev?:0f,
+            meteringPoint=meteringAnchor?.takeIf{it.method==autoExposureMethod}?.let{
+                if(it.x!=null&&it.y!=null)it.x to it.y else null},
+            meteringPointRotation=meteringAnchor?.takeIf{it.method==autoExposureMethod}?.rotation,
             lensBlurUm = cameraLensBlurUm,
             filmFormatMm = filmFormatMmOverride ?: filmFormatMm,
             filterUv = filterUv,

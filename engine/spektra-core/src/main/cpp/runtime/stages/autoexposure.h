@@ -74,6 +74,7 @@ enum class AeMethod {
     kCenter,             // "center": the same, centre-weighted (sigma 0.2)
     kProtectHighlights,  // "protect_highlights": balanced, bounded by P99.5
     kProtectShadows,     // "protect_shadows": balanced, bounded by P5
+    kAdaptiveMatrix,     // "adaptive_matrix": full coverage robust log-luminance zones
 };
 
 // True for the four Silverphase intents above.

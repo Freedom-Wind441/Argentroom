@@ -627,6 +627,7 @@ private fun SpCameraContent(
             }
         }
     }
+    LaunchedEffect(lens,deviceRotation){lens?.clearFilmSpot()}
     LaunchedEffect(lens, zoom?.zoomRatio) {
         lens?.observeZoom(zoom?.zoomRatio)
     }
@@ -831,6 +832,17 @@ private fun SpCameraContent(
         // Recompute optical evidence and the crop from the same shutter-time
         // confirmed control value. Never re-use the displayed session plan's
         // previous digital factor.
+        val filmSpot=if(metering==SpCameraMetering.SPOT_POINT)runCatching{
+            val info=requireNotNull(session).cameraInfo
+            // PreviewView follows the display, while the capture follows
+            // actual device orientation. Both front images are mirrored.
+            val turn=info.getSensorRotationDegrees(deviceRotation)-info.getSensorRotationDegrees(displayRotation)
+            lens.currentFilmSpot()?.rotated(((if(useFront)-turn else turn)%360+360)%360)
+        }.getOrNull()else null
+        if(metering==SpCameraMetering.SPOT_POINT&&filmSpot==null){
+            feedback.say(R.string.camera_spot_choose)
+            return
+        }
         val confirmed = lens.confirmedRatio()
         val observed = opticalState
         val shotOptics=resolveActiveCameraOptics(lensChoices,observed)?.takeIf{
@@ -863,6 +875,7 @@ private fun SpCameraContent(
         val recipe = cameraSelection(filmId, metering, exposureEv, square, preset = filmicLc).copy(
             shotSettings = AppSettings.from(app).cameraShotSettings().withOutputPreset(outputPreset).copy(
                 shutterEvidence=shutterEvidence,
+                filmSpot=filmSpot,
                 pixelLimit = outputPixels,
                 rawFraming = geometry?.takeIf { shotPlan.usesRawDevelop && shotPlan.rawCropRatio != null }?.let {
                     CameraRawFraming(requireNotNull(shotPlan.rawCropRatio), it.first, it.second,
@@ -1175,12 +1188,13 @@ private fun SpCameraContent(
                     countdown = countdown,
                     onCancel = { cancelTimer() },
                     curtain = if (currentEvent && drive.started) drive.serial else null,
-                    square = square, preview = preview,
+                    square = square, spotMeter=metering==SpCameraMetering.SPOT_POINT, preview = preview,
                     instruments = {
                         if (monitor && streaming && resumed && !busy && !reviewing && !armed) {
                             CameraMonitor(
                                 app, samples,
-                                if (filmsOpen && developing == 0 && film != null && !draggingEv)
+                                if (filmsOpen && developing == 0 && film != null && !draggingEv&&
+                                    metering!=SpCameraMetering.SPOT_POINT)
                                     cameraSelection(filmId, metering, exposureEv, square, filmicLc) else null,
                                 meterRefused,
                             )

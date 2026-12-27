@@ -69,7 +69,9 @@ internal interface SpEditorHost : SpMaterialHost {
     fun setExtendedDynamicRange(on: Boolean) { state.extendedDynamicRange = on }
     /** Auto-exposure metering id (engine AUTO_EXPOSURE_METHODS), or null = auto exposure off. */
     fun setMeteringMethod(method: String?) {
-        if (method == null) state.autoExposure = false else { state.autoExposure = true; state.autoExposureMethod = method }
+        if (method == null) state.autoExposure = false
+        else if(method!="spot_point"&&method!="adaptive_matrix"){state.autoExposureMethod=method;state.autoExposure=true}
+
     }
     /** Silverphase io.digital_intermediate_blue_compensation. */
     fun setDigitalIntermediateBlueCompensation(on: Boolean) { state.digitalIntermediateBlueCompensation = on }
@@ -128,7 +130,14 @@ internal fun ColumnScope.SpProcessControls(
                 listOf("custom" to spS(R.string.sp_auto_exposure_off_raw_baseline)) +
                     com.argentroom.app.look.editorMeters.map { it to com.argentroom.app.look.meteringMethodLabel(it) },
                 enabled = en, help = R.string.sp_help_metering,
-            ) { id -> if (id != meter) host.setMeteringMethod(id.takeUnless { it == "custom" }) }
+            ) { id -> if(id!=meter||id=="spot_point"||id=="adaptive_matrix")host.setMeteringMethod(id.takeUnless { it == "custom" }) }
+            if(s.autoExposure&&s.meteringAnchor?.method==s.autoExposureMethod){
+                SpHelp(spS(R.string.meter_locked_ev,requireNotNull(s.meteringAnchor).ev))
+                SpHelp(spS(R.string.meter_anchor_hint))
+                androidx.compose.material3.OutlinedButton(onClick={host.setMeteringMethod(meter)},enabled=en){
+                    androidx.compose.material3.Text(spS(R.string.meter_remeter))
+                }
+            }
             val linked = !printBypassed && s.printExposureCompensation
             num(spS(R.string.sp_exposure_compensation_ev), s.exposureCompensationEv.toDouble(), -4.0, 4.0, 0.0, step = 1.0 / 3, help = if (linked) R.string.light_linked else R.string.sp_help_exposure_comp) {
                 s.exposureCompensationEv = it.toFloat()

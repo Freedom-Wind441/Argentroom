@@ -51,7 +51,7 @@ class RegisteredGrayPickerUiTest {
         val session:EditorSession,val screen:EditorScreenState,val tool:EditorToolViewModel,
         val worker:HeldWorker,val before:Bitmap,val developed:Bitmap,
     )
-    private fun mount(ready:Boolean=true):Mounted{
+    private fun mount(ready:Boolean=true,exposure:Boolean=false):Mounted{
         val session=EditorSession(null,90,EditorSourceState("content://gray/current",SourceKind.RAW,"Current",false))
         val state=session.params
         val screen=EditorScreenState();val tool=EditorToolViewModel();val worker=HeldWorker()
@@ -80,7 +80,7 @@ class RegisteredGrayPickerUiTest {
         val anchor=checkNotNull(before.graySamplingAnchor(k.uri,k.kind,7))
         assertTrue(anchor.matchesCurrent(session,ctx,false))
         val developed=Bitmap.createBitmap(80,96,Bitmap.Config.ARGB_8888).apply{eraseColor(android.graphics.Color.BLUE)}
-        tool.onAction(EditorToolAction.PickNeutral)
+        tool.onAction(if(exposure)EditorToolAction.PickExposure else EditorToolAction.PickNeutral)
         val status=mutableStateOf("Ready")
         compose.setContent{
             val ui by tool.uiState.collectAsState()
@@ -145,4 +145,42 @@ class RegisteredGrayPickerUiTest {
             }
         }finally{m.worker.release();m.screen.release();m.before.recycle();m.developed.recycle()}
     }
+    @Test fun actualPointPickerUsesTheCroppedLinearOriginalAndNotTheDevelopedBlueBitmap(){
+        val m=mount(exposure=true)
+        try{
+            compose.onNodeWithText(ctx.getString(R.string.editor_sample_hint_exposure)).assertIsDisplayed()
+            pick()
+            compose.waitUntil(10_000){m.worker.pending.isNotEmpty()}
+            m.worker.release()
+            compose.waitUntil(10_000){m.session.params.meteringAnchor!=null}
+            compose.runOnIdle{
+                val state=m.session.params
+                val anchor=checkNotNull(state.meteringAnchor)
+                val expected=(kotlin.math.ln(.184/(.288*.44+.7119*.34+.0001*.25))/kotlin.math.ln(2.0)).toFloat()
+                assertEquals(expected,anchor.ev,.00001f)
+                assertEquals("spot_point",state.autoExposureMethod)
+                assertTrue(state.autoExposure)
+                assertEquals(90,anchor.rotation)
+                assertEquals(.78f,anchor.x!!,.015f);assertEquals(.28f,anchor.y!!,.015f)
+                assertEquals(0f,state.creativeWbTemp,0f)
+                assertFalse(m.tool.current.sampleOpen)
+            }
+        }finally{m.worker.release();m.screen.release();m.before.recycle();m.developed.recycle()}
+    }
+    @Test fun pendingPointCannotOverwriteLaterExposureOrDismissedReference(){
+        val m=mount(exposure=true)
+        try{
+            pick()
+            compose.waitUntil(10_000){m.worker.pending.isNotEmpty()}
+            compose.runOnIdle{m.session.params.exposureCompensationEv=1.25f}
+            m.worker.release()
+            compose.waitForIdle()
+            compose.runOnIdle{
+                assertNull(m.session.params.meteringAnchor)
+                assertNotEquals("spot_point",m.session.params.autoExposureMethod)
+                assertEquals(1.25f,m.session.params.exposureCompensationEv,0f)
+            }
+        }finally{m.worker.release();m.screen.release();m.before.recycle();m.developed.recycle()}
+    }
+
 }

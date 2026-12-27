@@ -175,6 +175,76 @@ double silverphase_intent_ev(const std::vector<double>& raw, int sw, int sh,
                       balanced, balanced + kProtectShadowsClampEv);
 }
 
+/** New opt-in meter; do not change the historic 5x5 arithmetic matrix.
+ * Divide the complete anti-aliased scene meter into approximately square
+ * zones, retain every edge pixel, and combine the middle 60% of local
+ * log-luminance distributions. Small isolated bright areas cannot dominate
+ * the frame as in arithmetic metering; broad high-key/low-key scenes are not
+ * silently classified as a person. A bounded percentile headroom guard
+ * prevents a bright point from causing unlimited expansion. No ML/semantic
+ * inference, no vendor matrix claim and no change to the spectral film. */
+double adaptive_matrix_ev(const std::vector<double>& raw, int sw, int sh) {
+    if (sw <= 0 || sh <= 0 || raw.empty() ||
+        raw.size() != static_cast<size_t>(sw)*sh) return 0.0;
+    const double floor = kMidgray / 4096.0;
+    std::vector<double> stops(raw.size());
+    bool energy=false;
+    for(size_t i=0;i<raw.size();++i) {
+        if(!std::isfinite(raw[i])) return 0.0;
+        energy|=raw[i]>floor;
+        stops[i]=std::log2(std::max(floor,raw[i]));
+    }
+    if(!energy)return 0.0;
+    std::vector<double> global=stops;
+    std::sort(global.begin(),global.end());
+    const auto quantile=[](const std::vector<double>& sorted, double q) {
+        return sorted[static_cast<size_t>(std::clamp(q,0.0,1.0)*(sorted.size()-1))];
+    };
+    const double mid=quantile(global,.5),lo=quantile(global,.05),
+                 hi=quantile(global,.95),peak=quantile(global,.995);
+    const double brightFraction=double(global.end()-std::upper_bound(global.begin(),global.end(),mid+2.0))/global.size();
+    const double darkFraction=double(std::lower_bound(global.begin(),global.end(),mid-3.0)-global.begin())/global.size();
+    const int longest=std::max(sw,sh);
+    const int cols=std::clamp(static_cast<int>(std::lround(7.0*sw/longest)),1,sw);
+    const int rows=std::clamp(static_cast<int>(std::lround(7.0*sh/longest)),1,sh);
+    double total=0.0,mass=0.0;
+    for(int row=0;row<rows;++row)for(int col=0;col<cols;++col){
+        const int y0=row*sh/rows,y1=(row+1)*sh/rows,x0=col*sw/cols,x1=(col+1)*sw/cols;
+        std::vector<double> zone;
+        zone.reserve(static_cast<size_t>(y1-y0)*(x1-x0));
+        for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
+            zone.push_back(stops[static_cast<size_t>(y)*sw+x]);
+        std::sort(zone.begin(),zone.end());
+        const size_t a=static_cast<size_t>(.2*(zone.size()-1)),
+                     b=static_cast<size_t>(.8*(zone.size()-1));
+        double mean=0;
+        for(size_t i=a;i<=b;++i)mean+=zone[i];
+        mean/=double(b-a+1);
+        const double zx=(double(x0+x1)/sw)-1.0,zy=(double(y0+y1)/sh)-1.0;
+        const double center=.65+.35*std::exp(-(zx*zx+zy*zy));
+        const double texture=.80+.40*std::clamp((quantile(zone,.85)-quantile(zone,.15))/2.5,0.0,1.0);
+        const double zmed=quantile(zone,.5);
+        // Only suppress extreme zones when they are a scene minority.
+        // Edge weights remain positive and the result is scale invariant.
+        double isolated=1.0;
+        if(brightFraction<.30) isolated*=1.0-.75*std::clamp((zmed-mid-1.5)/2.0,0.0,1.0);
+        if(darkFraction<.20) isolated*=1.0-.60*std::clamp((mid-zmed-2.5)/2.0,0.0,1.0);
+        const double weight=zone.size()*center*texture*isolated;
+        total+=mean*weight;mass+=weight;
+    }
+    if(!(mass>0.0))return 0.0;
+    double ev=std::log2(kMidgray)-total/mass;
+    // Physical film has its own shoulder; preserve a limited high-light
+    // margin rather than clipping at an SDR code or chasing a single lamp.
+    if(hi-lo>=3.5) {
+        const double cap=std::log2(kMidgray)+3.5-peak;
+        ev=std::clamp(cap,ev-1.5,ev);
+    }
+    // Store this new meter in the same finite FP32 EV representation as a
+    // source-local locked point, so preview/export pre-metering agrees.
+    return static_cast<float>(std::clamp(ev,-6.0,6.0));
+}
+
 }  // namespace
 
 bool ae_method_from_string(const char* s, AeMethod* out) {
@@ -192,6 +262,7 @@ bool ae_method_from_string(const char* s, AeMethod* out) {
         {"center", AeMethod::kCenter},
         {"protect_highlights", AeMethod::kProtectHighlights},
         {"protect_shadows", AeMethod::kProtectShadows},
+        {"adaptive_matrix", AeMethod::kAdaptiveMatrix},
     };
     for (const M& m : table) {
         if (std::strcmp(s, m.name) == 0) { *out = m.v; return true; }
@@ -207,6 +278,8 @@ double measure_autoexposure_ev(const double* image, int w, int h,
 
     double exposure;
 
+    if (known_method && method == AeMethod::kAdaptiveMatrix)
+        return adaptive_matrix_ev(Y,w,h);
     if (known_method && ae_method_is_silverphase(method)) {
         double ev = silverphase_intent_ev(Y, w, h, method);
         if (std::isinf(ev) || std::isnan(ev)) ev = 0.0;

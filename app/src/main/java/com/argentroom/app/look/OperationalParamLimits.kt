@@ -135,6 +135,8 @@ internal object OperationalParamLimits {
         require(state.autoExposureMethod in ENGINE_AUTO_EXPOSURE_METHODS) {
             "camera.autoExposureMethod must be one of $ENGINE_AUTO_EXPOSURE_METHODS"
         }
+        require(!state.autoExposure||state.autoExposureMethod!="spot_point"||
+            state.meteringAnchor?.method=="spot_point") {"point meter requires an actual source measurement"}
         require(state.cameraFilter.isEmpty() || state.cameraFilter in CAMERA_FILTERS) {
             "camera.colorFilter must be empty or one of $CAMERA_FILTERS"
         }

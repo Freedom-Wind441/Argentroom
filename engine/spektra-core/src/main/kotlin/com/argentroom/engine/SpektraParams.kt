@@ -82,6 +82,12 @@ data class CameraParams(
     val toneShadows: Float = 0.0f,
     val toneWhites: Float = 0.0f,
     val toneBlacks: Float = 0.0f,
+    /** Source-local metering decision, never a film compensation. */
+    val autoExposureLocked: Boolean = false,
+    val autoExposureLockEv: Float = 0f,
+    /** Descriptive only; native rendering consumes the measured EV. */
+    val meteringPoint: Pair<Float,Float>? = null,
+    val meteringPointRotation:Int?=null,
 )
 
 /**
@@ -93,6 +99,7 @@ data class CameraParams(
 val AUTO_EXPOSURE_METHODS: List<String> = listOf(
     "center_weighted", "average", "median", "partial", "matrix", "multi_zone", "highlight_weighted",
     "balanced", "center", "protect_highlights", "protect_shadows",
+    "adaptive_matrix", "spot_point",
 )
 
 /** Silverphase camera colour filter ids (native model/camera_filters.h); "" is none. */

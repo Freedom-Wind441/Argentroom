@@ -30,7 +30,7 @@ internal object LookSync {
         "inputCctfDecoding", "upscaleFactor",
     )
     private val LOCAL_CAMERA_KEYS = listOf(
-        "captureOutputFrame", "captureJpegBaseOnly", "filmEdge", "dateStamp",
+        "captureOutputFrame", "captureJpegBaseOnly", "filmEdge", "dateStamp", "meteringAnchor",
     )
 
     /**
@@ -45,6 +45,13 @@ internal object LookSync {
             val local = target?.optJSONObject(group)
             val output = merged.optJSONObject(group) ?: JSONObject().also { merged.put(group, it) }
             copyLocal(output, local, keys)
+        }
+        val sourceCamera=source.optJSONObject("camera")
+        val targetCamera=target?.optJSONObject("camera")
+        if(sourceCamera?.optString("autoExposureMethod")=="spot_point"||
+            targetCamera?.optJSONObject("meteringAnchor")!=null){
+            val camera=merged.optJSONObject("camera")?:JSONObject().also{merged.put("camera",it)}
+            copyLocal(camera,targetCamera,listOf("autoExposureMethod","autoExposure"))
         }
         return merged
     }

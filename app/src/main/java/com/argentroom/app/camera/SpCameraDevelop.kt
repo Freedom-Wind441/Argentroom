@@ -108,6 +108,8 @@ internal enum class SpCameraMetering(val method: String?, val labelRes: Int) {
     BALANCED("balanced", R.string.sp_balanced),
     PROTECT_SHADOWS("protect_shadows", R.string.sp_protect_shadows),
     MATRIX("matrix", R.string.spcam_metering_matrix),
+    ADAPTIVE_MATRIX("adaptive_matrix",R.string.meter_adaptive_matrix),
+    SPOT_POINT("spot_point",R.string.meter_point),
     HIGHLIGHT_WEIGHTED("highlight_weighted", R.string.spcam_metering_highlight),
     AVERAGE("average", R.string.spcam_metering_average),
     OFF(null, R.string.spcam_metering_off),
@@ -166,12 +168,15 @@ internal data class SpCameraShot(
     /** Actual decoded scene-linear RAW proof, not the vendor JPEG. */
     val captureProofIsRaw: Boolean = false,
     val captureReport:CameraCaptureReport?=null,
+    val meterUnavailable:Boolean=false,
 )
 
 /** One immutable choice of stock, paper and defaults for both the print and its sidecar.
  * A RAW failure happens before the decoded-frame callback. Its JPEG fallback therefore
  * uses the same choice but gets its own actual dimensions, not a second Settings read.
  * Only this one develop job owns the mutable edit; it never points at the live editor. */
+internal class CameraMeterUnavailable:IllegalStateException("scene point could not be measured")
+
 internal class CameraRawFramingMismatch(reason: String = "RAW does not match advertised sensor field of view") : IllegalStateException(reason)
 
 internal class CameraDevelopPlan(private val edit: BatchPhotoEdit, private val square: Boolean) {
@@ -520,7 +525,8 @@ internal object SpCameraDevelop {
             }
             is ExportTerminalOutcome.Failure -> {
                 Diag.w("camera develop failed: ${outcome.cause.javaClass.simpleName}")
-                setShot(p.id) { it.copy(phase = SpShotPhase.FAILED, failed = true) }
+                setShot(p.id) { it.copy(phase = SpShotPhase.FAILED, failed = true,
+                    meterUnavailable=outcome.cause is CameraMeterUnavailable) }
             }
             is ExportTerminalOutcome.Cancelled -> {
                 // Cancelled from the Library/editor progress card: the original is kept and can
@@ -741,7 +747,35 @@ internal object SpCameraDevelop {
                     onRawPrecision={facts.precision=CaptureRawPrecision.from(it)},
                     onDecodedGeometry={facts.decoded=it},
                     onRenderGeometry={facts.rendered=it},
-                    onEncodedGeometry={facts.encoded=it})), plan.source, options, keepGps, started,
+                    onEncodedGeometry={facts.encoded=it},
+                    onSourceDecoded={state,image->
+                        // Compute the same, source-local decision once on the
+                        // actual input after framing proof, before film render.
+                        when(p.recipe.metering){
+                            SpCameraMetering.ADAPTIVE_MATRIX->{
+                                developJob?.ensureActive()
+                                val ev=engine.meterExposureEv(image,state.toParams().let{params->
+                                    params.copy(camera=params.camera.copy(autoExposure=true,autoExposureMethod="adaptive_matrix",
+                                        autoExposureLocked=false,autoExposureLockEv=0f))
+                                }).toFloat()
+                                developJob?.ensureActive()
+                                state.meteringAnchor=ExposureMeterAnchor("adaptive_matrix",ev)
+                            }
+                            SpCameraMetering.SPOT_POINT->{
+                                val point=shotSettings.filmSpot?:throw CameraMeterUnavailable()
+                                val box=if(state.crop)engineCropBox(image.width,image.height,state.cropCenter,state.cropSize)
+                                    else CropBox(0,0,image.width,image.height)
+                                val gate=centeredFinderRegion(MeteringRegion(box.x0,box.y0,box.width,box.height),
+                                    point.aspect)?:throw CameraMeterUnavailable()
+                                val result=measureLinearPoint(image,gate,point.x,point.y,0){developJob?.ensureActive()}
+                                    ?:throw CameraMeterUnavailable()
+                                state.meteringAnchor=result
+                                state.autoExposureMethod="spot_point"
+                                state.autoExposure=true
+                            }
+                            else->Unit
+                        }
+                    })), plan.source, options, keepGps, started,
                 progress = progress, onDecodeFailure = onDecodeFailure, onImageDecoded = plan::decoded,
                 fastNoiseOverride = shotSettings.fastNoise,
             )
@@ -958,7 +992,11 @@ internal object SpCameraDevelop {
         s.scanFilm = SpCatalog.stock(context, film)?.isPositive == true || film == com.argentroom.app.look.NEW_PHOTO_DEFAULT_FILM
         val method = recipe.metering.method
         s.autoExposure = method != null
-        if (method != null) s.autoExposureMethod = method
+        // A spot request is measured from the real decoded shutter before
+        // it may become an active recipe anchor. Private undev'd negatives
+        // do not pretend a source measurement took place.
+        if (method != null) s.autoExposureMethod = if(method=="spot_point")"center_weighted" else method
+        s.meteringAnchor=null
         s.exposureCompensationEv = recipe.exposureEv.coerceIn(EV_MIN, EV_MAX)
         applyCameraDisplayLook(s, recipe.filmicLc)
         // Both fallback decodes use the admitted shot's same choices, including the

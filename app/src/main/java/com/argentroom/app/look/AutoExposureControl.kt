@@ -83,7 +83,7 @@ import androidx.compose.ui.window.PopupProperties
 /** Keep all metering algorithms available on either side of a fold. */
 internal val editorMeters: List<String> = listOf(
     "balanced", "center", "protect_highlights", "protect_shadows", "center_weighted",
-    "matrix", "multi_zone", "partial", "highlight_weighted", "median", "average",
+    "adaptive_matrix", "spot_point", "matrix", "multi_zone", "partial", "highlight_weighted", "median", "average",
 )
 
 @Composable
@@ -94,6 +94,8 @@ internal fun meteringMethodLabel(id: String): String {
         "protect_highlights" -> R.string.sp_protect_highlights
         "protect_shadows" -> R.string.sp_protect_shadows
         "center_weighted" -> R.string.sp_center_weighted
+        "adaptive_matrix" -> R.string.meter_adaptive_matrix
+        "spot_point" -> R.string.meter_point
         "matrix" -> R.string.spcam_metering_matrix
         "multi_zone" -> R.string.meter_zone
         "partial" -> R.string.meter_partial
@@ -342,8 +344,15 @@ fun AutoExposureControl(
                                     isSelected = autoExposure && autoExposureMethod == method,
                                     onClick = {
                                         if (!autoExposure || autoExposureMethod != method) haptics.select()
-                                        if (!autoExposure) onAutoExposureChange(true)
-                                        if (autoExposureMethod != method) onMethodChange(method)
+                                        if(method=="adaptive_matrix"||method=="spot_point"){
+                                            // These methods need actual, source-local measurements.
+                                            // Do not activate them unless measurement succeeds.
+                                            expanded=false
+                                            onMethodChange(method)
+                                        }else{
+                                            if (!autoExposure) onAutoExposureChange(true)
+                                            if (autoExposureMethod != method) onMethodChange(method)
+                                        }
                                         // Keep the list open so the user sees the selection.
                                         // Dismissed via swipe, tap-outside, or back-press.
                                     },

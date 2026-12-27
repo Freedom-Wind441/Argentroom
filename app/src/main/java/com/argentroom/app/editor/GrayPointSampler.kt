@@ -111,3 +111,23 @@ internal fun solveRegisteredGrayPoint(
     checkpoint()
     return GrayPointResult(temp,tint,box,mean,independent)
 }
+
+
+/** Same actual source lease and displayed ROI as the original comparison.
+ * Exposure reads the currently calibrated linear film input, not its SDR
+ * preview. Unlike neutral WB, it does not invert artistic white balance:
+ * the aim is a frozen exposure decision for the measured current scene. */
+internal fun solveRegisteredExposurePoint(
+    lease:DecodedSourceCache.Lease,anchor:GraySamplingAnchor,nx:Float,ny:Float,
+    checkpoint:()->Unit={},
+):com.argentroom.app.look.ExposureMeterAnchor?{
+    if(lease.identity!==anchor.frame||lease.identity.retired||
+        !lease.request.matchesGradeDecode(anchor.decode))return null
+    val region=anchor.region
+    if(region.x0<0||region.y0<0||region.width<1||region.height<1||
+        region.width>lease.image.width-region.x0||region.height>lease.image.height-region.y0)
+        return null
+    return com.argentroom.app.render.measureLinearPoint(lease.image,
+        com.argentroom.app.render.MeteringRegion(region.x0,region.y0,region.width,region.height),
+        nx,ny,anchor.decode.rotationDegrees,checkpoint)
+}
