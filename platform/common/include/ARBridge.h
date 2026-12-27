@@ -9,6 +9,7 @@ extern "C" {
 #endif
 typedef struct ARContext ARContext;
 typedef struct ARCancel ARCancel;
+typedef struct ARLinearRaw ARLinearRaw;
 
 typedef struct {
     const char* film_id;        /* exact bundled profile identifier */
@@ -45,6 +46,43 @@ void ar_cancel_destroy(ARCancel* cancel);
 int32_t ar_render(ARContext* context, const uint8_t* rgba, size_t byte_count,
                  int32_t width, int32_t height, const AROptions* options,
                  ARCancel* cancel, ARImage* output);
+typedef struct {
+    int32_t width, height;       /* actual decoded dimensions before pixel ceiling */
+    int32_t effective_bits, processed_bits;
+    int32_t pixel_layout, packing;
+    int32_t compression;
+    int32_t half_size_requested, subsample_step;
+    int32_t decode_status, libraw_code;
+} ARRawInfo;
+typedef struct {
+    int32_t preview;            /* half-size proxy; never used for an export */
+    int32_t pixel_ceiling;      /* output maximum pixels; never enlarged */
+    int32_t edge_ceiling;       /* proxy edge ceiling */
+    int32_t white_balance;      /* 0 AsShot, 1 Daylight, 2 Tungsten, 3 Custom */
+    double temperature_k, tint;
+    uint64_t admitted_bytes;    /* caller measured budget, zero = conservative native baseline */
+} ARRawOptions;
+int32_t ar_raw_available(void);
+/* Immutable decoded linear buffer. Reuse the same proxy across recipe changes;
+ * destroy only once all its synchronous render operations have finished. */
+int32_t ar_decode_raw_fd(int32_t source_fd, int32_t scratch_fd, const ARRawOptions* options,
+                         ARCancel* cancel, ARRawInfo* info, ARLinearRaw** output);
+void ar_linear_raw_destroy(ARLinearRaw* raw);
+int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const AROptions* options,
+                            ARCancel* cancel,ARImage* output);
+/* Colour-managed SDR reference to the actual decoded scene-linear pixels,
+ * not an embedded JPEG or camera-rendered original. */
+int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage* output);
+void ar_default_raw_options(ARRawOptions* options);
+/* Actual linear ProPhoto RAW decode, without a JPEG/8-bit intermediary.
+ * Both descriptors remain caller-owned. Open a fresh source_fd for each call
+ * (its read offset is consumed). scratch_fd must be a private empty, unlinked
+ * writable regular file; decoder snapshots into its own private read mapping.
+ * Requires a film recipe. No display-referred path is used.
+ * Failure is typed and never falls back to an embedded thumbnail. */
+int32_t ar_render_raw_fd(ARContext* context, int32_t source_fd, int32_t scratch_fd,
+                        const ARRawOptions* raw_options, const AROptions* options,
+                        ARCancel* cancel, ARRawInfo* info, ARImage* output);
 void ar_image_free(ARImage* image);
 const char* ar_last_error(void);
 #ifdef __cplusplus

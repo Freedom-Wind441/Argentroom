@@ -1,7 +1,8 @@
-// Argentroom — native iPhone/iPad presentation. GPL-3.0-or-later.
+// Argentroom — native adaptive iPhone/iPad darkroom. GPL-3.0-or-later.
 import SwiftUI
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 @main
 struct ArgentroomApp: App {
@@ -10,12 +11,21 @@ struct ArgentroomApp: App {
 struct StudioView:View {
     @StateObject private var studio=StudioModel()
     @State private var photo:PhotosPickerItem?
+    @State private var importing=false
     @State private var camera=false
     @State private var comparing=false
     @State private var findFilm=""
     @State private var maxPixels=12_000_000
+    @State private var request=UUID()
+    @State private var inspectorVisible=true
+    @State private var railVisible=true
+    @State private var dragStart:CGFloat?
+    @SceneStorage("studio.filmRail") private var railWidth=230.0
+    @SceneStorage("studio.inspector") private var inspectorWidth=312.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicType
     private let accent=Color(red:0.96,green:0.71,blue:0.39)
+    private let dark=Color(red:0.055,green:0.053,blue:0.052)
 
     private var stocks:[FilmStock]{
         let q=findFilm.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -25,42 +35,86 @@ struct StudioView:View {
     var body:some View {
         NavigationStack {
             GeometryReader{geo in
-                let wide=geo.size.width>760 && geo.size.height>440
-                if wide {
-                    HStack(spacing:16){
-                        preview.frame(maxWidth:.infinity,maxHeight:.infinity)
-                        Divider()
-                        ScrollView{controls.padding(.horizontal,6)}.frame(width: min(360,geo.size.width*0.40))
-                    }.padding(16)
-                } else {
-                    VStack(spacing:8){
-                        preview.frame(maxWidth:.infinity,maxHeight:.infinity)
-                        ScrollView{controls.padding(.horizontal,12).padding(.bottom,12)}
-                            .frame(maxHeight:max(176,geo.size.height*0.42))
-                    }.padding(.horizontal,10)
+                let wide=geo.size.width>770 && geo.size.height>440 && !dynamicType.isAccessibilitySize
+                let tri=geo.size.width>1020 && wide
+                Group {
+                    if wide{
+                        HStack(spacing:10){
+                            if tri && railVisible {
+                                filmRail.frame(width:min(CGFloat(railWidth),geo.size.width*0.26))
+                                handle("胶片目录宽度",value:$railWidth,low:190,high:300,sign:1)
+                            }
+                            preview.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            if inspectorVisible {
+                                handle("显影面板宽度",value:$inspectorWidth,low:260,high:390,sign:-1)
+                                ScrollView{
+                                    VStack(alignment:.leading,spacing:16){
+                                        if !tri || !railVisible{filmShelf}
+                                        inspector
+                                    }.padding(13)
+                                }.frame(width:min(CGFloat(inspectorWidth),geo.size.width*(tri ? 0.36:0.46)))
+                                    .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
+                            }
+                        }.padding(14)
+                    }else{
+                        VStack(spacing:12){
+                            preview.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            ScrollView{
+                                VStack(alignment:.leading,spacing:16){filmShelf;inspector}
+                                    .padding(14)
+                            }.frame(maxHeight:max(192,geo.size.height*0.46))
+                                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
+                        }.padding(.horizontal,12).padding(.bottom,8)
+                    }
                 }
+                .animation(reduceMotion ? nil:.spring(response:0.36,dampingFraction:0.86),value:inspectorVisible)
+                .animation(reduceMotion ? nil:.spring(response:0.36,dampingFraction:0.86),value:railVisible)
             }
+            .background(dark)
             .navigationTitle("Argentroom")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar{
                 ToolbarItemGroup(placement:.topBarLeading){
+                    Button{importing=true;request=UUID()}label:{Image(systemName:"folder")}
+                        .accessibilityLabel("从文件导入 RAW 或照片").keyboardShortcut("o",modifiers:.command)
+                        .disabled(studio.exporting)
                     PhotosPicker(selection:$photo,matching:.images,preferredItemEncoding:.current){
-                        Label("导入照片",systemImage:"photo.on.rectangle.angled")
-                    }.disabled(studio.exporting)
-                    Button{camera=true}label:{Image(systemName:"camera")}.accessibilityLabel("拍摄")
+                        Image(systemName:"photo.on.rectangle.angled")
+                    }.accessibilityLabel("从相册导入照片").disabled(studio.exporting)
+                    Button{camera=true;request=UUID()}label:{Image(systemName:"camera")}.accessibilityLabel("拍摄")
                         .disabled(studio.exporting || !UIImagePickerController.isSourceTypeAvailable(.camera))
                 }
-                ToolbarItem(placement:.topBarTrailing){
-                    Button{studio.export(maxPixels:maxPixels)}label:{Label("出片",systemImage:"square.and.arrow.up")}
+                ToolbarItemGroup(placement:.topBarTrailing){
+                    if UIDevice.current.userInterfaceIdiom == .pad{
+                        Button{railVisible.toggle()}label:{Image(systemName:"sidebar.left")}
+                            .accessibilityLabel("切换胶片目录")
+                        Button{inspectorVisible.toggle()}label:{Image(systemName:"sidebar.right")}
+                            .accessibilityLabel("切换显影面板")
+                    }
+                    Button{studio.export(maxPixels:maxPixels)}label:{Image(systemName:"square.and.arrow.up")}
+                        .accessibilityLabel("导出照片").keyboardShortcut("s",modifiers:[.command,.shift])
                         .disabled(!studio.canExport)
                 }
+            }
+            .fileImporter(isPresented:$importing,allowedContentTypes:[.image,.rawImage,.data]){result in
+                do{let url=try result.get();request=UUID();comparing=false;studio.openFile(url)}
+                catch{studio.error=error.localizedDescription}
             }
             .fullScreenCover(isPresented:$camera){NativeCamera{studio.open($0)}}
             .onChange(of:photo){_,item in
                 guard let item else{return}
+                let token=UUID();request=token
+                // A RAW+JPEG asset must not be reduced to the Data/ImageIO
+                // representation by accident. Use explicit Files import for
+                // actual RAW until PhotoKit resource selection is qualified.
+                if item.supportedContentTypes.contains(where:{$0.conforms(to:.rawImage)}) {
+                    studio.error="此相册资源包含 RAW，请从“文件”选择原始 RAW 文件以保留传感器数据。";return
+                }
                 Task{
-                    do { if let data=try await item.loadTransferable(type:Data.self){studio.open(data)} }
-                    catch{studio.error=error.localizedDescription}
+                    do { if let data=try await item.loadTransferable(type:Data.self),request==token {
+                        comparing=false;studio.open(data)
+                    }}
+                    catch{if request==token{studio.error=error.localizedDescription}}
                 }
             }
             .alert("Argentroom",isPresented:Binding(get:{studio.error != nil},set:{if !$0{studio.error=nil}})){
@@ -68,94 +122,155 @@ struct StudioView:View {
             }message:{Text(studio.error ?? "")}
         }.tint(accent).preferredColorScheme(.dark)
     }
+    private func handle(_ label:String,value:Binding<Double>,low:Double,high:Double,sign:Double)->some View{
+        Capsule().fill(.secondary.opacity(0.42)).frame(width:3,height:42).frame(width:18,height:76)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0).onChanged{gesture in
+                if dragStart==nil{dragStart=CGFloat(value.wrappedValue)}
+                value.wrappedValue=min(high,max(low,Double(dragStart ?? 0)+Double(gesture.translation.width)*sign))
+            }.onEnded{_ in dragStart=nil})
+            .accessibilityLabel(label).accessibilityValue("\(Int(value.wrappedValue)) pt")
+            .accessibilityAdjustableAction{direction in
+                switch direction{
+                case .increment:value.wrappedValue=min(high,value.wrappedValue+12)
+                case .decrement:value.wrappedValue=max(low,value.wrappedValue-12)
+                @unknown default:break
+                }
+            }
+    }
     private var preview:some View {
         VStack(spacing:10) {
-            HStack{
-                Text("DARKROOM").font(.caption2.monospaced().weight(.semibold)).tracking(3)
-                    .foregroundStyle(accent)
+            HStack(alignment:.center){
+                VStack(alignment:.leading,spacing:4){
+                    Text("DARKROOM").font(.caption2.monospaced().weight(.semibold)).tracking(3).foregroundStyle(accent)
+                    Text("光谱暗房").font(.title3.weight(.semibold))
+                }
                 Spacer()
                 if studio.hasPhoto {
                     Button{comparing.toggle()}label:{
-                        Label(comparing ? "原片":"显影",systemImage:comparing ? "photo":"circle.lefthalf.filled")
+                        Label(comparing ? (studio.isRaw ? "线性参考":"原片"):"显影",systemImage:comparing ? "photo":"circle.lefthalf.filled")
                             .font(.caption.weight(.medium))
-                    }.accessibilityLabel(comparing ? "显示显影照片":"显示输入照片")
+                    }.buttonStyle(.bordered).keyboardShortcut("b",modifiers:.command)
+                    .accessibilityLabel(comparing ? "切换到显影照片":"切换至输入参考")
                 }
             }
             ZStack {
-                RoundedRectangle(cornerRadius:18).fill(Color.black)
+                RoundedRectangle(cornerRadius:24).fill(Color.black)
                 if let image=(comparing ? studio.original:studio.developed ?? studio.original) {
                     Image(uiImage:image).resizable().scaledToFit().clipped()
-                        .accessibilityLabel(comparing ? "输入照片":"实际光谱显影预览")
+                        .accessibilityLabel(comparing ? (studio.isRaw ? "实际线性 RAW 参考":"输入照片"):"实际光谱显影预览")
                         .transition(.opacity)
                 } else {
-                    VStack(spacing:14){
-                        Image(systemName:"film.stack").font(.system(size:44,weight:.ultraLight)).foregroundStyle(accent)
+                    VStack(spacing:15){
+                        Image(systemName:"film.stack").font(.system(size:48,weight:.ultraLight)).foregroundStyle(accent)
                         Text("让光成为记忆").font(.title2.weight(.medium))
                         Text("选择一张照片，沿底片与印相的路径显影。").font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button("打开色彩测试图"){studio.openSample()}.buttonStyle(.borderedProminent)
-                    }.padding()
+                        Button("从文件导入 RAW"){importing=true}.buttonStyle(.bordered)
+                    }.padding(18)
                 }
-            }.clipShape(RoundedRectangle(cornerRadius:18))
-            .animation(reduceMotion ? nil:.easeInOut(duration:0.2),value:comparing)
-            HStack{
-                Text(studio.status).font(.caption.monospacedDigit()).lineLimit(3)
-                Spacer()
-                if studio.busy{ProgressView().controlSize(.small);Button("取消"){studio.cancel()}.font(.caption)}
-            }.accessibilityElement(children:.combine)
-            Text(studio.dimensions).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                .frame(maxWidth:.infinity,alignment:.leading)
-        }
+            }.clipShape(RoundedRectangle(cornerRadius:24))
+                .overlay(RoundedRectangle(cornerRadius:24).strokeBorder(.white.opacity(0.08),lineWidth:0.7))
+                .animation(reduceMotion ? nil:.easeInOut(duration:0.2),value:comparing)
+            VStack(alignment:.leading,spacing:5){
+                HStack{
+                    Circle().fill(studio.busy ? accent:.green).frame(width:6,height:6).accessibilityHidden(true)
+                    Text(studio.status).font(.caption.monospacedDigit()).lineLimit(3)
+                    Spacer()
+                    if studio.busy{ProgressView().controlSize(.small);Button("取消"){studio.cancel()}.font(.caption)}
+                }
+                Text(studio.dimensions).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                if !studio.sourceReceipt.isEmpty{
+                    Text(studio.sourceReceipt).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        .lineLimit(3).accessibilityLabel("原始文件校验 "+studio.sourceReceipt)
+                }
+            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:17))
+        }.padding(4)
     }
-    private var controls:some View {
-        VStack(alignment:.leading,spacing:14) {
-            HStack{
-                Text("胶片").font(.headline)
-                Spacer();Text("\(studio.films.count) STOCKS").font(.caption2.monospaced()).foregroundStyle(accent)
-            }
+    private var filmShelf:some View{
+        VStack(alignment:.leading,spacing:10){
+            filmHeading
             TextField("搜索胶片 / ISO",text:$findFilm).textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("film-search")
             ScrollView(.horizontal,showsIndicators:false){
-                LazyHStack(spacing:8){
-                    ForEach(stocks){stock in
-                        Button{
-                            studio.recipe.film=stock.id
-                        }label:{
-                            VStack(alignment:.leading,spacing:5){
-                                Text(stock.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced())
-                                if stock.experimental{Text("LAB").font(.caption2.weight(.bold)).foregroundStyle(accent)}
-                            }.frame(width:132,alignment:.leading).padding(12)
-                                .background(studio.recipe.film==stock.id ? accent.opacity(0.22):Color.secondary.opacity(0.12),in:RoundedRectangle(cornerRadius:14))
-                                .overlay(RoundedRectangle(cornerRadius:14).stroke(studio.recipe.film==stock.id ? accent:.clear,lineWidth:1))
-                        }.buttonStyle(.plain).accessibilityAddTraits(studio.recipe.film==stock.id ? .isSelected:[])
-                    }
-                }
+                LazyHStack(spacing:8){ForEach(stocks){stock in stockCard(stock,vertical:true).frame(width:144)}}
             }
+        }
+    }
+    private var filmHeading:some View{
+        HStack{
+            Text("胶片库").font(.headline)
+            Spacer();Text("\(stocks.count) STOCKS").font(.caption2.monospaced()).foregroundStyle(accent)
+        }
+    }
+    private var filmRail:some View {
+        VStack(alignment:.leading,spacing:12){
+            filmHeading
+            TextField("搜索胶片 / ISO",text:$findFilm).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("film-search")
+            ScrollView{
+                LazyVStack(spacing:7){ForEach(stocks){stock in stockCard(stock,vertical:false)}}
+            }
+        }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
+    }
+    private func stockCard(_ stock:FilmStock,vertical:Bool)->some View {
+        Button{studio.recipe.film=stock.id}label:{
+            let selected=studio.recipe.film==stock.id
+            VStack(alignment:.leading,spacing:5){
+                if let url=Bundle.main.url(forResource:stock.id,withExtension:"webp",subdirectory:"covers"),
+                   let image=UIImage(contentsOfFile:url.path){
+                    Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
+                        .frame(maxWidth:.infinity,maxHeight:vertical ? 42:50)
+                        .accessibilityHidden(true)
+                }else{
+                    HStack{
+                        Image(systemName:stock.experimental ? "flask":"film").foregroundStyle(accent)
+                        Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced())
+                    }.frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
+                }
+                Text(stock.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                HStack{
+                    Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced())
+                    Spacer()
+                    if stock.experimental{Text("LAB").font(.caption2.weight(.bold)).foregroundStyle(accent)}
+                    if selected{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)}
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
+                .background(selected ? accent.opacity(0.17):Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
+                .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(selected ? accent.opacity(0.8):.clear,lineWidth:1))
+        }.buttonStyle(.plain).accessibilityAddTraits(studio.recipe.film==stock.id ? .isSelected:[])
+            .accessibilityIdentifier("film."+stock.id)
+            .disabled(studio.exporting)
+    }
+    private var inspector:some View {
+        VStack(alignment:.leading,spacing:15){
+            HStack{Text("显影参数").font(.headline);Spacer();Text("DEVELOP").font(.caption2.monospaced()).foregroundStyle(accent)}
             VStack(alignment:.leading,spacing:12){
-                Text("光与影").font(.headline)
+                Text("光与影").font(.subheadline.bold())
                 dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
                 dial("相纸亮度",value:$studio.recipe.paperEV,range:-3...3,suffix:" EV")
                 dial("高光光晕",value:$studio.recipe.halo,range:0...4,suffix:"")
                 dial("光晕余量",value:$studio.recipe.headroom,range:0...8,suffix:" EV")
                 Toggle("自动测光",isOn:$studio.recipe.autoExposure)
                 Toggle("胶片颗粒",isOn:$studio.recipe.grain)
-            }.padding(14).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
+            }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17))
             VStack(alignment:.leading,spacing:10){
-                Text("出片").font(.headline)
+                Text("出片").font(.subheadline.bold())
                 Picker("显影模式",selection:$studio.recipe.fast){
                     Text("快速").tag(true);Text("精确").tag(false)
                 }.pickerStyle(.segmented)
                 Picker("像素上限",selection:$maxPixels){
                     Text("3 MP").tag(3_000_000);Text("6 MP").tag(6_000_000);Text("12 MP").tag(12_000_000)
                 }.pickerStyle(.segmented)
-                Text("当前 Apple 端为本地 CPU 光谱显影、系统 SDR 解码。出片不插值放大；RAW/HDR、完整专业控制及硬件加速待进一步验证。")
+                Text("本地 CPU 光谱显影 · JPEG/RAW · SDR 出片。RAW 原片保留、完整解码后缩小，不以代理预览导出或插值放大。")
                     .font(.caption).foregroundStyle(.secondary)
-            }.padding(14).background(.thinMaterial,in:RoundedRectangle(cornerRadius:18))
+            }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17))
         }.disabled(studio.exporting)
     }
     private func dial(_ title:String,value:Binding<Double>,range:ClosedRange<Double>,suffix:String)->some View{
-        VStack(spacing:3){
+        VStack(spacing:4){
             HStack{Text(title).font(.subheadline);Spacer();Text(String(format:"%+.2f",value.wrappedValue)+suffix).font(.caption.monospacedDigit()).foregroundStyle(accent)}
             Slider(value:value,in:range).accessibilityLabel(title)
         }

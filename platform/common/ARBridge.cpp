@@ -2,6 +2,10 @@
 #include "ARBridge.h"
 #include "spektra.h"
 #include "profiles/profile.h"
+#include "model/color_output.h"
+#if defined(AR_ENABLE_RAW)
+#include "raw_decoder.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -22,6 +26,12 @@ struct ARContext {
     ~ARContext() { if(engine) spk_engine_destroy(engine); }
 };
 struct ARCancel { std::atomic<bool> cancelled{false}; };
+struct ARLinearRaw {
+#if defined(AR_ENABLE_RAW)
+    argentroom::DecodedFloatBuffer rgb;
+#endif
+    int width=0,height=0;
+};
 namespace {
 thread_local std::string last_error;
 constexpr uint64_t max_pixels = 24'000'000u;
@@ -48,6 +58,59 @@ struct ImageGuard {
 uint8_t display_byte(float v) {
     if(!std::isfinite(v)) return 0;
     return static_cast<uint8_t>(std::lround(std::clamp(v,0.f,1.f)*255.f));
+}
+}
+namespace {
+// This operation uses the actual linear input; no gamma encoding, 8-bit
+// conversion, or thumbnail occurs before the spectral development.
+int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
+                   bool encoded_input, ARCancel* cancel, ARImage* out) {
+    if(!id_ok(o.film_id)||(o.print_id&&*o.print_id&&!id_ok(o.print_id))||
+        !std::isfinite(o.film_ev)||o.film_ev<-8.f||o.film_ev>8.f||
+        !std::isfinite(o.print_ev)||o.print_ev<-8.f||o.print_ev>8.f||
+        !std::isfinite(o.halation_amount)||o.halation_amount<0.f||o.halation_amount>4.f||
+        !std::isfinite(o.headroom_ev)||o.headroom_ev<0.f||o.headroom_ev>8.f)
+        return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
+    std::lock_guard<std::mutex> guard(context->lock);
+    if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+    const auto film=spk::load_profile_file(context->assets+"/profiles/"+o.film_id+".json");
+    const std::string paper=o.print_id&&*o.print_id?o.print_id:film.target_print;
+    if(!film.is_positive()&&!id_ok(paper.c_str()))
+        return fail(SPK_ERR_PROFILE_INVALID,"negative film has no valid target print");
+    spk_params p{};
+    spk_default_params(&p);
+    p.film_profile=o.film_id;
+    p.print_profile=paper.empty()?"kodak_2383":paper.c_str();
+    p.scan_film=film.is_positive()?1:0;
+    p.input_cctf_decoding=encoded_input?1:0;
+    p.output_color_space=SPK_CS_SRGB;
+    p.output_cctf_encoding=1;
+    p.exposure_compensation_ev=o.film_ev;
+    p.print_exposure=std::exp2(o.print_ev);
+    p.fast_render=o.fast?1:0;
+    p.grain_active=o.grain?1:0;
+    p.auto_exposure=o.auto_exposure?1:0;
+    p.halation_halation_amount=o.halation_amount;
+    p.halation_headroom_ev=o.headroom_ev;
+    p.gpu_export=SPK_GPU_EXPORT_OFF;
+    ImageGuard rendered;
+    auto rc=spk_simulate_cancellable(context->engine,&source,&p,&rendered.image,cancelled,cancel);
+    if(rc!=SPK_OK)return fail(rc,spk_last_error_message());
+    if(!rendered.image.data||rendered.image.width<1||rendered.image.height<1)
+        return fail(SPK_ERR_INTERNAL,"empty film engine output");
+    uint64_t n=static_cast<uint64_t>(rendered.image.width)*rendered.image.height;
+    if(n>max_pixels)return fail(SPK_ERR_OOM,"film output exceeds buffer limit");
+    std::unique_ptr<uint8_t,decltype(&std::free)> encoded(static_cast<uint8_t*>(std::malloc(n*4u)),&std::free);
+    if(!encoded)return fail(SPK_ERR_OOM,"display image allocation failed");
+    for(size_t i=0;i<n;++i){
+        if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+        encoded.get()[4*i]=display_byte(rendered.image.data[3*i]);
+        encoded.get()[4*i+1]=display_byte(rendered.image.data[3*i+1]);
+        encoded.get()[4*i+2]=display_byte(rendered.image.data[3*i+2]);
+        encoded.get()[4*i+3]=255;
+    }
+    *out=ARImage{encoded.release(),rendered.image.width,rendered.image.height,static_cast<size_t>(n)*4u};
+    last_error.clear();return SPK_OK;
 }
 }
 extern "C" {
@@ -81,63 +144,152 @@ int32_t ar_render(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,
     const uint64_t pixels=static_cast<uint64_t>(w)*static_cast<uint64_t>(h);
     if(pixels>max_pixels||pixels*4u!=bytes)
         return fail(SPK_ERR_BAD_ARGS,"invalid or excessive pixel count; choose a smaller output size");
-    const auto& o=*options;
-    if(!id_ok(o.film_id)||(o.print_id&&*o.print_id&&!id_ok(o.print_id))||
-        !std::isfinite(o.film_ev)||o.film_ev<-8.f||o.film_ev>8.f||
-        !std::isfinite(o.print_ev)||o.print_ev<-8.f||o.print_ev>8.f||
-        !std::isfinite(o.halation_amount)||o.halation_amount<0.f||o.halation_amount>4.f||
-        !std::isfinite(o.headroom_ev)||o.headroom_ev<0.f||o.headroom_ev>8.f)
-        return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     try {
-        std::lock_guard<std::mutex> guard(context->lock);
-        if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
-        const auto film=spk::load_profile_file(context->assets+"/profiles/"+o.film_id+".json");
-        const std::string paper=o.print_id&&*o.print_id?o.print_id:film.target_print;
-        if(!film.is_positive()&&!id_ok(paper.c_str()))
-            return fail(SPK_ERR_PROFILE_INVALID,"negative film has no valid target print");
-        spk_params p{};
-        spk_default_params(&p);
-        p.film_profile=o.film_id;
-        p.print_profile=paper.empty()?"kodak_2383":paper.c_str();
-        p.scan_film=film.is_positive()?1:0;
-        p.input_cctf_decoding=1; // source bytes are encoded sRGB, unlike a scene-linear RAW
-        p.output_color_space=SPK_CS_SRGB;
-        p.output_cctf_encoding=1;
-        p.exposure_compensation_ev=o.film_ev;
-        p.print_exposure=std::exp2(o.print_ev);
-        p.fast_render=o.fast?1:0;
-        p.grain_active=o.grain?1:0;
-        p.auto_exposure=o.auto_exposure?1:0;
-        p.halation_halation_amount=o.halation_amount;
-        p.halation_headroom_ev=o.headroom_ev;
-        p.gpu_export=SPK_GPU_EXPORT_OFF;
         std::vector<float> rgb(static_cast<size_t>(pixels)*3u);
         for(size_t i=0;i<pixels;++i){
             if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
             rgb[3*i]=rgba[4*i]/255.f;rgb[3*i+1]=rgba[4*i+1]/255.f;rgb[3*i+2]=rgba[4*i+2]/255.f;
         }
-        spk_image source{rgb.data(),w,h,SPK_CS_SRGB};
-        ImageGuard rendered;
-        auto rc=spk_simulate_cancellable(context->engine,&source,&p,&rendered.image,cancelled,cancel);
-        if(rc!=SPK_OK)return fail(rc,spk_last_error_message());
-        if(!rendered.image.data||rendered.image.width<1||rendered.image.height<1)
-            return fail(SPK_ERR_INTERNAL,"empty film engine output");
-        uint64_t n=static_cast<uint64_t>(rendered.image.width)*rendered.image.height;
-        if(n>max_pixels)return fail(SPK_ERR_OOM,"film output exceeds buffer limit");
-        std::vector<float>().swap(rgb); // input no longer needed; lower output allocation peak
-        std::unique_ptr<uint8_t,decltype(&std::free)> encoded(static_cast<uint8_t*>(std::malloc(n*4u)),&std::free);
-        if(!encoded)return fail(SPK_ERR_OOM,"display image allocation failed");
-        for(size_t i=0;i<n;++i){
-            if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
-            encoded.get()[4*i]=display_byte(rendered.image.data[3*i]);
-            encoded.get()[4*i+1]=display_byte(rendered.image.data[3*i+1]);
-            encoded.get()[4*i+2]=display_byte(rendered.image.data[3*i+2]);
-            encoded.get()[4*i+3]=255;
-        }
-        *out=ARImage{encoded.release(),rendered.image.width,rendered.image.height,static_cast<size_t>(n)*4u};
-        last_error.clear();return SPK_OK;
+        return render_rgb(context,spk_image{rgb.data(),w,h,SPK_CS_SRGB},*options,true,cancel,out);
     } catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for this photo size");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"native film render failed");}
+}
+int32_t ar_raw_available(void) {
+#if defined(AR_ENABLE_RAW)
+    return 1;
+#else
+    return 0;
+#endif
+}
+void ar_default_raw_options(ARRawOptions* o){
+    if(o)*o=ARRawOptions{1,2'000'000,1400,0,6504.0,1.0,0};
+}
+int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
+                        const ARRawOptions* raw,ARCancel* cancel,ARRawInfo* info,ARLinearRaw** out){
+    if(!out)return fail(SPK_ERR_BAD_ARGS,"missing RAW output");
+    *out=nullptr;if(info)*info=ARRawInfo{};
+#if !defined(AR_ENABLE_RAW)
+    (void)source_fd;(void)scratch_fd;(void)raw;(void)cancel;
+    return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
+#else
+    if(source_fd<0||scratch_fd<0||source_fd==scratch_fd||!raw||
+       raw->white_balance<0||raw->white_balance>3||raw->pixel_ceiling<1||
+       raw->pixel_ceiling>static_cast<int32_t>(max_pixels)||raw->edge_ceiling<1||
+       raw->edge_ceiling>16000)
+        return fail(SPK_ERR_BAD_ARGS,"invalid RAW request");
+    try {
+        if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"RAW decode cancelled");
+        argentroom::DecodeOptions d;
+        d.whiteBalance=static_cast<argentroom::WhiteBalanceMode>(raw->white_balance);
+        d.temperatureK=raw->temperature_k;d.tint=raw->tint;
+        d.halfSize=raw->preview!=0;
+        d.maxLongEdge=d.halfSize?raw->edge_ceiling:0;
+        d.cancelFlag=cancel?&cancel->cancelled:nullptr;
+        d.inputScratchFd=scratch_fd;d.admittedBytes=raw->admitted_bytes;
+        auto r=argentroom::decodeFromFd(source_fd,d);
+        if(info) *info=ARRawInfo{r.width,r.height,r.descriptor.effectiveBitsPerSample,
+          r.descriptor.processedBitsPerSample,static_cast<int>(r.descriptor.pixelLayout),
+          static_cast<int>(r.descriptor.packing),r.descriptor.containerCompression,
+          r.descriptor.halfSizeRequested?1:0,r.descriptor.outputSubsampleStep,r.status,r.librawCode};
+        if(!r.ok){
+            if(r.status==argentroom::SFRAW_ERR_CANCELLED)return fail(SPK_ERR_CANCELLED,r.error.c_str());
+            if(r.status==argentroom::SFRAW_ERR_NO_MEMORY)return fail(SPK_ERR_OOM,r.error.c_str());
+            return fail(SPK_ERR_BAD_ARGS,r.error.c_str());
+        }
+        if(r.width<1||r.height<1||r.rgb.size()!=static_cast<uint64_t>(r.width)*r.height*3u)
+            return fail(SPK_ERR_INTERNAL,"invalid native RAW geometry");
+        int w=r.width,h=r.height;
+        double factor=std::min({1.,std::sqrt(double(raw->pixel_ceiling)/(double(w)*h)),
+                               double(raw->edge_ceiling)/std::max(w,h)});
+        int nw=std::max(1,int(std::floor(w*factor))),nh=std::max(1,int(std::floor(h*factor)));
+        // Fractional-area linear resampling, no source enlargement or proxy export.
+        // Integrate the source pixel square over every destination footprint.
+        if(nw!=w||nh!=h){
+            argentroom::DecodedFloatBuffer scaled;
+            scaled.allocateUninitialized(static_cast<size_t>(nw)*nh*3u);
+            for(int y=0;y<nh;++y){
+                if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"RAW resize cancelled");
+                const double y0=double(y)*h/nh,y1=double(y+1)*h/nh;
+                for(int x=0;x<nw;++x){
+                    const double x0=double(x)*w/nw,x1=double(x+1)*w/nw;
+                    double sum[3]={},weight=0.;
+                    for(int iy=int(y0);iy<std::min(h,int(std::ceil(y1)));++iy)
+                    for(int ix=int(x0);ix<std::min(w,int(std::ceil(x1)));++ix){
+                        double a=(std::min(y1,iy+1.)-std::max(y0,double(iy)))*
+                                 (std::min(x1,ix+1.)-std::max(x0,double(ix)));
+                        size_t i=(static_cast<size_t>(iy)*w+ix)*3;
+                        for(int c=0;c<3;++c)sum[c]+=a*r.rgb[i+c];weight+=a;
+                    }
+                    size_t i=(static_cast<size_t>(y)*nw+x)*3;
+                    for(int c=0;c<3;++c)scaled[i+c]=static_cast<float>(sum[c]/weight);
+                }
+            }
+            r.rgb=std::move(scaled);w=nw;h=nh;
+        }
+        auto buffer=std::make_unique<ARLinearRaw>();
+        buffer->rgb=std::move(r.rgb);buffer->width=w;buffer->height=h;
+        *out=buffer.release();last_error.clear();return SPK_OK;
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for native RAW decode");}
+    catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
+    catch(...){return fail(SPK_ERR_INTERNAL,"native RAW decode failed");}
+#endif
+}
+void ar_linear_raw_destroy(ARLinearRaw* raw){delete raw;}
+int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const AROptions* options,
+                            ARCancel* cancel,ARImage* output){
+    if(!output)return fail(SPK_ERR_BAD_ARGS,"missing image output");
+    *output=ARImage{};
+#if defined(AR_ENABLE_RAW)
+    if(!context||!raw||!options)return fail(SPK_ERR_BAD_ARGS,"missing decoded RAW or recipe");
+    try{
+        // Engine input is read-only, despite its legacy mutable data pointer.
+        return render_rgb(context,spk_image{const_cast<float*>(raw->rgb.data()),raw->width,raw->height,SPK_CS_PROPHOTO},
+                          *options,false,cancel,output);
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for RAW development");}
+    catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
+    catch(...){return fail(SPK_ERR_INTERNAL,"RAW development failed");}
+#else
+    (void)context;(void)raw;(void)options;(void)cancel;
+    return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
+#endif
+}
+int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage* output){
+    if(!output)return fail(SPK_ERR_BAD_ARGS,"missing reference output");
+    *output=ARImage{};
+#if defined(AR_ENABLE_RAW)
+    if(!raw||raw->width<1||raw->height<1)return fail(SPK_ERR_BAD_ARGS,"missing RAW buffer");
+    const size_t n=static_cast<size_t>(raw->width)*raw->height;
+    if(n>max_pixels)return fail(SPK_ERR_OOM,"reference exceeds buffer limit");
+    std::unique_ptr<uint8_t,decltype(&std::free)> rgba(static_cast<uint8_t*>(std::malloc(n*4)),&std::free);
+    if(!rgba)return fail(SPK_ERR_OOM,"reference allocation failed");
+    // Same D50 ProPhoto primaries and viewing-white transform as the existing
+    // engine digital-intermediate route; simple SDR display encoding, no film.
+    constexpr double prophoto_to_xyz[9]={0x1.986c226809d49p-1,0x1.14e3bcd35a857p-3,0x1.0068db8bac70fp-5,0x1.26e978d4fdf3bp-2,0x1.6c7e28240b780p-1,0x1.a36e2eb1c4333p-14,-0x1.529d8bce9dd8dp-60,-0x1.7d26869097f3bp-61,0x1.a6594af4f0d84p-1};
+    const auto& m=spk::kXYZ_to_RGB[SPK_CS_SRGB];
+    for(size_t i=0;i<n;++i){
+        if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"reference cancelled");
+        double xyz[3]={};
+        for(int j=0;j<3;++j)for(int c=0;c<3;++c)xyz[j]+=prophoto_to_xyz[j*3+c]*raw->rgb[i*3+c];
+        for(int j=0;j<3;++j){
+            double v=0;for(int c=0;c<3;++c)v+=m[j*3+c]*xyz[c];
+            rgba.get()[i*4+j]=display_byte(spk::srgb_cctf_encode(static_cast<float>(std::max(0.,v))));
+        }
+        rgba.get()[i*4+3]=255;
+    }
+    *output=ARImage{rgba.release(),raw->width,raw->height,n*4};last_error.clear();return SPK_OK;
+#else
+    (void)raw;(void)cancel;return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
+#endif
+}
+int32_t ar_render_raw_fd(ARContext* context,int32_t source_fd,int32_t scratch_fd,
+                        const ARRawOptions* raw,const AROptions* options,
+                        ARCancel* cancel,ARRawInfo* info,ARImage* out){
+    if(!out)return fail(SPK_ERR_BAD_ARGS,"missing image output");
+    *out=ARImage{};
+    ARLinearRaw* decoded=nullptr;
+    int32_t status=ar_decode_raw_fd(source_fd,scratch_fd,raw,cancel,info,&decoded);
+    std::unique_ptr<ARLinearRaw> guard(decoded);
+    return status==SPK_OK?ar_render_linear_raw(context,decoded,options,cancel,out):status;
 }
 }

@@ -112,7 +112,9 @@ function(sfraw_add_libjpeg_turbo target_name)
     if (CMAKE_CROSSCOMPILING)
         foreach (_var IN ITEMS CMAKE_TOOLCHAIN_FILE ANDROID_ABI ANDROID_PLATFORM
                 ANDROID_NDK CMAKE_ANDROID_ARCH_ABI CMAKE_ANDROID_NDK
-                CMAKE_SYSTEM_NAME CMAKE_SYSTEM_VERSION CMAKE_SYSTEM_PROCESSOR)
+                CMAKE_SYSTEM_NAME CMAKE_SYSTEM_VERSION CMAKE_SYSTEM_PROCESSOR
+                CMAKE_OSX_SYSROOT CMAKE_OSX_ARCHITECTURES CMAKE_OSX_DEPLOYMENT_TARGET
+                OHOS_ARCH OHOS_STL OHOS_PLATFORM)
             if (DEFINED ${_var} AND NOT "${${_var}}" STREQUAL "")
                 # Forward slashes: a Windows path's backslashes are read as
                 # escapes when the sub-build's configure script is parsed.

@@ -21,3 +21,37 @@ final class NativeRendererTests: XCTestCase {
         XCTAssertNotNil(reduced.image)
     }
 }
+
+extension NativeRendererTests {
+    func testRealSonyRAWFullDecodeAndPrivateSnapshot() async throws {
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"sony_a7iii",withExtension:"arw",subdirectory:"Fixtures"))
+        let document=try RawDocument.importFile(fixture)
+        XCTAssertEqual(document.sha256,"250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f")
+        let directory=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let engine=try NativeRenderer(directory:directory)
+        let proxy=try await engine.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
+        XCTAssertEqual(proxy.info.processed_bits,16)
+        XCTAssertEqual(proxy.info.half_size_requested,1)
+        XCTAssertEqual(proxy.info.decode_status,0)
+        let reference=try await engine.reference(proxy)
+        var recipe=Recipe()
+        let slide=try await engine.renderRaw(proxy,recipe:recipe)
+        recipe.film="kodak_portra_400"
+        let negative=try await engine.renderRaw(proxy,recipe:recipe)
+        XCTAssertNotEqual(slide.pixels,negative.pixels)
+        XCTAssertNotEqual(reference.pixels,negative.pixels)
+        XCTAssertEqual(reference.width,negative.width)
+        let full=try await engine.decodeRaw(document,preview:false,pixelCeiling:3_000_000)
+        XCTAssertEqual(full.info.width,6000);XCTAssertEqual(full.info.height,4000)
+        XCTAssertEqual(full.info.half_size_requested,0)
+        XCTAssertEqual(full.info.processed_bits,16)
+        let developed=try await engine.renderRaw(full,recipe:recipe)
+        XCTAssertLessThanOrEqual(developed.width*developed.height,3_000_000)
+        XCTAssertGreaterThan(developed.width,proxy.info.width)
+        let saved=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".jpg")
+        defer{try? FileManager.default.removeItem(at:saved)}
+        try developed.jpeg().write(to:saved)
+        let reopened=try Raster.decode(Data(contentsOf:saved),pixelCeiling:3_000_000,edgeCeiling:9000)
+        XCTAssertEqual(reopened.width,developed.width);XCTAssertEqual(reopened.height,developed.height)
+    }
+}

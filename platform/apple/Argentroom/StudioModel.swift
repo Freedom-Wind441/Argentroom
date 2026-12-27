@@ -35,6 +35,10 @@ final class StudioModel: ObservableObject {
     @Published private(set) var exporting=false
     @Published var error: String?
     private var sourceData: Data?
+    private var rawDocument: RawDocument?
+    private var rawProxy: NativeRaw?
+    @Published private(set) var sourceReceipt=""
+    @Published private(set) var isRaw=false
     private var sample: Raster?
     private var proxy: Raster?
     private var renderer: NativeRenderer?
@@ -61,10 +65,13 @@ final class StudioModel: ObservableObject {
 
     func open(_ data:Data) {
         guard !exporting else{return}
+        guard !Raster.isRawData(data) else{
+            error="此资源包含 RAW。请使用文件导入保留原始文件，不能经系统 SDR 解码代替。";return
+        }
         loadTask?.cancel();previewTask?.cancel()
         let token=UUID();revision=token
         status="正在读取 · 系统色彩解码";busy=true
-        sourceData=nil;sample=nil;proxy=nil;original=nil;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
         loadTask=Task {
             do {
                 let r=try await Task.detached(priority:.userInitiated){
@@ -82,11 +89,50 @@ final class StudioModel: ObservableObject {
             }
         }
     }
+    func openFile(_ url:URL) {
+        guard !exporting else{return}
+        loadTask?.cancel();previewTask?.cancel()
+        let token=UUID();revision=token
+        status="验证原始文件";busy=true
+        sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+        loadTask=Task{
+            do {
+                if RawDocument.isRaw(url) {
+                    guard let renderer else{throw StudioError.missingAssets}
+                    let document=try await Task.detached(priority:.userInitiated){try RawDocument.importFile(url)}.value
+                    try Task.checkCancellation()
+                    guard token==revision else{return}
+                    status="LibRaw · 原始传感器解码"
+                    let linear=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
+                    let ref=try await renderer.reference(linear)
+                    try Task.checkCancellation();guard token==revision else{return}
+                    rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true
+                    if let cg=ref.image{original=UIImage(cgImage:cg)}
+                    dimensions="RAW 代理 \(ref.width) × \(ref.height) · 线性 ProPhoto"
+                    sourceReceipt="\(document.name) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
+                    schedulePreview()
+                }else{
+                    let data=try await Task.detached(priority:.userInitiated){
+                        let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+                        let values=try url.resourceValues(forKeys:[.fileSizeKey])
+                        guard (values.fileSize ?? Int.max)<=512*1024*1024 else{throw StudioError.invalidImage}
+                        return try Data(contentsOf:url)
+                    }.value
+                    try Task.checkCancellation();guard token==revision else{return}
+                    open(data)
+                }
+            }catch is CancellationError{}catch{
+                guard token==revision else{return}
+                busy=false;status="读取失败";self.error=error.localizedDescription
+            }
+        }
+    }
+
     func openSample() {
         guard !exporting else{return}
         loadTask?.cancel();previewTask?.cancel();revision=UUID()
         let r=Raster.sampleChart()
-        sourceData=nil;sample=r;proxy=r;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil
         if let cg=r.image{original=UIImage(cgImage:cg)}
         dimensions="色彩测试图 · \(r.width) × \(r.height)"
         schedulePreview()
@@ -94,12 +140,14 @@ final class StudioModel: ObservableObject {
     func schedulePreview() {
         guard let proxy,let renderer,!exporting else{return}
         previewTask?.cancel()
-        let token=revision;let target=recipe
+        let token=revision;let target=recipe;let linear=rawProxy
         busy=true;status="光谱显影 · \(target.fast ? "Fast":"Exact") · CPU"
         previewTask=Task {
             do {
                 try await Task.sleep(nanoseconds:160_000_000)
-                let r=try await renderer.render(proxy,recipe:target)
+                let r:Raster
+                if let linear {r=try await renderer.renderRaw(linear,recipe:target)}
+                else{r=try await renderer.render(proxy,recipe:target)}
                 try Task.checkCancellation()
                 guard token==revision,target==recipe else{return}
                 if let cg=r.image{developed=UIImage(cgImage:cg)}
@@ -113,18 +161,27 @@ final class StudioModel: ObservableObject {
     func export(maxPixels:Int) {
         guard canExport,let renderer else{return}
         previewTask?.cancel()
-        let data=sourceData;let demo=sample;let target=recipe
+        let data=sourceData;let demo=sample;let target=recipe;let raw=rawDocument
         exporting=true;busy=true;status="读取出片尺寸"
         exportTask=Task {
             do {
-                let r=try await Task.detached(priority:.userInitiated){() throws -> Raster in
-                    if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000)}
-                    if let demo{return demo}
-                    throw StudioError.invalidImage
-                }.value
-                try Task.checkCancellation()
-                status="光谱显影 · \(r.width) × \(r.height) · \(target.fast ? "Fast":"Exact")"
-                let result=try await renderer.render(r,recipe:target)
+                let result:Raster
+                if let raw{
+                    status="LibRaw · 完整解码（非代理）"
+                    let linear=try await renderer.decodeRaw(raw,preview:false,pixelCeiling:maxPixels)
+                    try Task.checkCancellation()
+                    status="原始解码 \(linear.info.width) × \(linear.info.height) · 光谱显影"
+                    result=try await renderer.renderRaw(linear,recipe:target)
+                }else{
+                    let r=try await Task.detached(priority:.userInitiated){() throws -> Raster in
+                        if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000)}
+                        if let demo{return demo}
+                        throw StudioError.invalidImage
+                    }.value
+                    try Task.checkCancellation()
+                    status="光谱显影 · \(r.width) × \(r.height) · \(target.fast ? "Fast":"Exact")"
+                    result=try await renderer.render(r,recipe:target)
+                }
                 try Task.checkCancellation()
                 let jpeg=try await Task.detached{try result.jpeg()}.value
                 try Task.checkCancellation()
@@ -144,6 +201,6 @@ final class StudioModel: ObservableObject {
         }
     }
     func cancel() {
-        if exporting { exportTask?.cancel() } else { previewTask?.cancel();busy=false;status="已暂停显影" }
+        if exporting { exportTask?.cancel() } else { loadTask?.cancel(); previewTask?.cancel();revision=UUID();busy=false;status="已暂停显影" }
     }
 }

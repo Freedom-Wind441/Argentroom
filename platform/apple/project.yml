@@ -17,60 +17,10 @@ targets:
     platform: iOS
     sources:
       - path: Argentroom
-      - path: ../common/ARBridge.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/spektra.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/gpu/vulkan_compute.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/exponential_filter.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/fast_blur.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/fast_math.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/fft.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/fft_convolve.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/gaussian.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/gaussian_hwy.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/half.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/interp.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/lut3d.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/lut3d_cache.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/pack_display.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/parallel.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/spectral_upsampling.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/stats.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/tonecurve.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/kernels/unpack_srgb.cpp
-        compilerFlags: "-fno-fast-math -ffp-contract=off"
-      - path: ../../engine/spektra-core/src/main/cpp/io/npy_lut.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/color_filters.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/color_output.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/contrast_mask.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/conversions.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/couplers.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/date_stamp.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/density_curves.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/diffusion.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/digital_intermediate.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/edr_tone_map.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/emulsion.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/fast_film.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/fast_grain.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/gamut_compression.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/glare.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/grain.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/morph_curves.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/overscan.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/scene_latitude.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/model/spectral.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/profiles/profile.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/color_reference.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/fast_print_lut.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/params.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/print_digest.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/tc_lut_cache.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/stages/autoexposure.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/stages/crop_resize.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/stages/filming.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/stages/printing.cpp
-      - path: ../../engine/spektra-core/src/main/cpp/runtime/stages/scanning.cpp
       - path: ../../engine/spektra-core/src/main/assets/spektra
+        type: folder
+        buildPhase: resources
+      - path: ../../app/src/main/assets/silverphase/covers
         type: folder
         buildPhase: resources
       - path: ../../app/src/main/assets/legal
@@ -96,6 +46,10 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SKIP_INSTALL: NO
     dependencies:
+      - framework: build/ArgentroomNative.xcframework
+        embed: false
+      - sdk: libz.tbd
+      - sdk: libc++.tbd
       - sdk: AVFoundation.framework
       - sdk: Photos.framework
       - sdk: PhotosUI.framework
@@ -104,18 +58,35 @@ targets:
   ArgentroomTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [ArgentroomTests]
+    sources:
+      - path: ArgentroomTests
+        excludes: [Fixtures]
+      - path: ArgentroomTests/Fixtures
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: Argentroom
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.argentroom.app.tests
+  ArgentroomUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ArgentroomUITests]
+    dependencies:
+      - target: Argentroom
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.argentroom.app.uitests
+        TEST_TARGET_NAME: Argentroom
 schemes:
   Argentroom:
     build:
       targets:
         Argentroom: all
         ArgentroomTests: [test]
+        ArgentroomUITests: [test]
     test:
-      targets: [ArgentroomTests]
+      targets: [ArgentroomTests, ArgentroomUITests]

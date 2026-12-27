@@ -1225,7 +1225,13 @@ inline PrimaryImageInfo primaryImageInfoOf(const uint8_t* data, size_t len,
     // is rejected here rather than being allowed to enter dependency parsing.
     info.dependencyTiffCandidate = true;
     info.bigEndian = r.be;
-    if (len < 8U || r.u16(2U) != 42U) {
+    const uint16_t magic = len >= 8U ? r.u16(2U) : 0U;
+    // Olympus/OM System ORF (IIRO) and Panasonic RW2 (IIU\0) have
+    // the same bounded classic IFD geometry and are passed to LibRaw's
+    // parse_tiff(). Recognize only these observed little-endian variants.
+    // They MUST undergo the same dependency walk as TIFF, not bypass it.
+    const bool vendorTiff = !r.be && (magic == 0x4f52U || magic == 0x0055U);
+    if (len < 8U || (magic != 42U && !vendorTiff)) {
         info.dependencyUnsafeForLibRawOpen = true;
         return info;
     }
@@ -1239,6 +1245,14 @@ inline PrimaryImageInfo primaryImageInfoOf(const uint8_t* data, size_t len,
     ScanState state;
     walkIfd(r, r.u32(4), state, 0, remainingIfds, true);
     info.isDng = state.containerIsDng || state.containerMentionedDng;
+    // DNGVersion belongs to canonical TIFF; do not permit a vendor marker
+    // to camouflage malformed DNG metadata or evade the precision contract.
+    if (vendorTiff && info.isDng) {
+        info.metadataAmbiguous = true;
+        info.unsafeForLibRawOpen = true;
+        info.dependencyUnsafeForLibRawOpen = true;
+        return info;
+    }
     info.metadataAmbiguous = state.containerAmbiguous || state.candidateOverflow;
     info.unsafeForLibRawOpen = state.containerAmbiguous ||
         state.candidateOverflow || state.walkIncomplete ||

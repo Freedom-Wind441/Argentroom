@@ -3,6 +3,8 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Darwin
+import os
 
 enum StudioError: LocalizedError {
     case missingAssets, invalidImage, native(String), cancelled, photosDenied
@@ -128,6 +130,23 @@ final class CancellationFlag: @unchecked Sendable {
     deinit { ar_cancel_destroy(pointer) }
 }
 
+final class NativeRaw: @unchecked Sendable {
+    let pointer:OpaquePointer
+    let info:ARRawInfo
+    init(_ pointer:OpaquePointer,info:ARRawInfo){self.pointer=pointer;self.info=info}
+    deinit{ar_linear_raw_destroy(pointer)}
+}
+extension Raster{
+    static func fromNative(_ image:ARImage) throws -> Raster{
+        guard let pointer=image.rgba,image.width>0,image.height>0 else{throw StudioError.invalidImage}
+        return Raster(pixels:Data(bytes:pointer,count:image.byte_count),width:Int(image.width),height:Int(image.height))
+    }
+    static func isRawData(_ data:Data)->Bool{
+        guard let source=CGImageSourceCreateWithData(data as CFData,nil),
+              let type=CGImageSourceGetType(source) else{return false}
+        return UTType(type as String)?.conforms(to:.rawImage) ?? false
+    }
+}
 actor NativeRenderer {
     private let context: OpaquePointer
     init(directory: URL) throws {
@@ -166,9 +185,83 @@ actor NativeRenderer {
         }
         defer { ar_image_free(&image) }
         if result == 7 { throw CancellationError() }
-        guard result == 0,let p=image.rgba,image.width>0,image.height>0 else {
-            throw StudioError.native(String(cString:ar_last_error()))
+        guard result == 0 else { throw StudioError.native(String(cString:ar_last_error())) }
+        return try Raster.fromNative(image)
+    }
+
+    nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int) async throws -> NativeRaw {
+        let flag=CancellationFlag()
+        return try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation()
+            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,flag:CancellationFlag) throws -> NativeRaw {
+        guard ar_raw_available()==1 else{throw StudioError.native("此构建未包含 RAW 解码器。")}
+        let source=open(file.url.path,O_RDONLY)
+        guard source>=0 else{throw StudioError.invalidImage};defer{close(source)}
+        var temp=Array(FileManager.default.temporaryDirectory.appendingPathComponent("arraw-XXXXXX").path.utf8CString)
+        let scratch=temp.withUnsafeMutableBufferPointer{mkstemp($0.baseAddress!)}
+        guard scratch>=0 else{throw StudioError.native("无法分配本地 RAW 工作文件。")}
+        defer{close(scratch)}
+        let unlinked=temp.withUnsafeBufferPointer{unlink($0.baseAddress!)}
+        guard unlinked==0 else{throw StudioError.native("无法建立私有 RAW 工作文件。")}
+        #if targetEnvironment(simulator)
+        // Host simulator does not always report an iOS jetsam limit. Separate
+        // engineering allowance for simulator tests only, never a device claim.
+        let available=max(UInt64(os_proc_available_memory()),min(ProcessInfo.processInfo.physicalMemory/4,3*1024*1024*1024))
+        #else
+        let available=UInt64(os_proc_available_memory())
+        #endif
+        // Decode accounting is distinct from the film-render memory. Reserve
+        // half the current process headroom; never raise it using total RAM.
+        let budget=min(available/2,1400*1024*1024)
+        guard budget>=352*1024*1024 else{
+            throw StudioError.native("当前内存余量不足以安全解码 RAW，请先关闭其他工作。")
         }
-        return Raster(pixels:Data(bytes:p,count:image.byte_count),width:Int(image.width),height:Int(image.height))
+        var opts=ARRawOptions();ar_default_raw_options(&opts)
+        opts.preview=preview ? 1:0;opts.pixel_ceiling=Int32(pixelCeiling)
+        opts.edge_ceiling=preview ? 1700:9000;opts.admitted_bytes=budget
+        var info=ARRawInfo();var raw:OpaquePointer?
+        let rc=ar_decode_raw_fd(source,scratch,&opts,flag.pointer,&info,&raw)
+        if rc==7{throw CancellationError()}
+        guard rc==0,let raw else{
+            throw StudioError.native("LibRaw [\(info.decode_status)/\(info.libraw_code)] "+String(cString:ar_last_error()))
+        }
+        return NativeRaw(raw,info:info)
+    }
+
+    nonisolated func reference(_ raw:NativeRaw) async throws -> Raster {
+        let flag=CancellationFlag()
+        return try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation();return try await self.referenceNow(raw,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func referenceNow(_ raw:NativeRaw,flag:CancellationFlag)throws->Raster{
+        var result=ARImage();defer{ar_image_free(&result)}
+        let rc=ar_linear_raw_reference(raw.pointer,flag.pointer,&result)
+        if rc==7{throw CancellationError()}
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
+        return try Raster.fromNative(result)
+    }
+    nonisolated func renderRaw(_ raw:NativeRaw,recipe:Recipe)async throws->Raster{
+        let flag=CancellationFlag()
+        return try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation();return try await self.renderRawNow(raw,recipe:recipe,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func renderRawNow(_ raw:NativeRaw,recipe:Recipe,flag:CancellationFlag)throws->Raster{
+        var opts=AROptions();ar_default_options(&opts)
+        opts.film_ev=Float(recipe.filmEV);opts.print_ev=Float(recipe.paperEV)
+        opts.halation_amount=Float(recipe.halo);opts.headroom_ev=Float(recipe.headroom)
+        opts.fast=recipe.fast ? 1:0;opts.grain=recipe.grain ? 1:0;opts.auto_exposure=recipe.autoExposure ? 1:0
+        var result=ARImage();defer{ar_image_free(&result)}
+        let rc=recipe.film.withCString{film in
+            opts.film_id=film
+            return ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
+        }
+        if rc==7{throw CancellationError()}
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
+        return try Raster.fromNative(result)
     }
 }
