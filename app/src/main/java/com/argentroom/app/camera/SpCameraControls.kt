@@ -247,6 +247,7 @@ internal fun CompositionMenu(
     lenses: List<CameraHardwareLens> = emptyList(),
     selectedLens: CameraHardwareLens? = null,
     onLens: (CameraHardwareLens?) -> Unit = {},
+    onArchive: (() -> Unit)? = null,
 ) {
     var open by remember(enabled, raw != null) { mutableStateOf(false) }
     val aids = grid != GridMode.OFF || level || monitor
@@ -329,6 +330,13 @@ internal fun CompositionMenu(
                 modifier = Modifier.semantics { selected = level },
                 onClick = { open = false; if (enabled) onLevel(!level) },
             )
+            if (onArchive != null) {
+                HorizontalDivider(color = glassPalette().ink.copy(alpha = .12f))
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.camera_archive_title), style = SpDesign.parameter, color = glassPalette().ink) },
+                    onClick = { open = false; if (enabled) onArchive() },
+                )
+            }
         }
     }
 }
@@ -488,19 +496,16 @@ internal fun LatestShot(
     val title = stringResource(R.string.spcam_latest)
     val archive = shot == null && hasPrevious
     val status = when {
-        archive -> stringResource(R.string.camera_proof_edit)
+        archive -> stringResource(R.string.camera_gallery_archive)
         shot != null -> stringResource(shot.reviewStatus())
         else -> null
     }
-    // While the original is moving, a tap may inspect an existing thumbnail
-    // but must never race the file handoff or schedule an automatic open.
-    val review = onInspect?.takeUnless { shot?.phase == SpShotPhase.RETAIN_FAILED }
+    // Short tap is the gallery/readonly-preview action. Contact review
+    // (with an explicit original-edit button) is a separate long press.
     val inspectLabel = if (onInspect != null) stringResource(R.string.camera_drive_inspect) else null
-    val canEdit = review != null && shot != null && !shot.phase.inProgress
     val tapLabel = when {
-        review != null -> inspectLabel
-        shot?.phase?.inProgress == true || shot?.phase == SpShotPhase.RETAIN_FAILED -> null
-        shot != null || hasPrevious -> stringResource(R.string.camera_proof_edit)
+        shot?.resultUri != null || archive -> stringResource(R.string.camera_gallery_open)
+        shot != null -> stringResource(R.string.camera_gallery_review)
         else -> null
     }
     Box(
@@ -508,9 +513,9 @@ internal fun LatestShot(
             .size(56.dp)
             .combinedClickable(
                 enabled = shot != null || hasPrevious, role = Role.Button,
-                onLongClickLabel = if (canEdit) stringResource(R.string.camera_proof_edit) else inspectLabel,
-                onLongClick = if (canEdit) onClick else onInspect,
-                onClickLabel = tapLabel, onClick = review ?: onClick,
+                onLongClickLabel = inspectLabel,
+                onLongClick = onInspect,
+                onClickLabel = tapLabel, onClick = onClick,
             )
             .semantics {
                 contentDescription = title

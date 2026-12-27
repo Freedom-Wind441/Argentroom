@@ -1,6 +1,14 @@
 # Changelog
 
-## Argentroom v1.4.7 (versionCode 46) — unreleased
+## Argentroom v1.4.8 (versionCode 47)
+
+- Durable camera-original and print transactions; verified recovery and independent print recipes.
+- System camera-print viewer and a directly discoverable original archive with verified file copies.
+- Shutter-time RAW white-balance controls and optional, reversible indoor DNG dual-illuminant input calibration; JPEG, historical recipes and film data are unchanged.
+- Device-gated experimental regular-Bayer maximum-resolution RAW remosaic support, with exact same-frame metadata and source checks. Normal capture remains the default.
+- [Release notes / 中文说明](docs/releases/v1.4.8.md).
+
+## Argentroom v1.4.7 (versionCode 46)
 
 - Reusable camera output recipes, upright composition-preserving film rebates, sharper capture/reopened RAW proofs, verified optical RAW framing and camera JPEG base/HDR choices.
 - Local film search in the camera; retire the optional AI skin model and runtime, retaining physical film rendering and legacy recipe data.

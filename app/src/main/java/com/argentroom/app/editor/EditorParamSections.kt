@@ -192,7 +192,7 @@ internal fun ImportRawSection(s: ParamsState, isRaw: Boolean, onPickNeutral: () 
             )
             val customActive = s.rawWhiteBalance == WhiteBalance.CUSTOM
             Dropdown(stringResource(R.string.editor_wb_camera), s.rawWhiteBalance, WhiteBalance.entries.toList(),
-                { it.name.lowercase() }, { s.rawWhiteBalance = it })
+                { ctx.getString(com.argentroom.app.silverphase.rawWhiteBalanceLabel(it)) }, { s.rawWhiteBalance = it })
             OutlinedButton(
                 onClick = {
                     s.rawWhiteBalance = WhiteBalance.AS_SHOT

@@ -222,7 +222,6 @@ internal object SpCameraDevelop {
 
     private val scope = CoroutineScope(SupervisorJob() + ProcessDispatchers.default)
     private val contactLane = ProcessDispatchers.io.limitedParallelism(1)
-    private val receiptLane = ProcessDispatchers.io.limitedParallelism(1)
     private val queue = Channel<Pending>(Channel.UNLIMITED)
     private val ids = AtomicLong(0L)
     private val recoveryStarted = AtomicBoolean(false)
@@ -232,6 +231,12 @@ internal object SpCameraDevelop {
 
     /** This process's shots, oldest first; the camera's thumbnail shows the last one. */
     val shots: StateFlow<List<SpCameraShot>> = mutable.asStateFlow()
+
+    internal fun shutterRequest(recipe: SpCameraRecipe, useDng: Boolean, appOnly: Boolean,
+        dedicatedRawOnly: Boolean = false): SpCameraCaptureFiles.Request =
+        SpCameraCaptureFiles.Request(recipe.filmId, recipe.metering.name, recipe.exposureEv, useDng, appOnly,
+            square = recipe.square, filmicLc = recipe.filmicLc, checkRawMeter = recipe.checkRawMeter,
+            shotSettings = recipe.shotSettings, dedicatedRawOnly = dedicatedRawOnly)
 
     /** Called by the serial intake lane, never from a UI callback. Persist
      * the recipe before optional preview work. A missing journal can still
@@ -244,12 +249,7 @@ internal object SpCameraDevelop {
         val app = context.applicationContext
         try {
             capture.enqueue(
-                SpCameraCaptureFiles.Request(
-                    recipe.filmId, recipe.metering.name, recipe.exposureEv, useDng, appOnly,
-                    square = recipe.square, filmicLc = recipe.filmicLc, checkRawMeter = recipe.checkRawMeter,
-                    shotSettings = recipe.shotSettings,
-                    dedicatedRawOnly = dedicatedRawOnly,
-                ),
+                shutterRequest(recipe, useDng, appOnly, dedicatedRawOnly),
             )
         } catch (failure: Exception) {
             val retained = runCatching { capture.keepOriginal(useDng, retainBackupDng = true) }.getOrNull() ?: throw failure
@@ -338,7 +338,7 @@ internal object SpCameraDevelop {
                 val interrupted = capture.readInterrupted()
                 when {
                     interrupted != null -> {
-                        val original = capture.retainAvailablePrivate() ?: return@runCatching
+                        val original = capture.retainAvailablePrivate(preferRaw = interrupted.useDng) ?: return@runCatching
                         addShot(app, original, interrupted.recipe(), phase = SpShotPhase.FAILED)
                     }
                     queued != null && queued.dedicatedRawOnly && capture.dng.length() > 0L ->
@@ -355,7 +355,11 @@ internal object SpCameraDevelop {
                     capture.dng.length() > 0L || capture.jpeg.length() > 0L -> {
                         // Orphan file from a crash before journal commit: retain privately without
                         // guessing user consent to publish to the public gallery.
-                        capture.retainAvailablePrivate()
+                        val admission = capture.readShutter()
+                        val original = capture.retainAvailablePrivate(preferRaw = admission?.useDng == true)
+                        if (admission != null && original != null) {
+                            addShot(app, original, admission.recipe(), phase = SpShotPhase.FAILED)
+                        }
                     }
                     else -> capture.discard()
                 }
@@ -465,14 +469,12 @@ internal object SpCameraDevelop {
         val published = (outcome as? ExportTerminalOutcome.Success)?.publishedUri?.let(Uri::parse)
         val intent = p.printIntent
         if (intent != null && outcome is ExportTerminalOutcome.Success) {
-            // A row hint alone can require review but cannot select a negative.
-            // Never block the shutter, renderer, thumbnail or publisher for a seal.
-            val app = p.app
-            val matched = retained?.takeIf { it == p.recipeOriginal }
-            scope.launch(receiptLane) {
-                val ledger = CameraPrintLedger(app)
+            // Provider commit already sealed synchronously. An idempotent retry
+            // also covers the legacy post-index URI, never another publication.
+            withContext(ProcessDispatchers.io) {
+                val ledger = CameraPrintLedger(p.app)
+                retained?.takeIf { it == p.recipeOriginal }?.let { ledger.seal(intent, it) }
                 if (published != null) ledger.notePublication(intent, published)
-                if (matched != null) ledger.seal(intent, matched) { isActive }
             }
         }
         if (retained == null) {
@@ -510,7 +512,6 @@ internal object SpCameraDevelop {
         val recipeSaved = runCatching {
             val settings = AppSettings.from(app)
             settings.awaitLoaded()
-            val key = checkNotNull(Recipes.keyFor(SpCameraStorage.uriFor(app, planned)))
             val profiles = withContext(io) { EngineHolder.get(app).listProfiles() }
             val aspect = withContext(io) {
                 if (p.dedicatedRawOnly) dedicatedRawAspect(app,p.capture,p.recipe.shotSettings?.rawFraming)
@@ -523,7 +524,7 @@ internal object SpCameraDevelop {
                 p.recipe.shotSettings?.rawFraming ?: CameraRawFraming())
             else state.cameraJpegBaseOnly = p.recipe.shotSettings?.outputPreset?.reconstructJpegHdr != true
             val json = Presets.toJsonString(state)
-            check(RecipeWorkRuntime.submit { app.appContainer.recipes.saveJson(key, json, planned.name) }.await())
+            check(RecipeWorkRuntime.submit { saveInitialCameraRecipe(app, SpCameraStorage.uriFor(app, planned), json) }.await())
         }.onFailure {
             if (it is CancellationException) throw it
             Diag.w("camera private recipe failed: ${it.javaClass.simpleName}")
@@ -643,13 +644,34 @@ internal object SpCameraDevelop {
             else captureAspect(app,jpeg)
         }
         val plan = CameraDevelopPlan(cameraEdit(app, p.recipe.copy(shotSettings = shotSettings), profiles, settings, aspect), p.recipe.square)
+        val developJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+        val ledger = CameraPrintLedger(app)
         fun prepared(length: Long, sha: String) {
-            // Resolve after any DNG → JPEG fallback. A bookkeeping error must not turn a
-            // completed render into a failed save or make a later retry publish it twice.
-            p.printIntent = runCatching {
-                val original = SpCameraStorage.uriFor(app, p.capture.original(p.useDng))
-                CameraPrintLedger(app).prepare(original, plan.recipeJson(), length, sha)
-            }.onFailure { Diag.w("camera receipt preparation failed: ${it.javaClass.simpleName}") }.getOrNull()
+            // The real encoder/EXIF pass is complete, so no later stage needs
+            // the staging source. Retain it BEFORE a public row is reserved.
+            // The running journal remains until terminal cleanup: a killed
+            // process still owns the same immutable original.
+            val file = checkNotNull(p.capture.retainCompleted(p.useDng)) { "camera original could not be retained before publication" }
+            val original = SpCameraStorage.uriFor(app, file)
+            val json = plan.recipeJson()
+            check(saveInitialCameraRecipe(app, original, json)) { "camera initial recipe could not be saved" }
+            p.recipeOriginal = original
+            p.printIntent = checkNotNull(ledger.prepare(original, json, length, sha,
+                cameraCapture = true, isCurrent = { developJob?.isActive != false })) {
+                "camera print receipt could not be prepared"
+            }
+        }
+        fun reserved(row: Uri) {
+            // A failing reservation must stop before the pending row receives
+            // bytes. The regular export transaction deletes that pending row.
+            ledger.reserve(checkNotNull(p.printIntent), row)
+        }
+        fun published(row: Uri?) {
+            val record = checkNotNull(p.printIntent)
+            // This is the provider-confirmed publication point. No cancellable
+            // dispatcher hop is allowed before the durable receipt seal.
+            ledger.seal(record, record.original)
+            if (row != null) ledger.notePublication(record, row)
         }
         suspend fun develop(source: BatchExportSource, onDecodeFailure: ((Throwable) -> Unit)? = null): ExportTerminalOutcome {
             // JPEG already contains the camera's zoom crop; applying it a second time
@@ -658,6 +680,7 @@ internal object SpCameraDevelop {
                 jpegBaseOnly = source.kind == SourceKind.PHOTO && shotSettings.outputPreset?.reconstructJpegHdr != true)
             return runBatchExport(
                 app, engine, listOf(source.copy(onPrepared = ::prepared,
+                    onReserved = ::reserved, onPublished = ::published,
                     cameraPixelLimit = shotSettings.pixelLimit.pixels)), plan.source, options, keepGps, started,
                 progress = progress, onDecodeFailure = onDecodeFailure, onImageDecoded = plan::decoded,
                 fastNoiseOverride = shotSettings.fastNoise,
@@ -750,16 +773,75 @@ internal object SpCameraDevelop {
         } else {
             developJpeg()
         }
-        // The editor opens the retained original. Its recipe has the same frame and look.
-        runCatching {
-            val file = p.capture.original(p.useDng)
-            val original = SpCameraStorage.uriFor(app, file)
-            val key = checkNotNull(Recipes.keyFor(original))
-            val json = plan.recipeJson()
-            check(RecipeWorkRuntime.submit { app.appContainer.recipes.saveJson(key, json, file.name) }.await())
-            p.recipeOriginal = original
+        // A cancelled/failed preparation may never have reached the encoder.
+        // Keep a recovery recipe with its original, without overwriting a
+        // working edit if the user has already opened the finalized print.
+        if (p.recipeOriginal == null) runCatching {
+            withContext(io) {
+                val file = p.capture.original(p.useDng)
+                val original = SpCameraStorage.uriFor(app, file)
+                check(saveInitialCameraRecipe(app, original, plan.recipeJson()))
+                p.recipeOriginal = original
+            }
         }.onFailure { if (it is CancellationException) throw it else Diag.w("camera recipe save failed: ${it.javaClass.simpleName}") }
         return outcome
+    }
+
+    /** Capture keys are unique and known before retention. Never allow a
+     * delayed queue/recovery to replace a user's current or cleared edit. */
+    internal fun saveInitialCameraRecipe(app: Context, original: Uri, json: String): Boolean {
+        if (!SpCameraStorage.isRetainedReference(app, original)) return false
+        val key = Recipes.keyFor(original) ?: return false
+        return Recipes.withOperationGate(key) {
+            when {
+                Recipes.exists(app, key) -> Recipes.peek(app, key) != null
+                Recipes.wasCleared(app, key) -> true
+                else -> Recipes.saveJson(app, key, json, original.lastPathSegment.orEmpty())
+            }
+        }
+    }
+
+    /** Recover a capture snapshot for a retained original which never reached
+     * development (late RAW, interrupted callback, or a JPEG fallback's RAW
+     * sibling). Never overwrite a real edit/reset or assume a doubtful RAW
+     * crop. A normal published print already has its exact recipe/receipt. */
+    internal fun restoreShutterVersion(app: Context, original: Uri): Boolean {
+        val request = SpCameraStorage.retainedShutter(app, original) ?: return false
+        val snapshot = request.shotSettings ?: return false
+        val key = Recipes.keyFor(original) ?: return false
+        if (Recipes.exists(app, key) || Recipes.wasCleared(app, key)) return true
+        val profiles = app.assets.list("spektra/profiles").orEmpty()
+            .filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }.sorted()
+        if (request.film !in profiles) return false
+        val settings = AppSettings.from(app)
+        val raw = SpCameraStorage.isDng(app, original)
+        var aspect = captureAspect(app, original)
+        var framing = CameraRawFraming()
+        if (raw) {
+            // Header dimensions and the actual EXIF focal value are only a
+            // conservative proof for recovery; do NOT decode a large original
+            // twice simply to restore a small JSON snapshot.
+            val exif = runCatching { androidx.exifinterface.media.ExifInterface(
+                File(SpCameraStorage.directory(app), checkNotNull(original.lastPathSegment))) }.getOrNull()
+            val requested = snapshot.rawFraming
+            if (exif != null) {
+                val w = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, 0)
+                val h = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, 0)
+                val focal = exif.getAttributeDouble(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, Double.NaN)
+                    .toFloat().takeIf { it.isFinite() && it > 0f }
+                if (w > 0 && h > 0 && requested.matchesFullFrame(w,h) && requested.matchesFocalLength(focal)) {
+                    val turn = readExifOrientation(app,original).rotation.degrees
+                    val sourceAspect = w.toFloat()/h
+                    aspect = if (turn == 90 || turn == 270) 1f/sourceAspect else sourceAspect
+                    framing = requested
+                }
+            }
+        }
+        val state = cameraEdit(app, request.recipe(), profiles, settings, aspect).state
+        applyCameraFilmFormat(state, aspect, request.square, framing)
+        state.cameraJpegBaseOnly = !raw && snapshot.outputPreset?.reconstructJpegHdr != true
+        state.inputCctfDecoding = false
+        return saveInitialCameraRecipe(app, original, Presets.toJsonString(state))
     }
 
     /** A first open's settings with the camera's choices on top (see the file comment). */

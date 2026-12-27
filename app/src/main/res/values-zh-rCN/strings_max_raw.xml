@@ -11,4 +11,5 @@
     <string name="camera_max_raw_thumb">RAW 原片预览</string>
     <string name="camera_max_raw_grouped">该最高模式采用分组感光或重马赛克，不会冒充已支持的 Bayer RAW。</string>
     <string name="camera_max_raw_unavailable">设备声明的这一输出尚不能经当前已核对的 RAW 捕获路径使用，保留普通拍摄。</string>
+    <string name="camera_max_raw_remosaic_note">分组感光传感器仅在设备公开兼容的最高模式 RAW＋非 RAW 组合时提供实验性原生重马赛克。每张原片必须确认标准 Bayer 并通过 DNG 检查；设备可能拒绝该模式，常规拍摄不受影响。</string>
 </resources>

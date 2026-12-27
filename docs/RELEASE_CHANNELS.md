@@ -1,6 +1,6 @@
 # Argentroom · Stable / Beta 渠道发布规范
 
-状态：独立开发分支第一版。正式 v1.4.6 不改动。本分支不触发正式签名、不创建任何 Release。此文描述下一次真实发版时使用的流程；只读合同检查器已写好，发布工作流尚未改造或实际运行。
+状态：Stable 为默认渠道，v1.4.7 已实际正式发布。以下保留 Stable/Beta 共用版本序列、签名及同产物转正规则。下一次公开发行仍按维护者确定的渠道与真实签名流水线执行。
 
 ## 用户体验
 
@@ -10,25 +10,25 @@
 | Beta | 同一仓库 `/releases?per_page=20`，固定请求，1 MiB 响应上限；最高合法数字版本且有唯一规范 APK 的正式版或预发布 | 主动启用 |
 | Nightly | 暂不上线。频繁变动会扩大质量、分发和签名成本；之后按需可设第三渠道 | 否 |
 
-2026-12-27 实际公开列表：18 条，163,815 B，最新正式版 v1.4.6；历史 v1.3.10、v1.3.11 为预发布。Beta API 失败或没有可选项时回退 Stable（明确标识），不是用第三方镜像或 Atom 猜测 Beta。最近 20 项依赖下面的新发版单调递增合同，不是无限历史扫描。安装前始终核验真实 manifest 中的 versionCode、versionName、applicationId、原证书、ARM64 ELF 和文件长度/摘要。
+引入渠道规范时的历史公开列表：18 条，163,815 B，当时正式版 v1.4.6；历史 v1.3.10、v1.3.11 为预发布。Beta API 失败或没有可选项时回退 Stable（明确标识），不是用第三方镜像或 Atom 猜测 Beta。最近 20 项依赖下面的新发版单调递增合同，不是无限历史扫描。安装前始终核验真实 manifest 中的 versionCode、versionName、applicationId、原证书、ARM64 ELF 和文件长度/摘要。
 
 ## 版本与标签：两渠道共用一序列
 
 1. 保留 `com.argentroom.app` 和原正式签名。版本名始终是规范数字 `MAJOR.MINOR.PATCH`，Git tag 为 `vMAJOR.MINOR.PATCH`，资产名称为 `Argentroom-vMAJOR.MINOR.PATCH.apk`。Beta 通过 GitHub `prerelease=true` 表示，不在包名、versionName、tag 或版本号上另造后缀。
-2. 首个未来候选可用 `v1.4.7` / 46（先检查真实最新已签名候选，不能照抄历史数值）。无论渠道，**每次重新构建有不同内容的公开包都同时推进 versionName 和 versionCode**。正式版已到 45；Beta 也要占用全局版本序号，不得给正式版复用低于已公开 Beta 的序号。
+2. 下一候选可用 `v1.4.8` / 47（先检查真实最新已签名候选，不能照抄历史数值）。无论渠道，**每次重新构建有不同内容的公开包都同时推进 versionName 和 versionCode**。正式版已到 46；Beta 也要占用全局版本序号，不得给正式版复用低于已公开 Beta 的序号。
 3. 测试版确认可转正时：完全相同的 APK、同一 tag、同一版本号、同一 SHA-256；只将 GitHub Release 设为非预发布且 latest。不会再次下载给同版本 Beta 用户，不需要重新签名或构建。若变更代码、资源、签名或 APK 任一字节，必须新版本、重新审计和签名。
-4. 若 Beta v1.4.8 高于当前 Stable v1.4.7，选择 Stable 仍保持已安装版本，等待真正可覆盖的 Stable，不做降级。旧版 Stable 用户可继续接收高于自己版本的下一次 Stable。
+4. 例如，若 Beta v1.4.9 高于当前 Stable v1.4.8，选择 Stable 仍保持已安装版本，等待真正可覆盖的 Stable，不做降级。旧版 Stable 用户可继续接收高于自己版本的下一次 Stable。
 5. 发布过的 tag、资产和支持文件不可替换/删除来重新用版本号。建议在未来明确获准后启用 GitHub immutable releases，避免人手误操作（仍允许编辑预发布状态；[官方说明](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)）。
 
 ## 下一次签名工作流
 
-沿用已实际运行成功的 v1.4.6 ARM64 单次构建/签名三 Job 流程（build→sign→publish）。不要为 Beta 再造低权限或非正式签名路线。
+沿用已实际运行成功的正式 ARM64 单次构建/签名三 Job 流程（build→sign→publish）。不要为 Beta 再造低权限或非正式签名路线。
 
 - 从确认过的 main 提交生成版本、校验 reviewed tree、检查所有已公开/保留候选的最大数字 tag 与 APK versionCode；使用 `channel_contract.upgrade` 进行严格排序校验。检查当前 main/head、同样 tag 未占用和原证书一致。不能通过最近 stable 的 versionCode 推断当前最大 Beta code。
 - 保留构建和签名单独的 Job；下载仅基于不可变 Artifact ID、SHA-256 和来源 run/head；保护 `release-signing` 环境与原签名；一次 ARM64 build、一次签名、16 KiB zipalign + ELF、APK manifest 和签名检查（不放弃这些验证）。Release 仅 APK，支持文件与 SPDX 回到 release-support 的固定提交。
 - 在原发布步骤创建 draft 时为 Beta 指定 `--prerelease`，校验 draft + pre-release 标志、唯一 APK 的 SHA、文件长度和来源 tag 后编辑为公开、`--latest=false`。Stable 直接发布走原来的 `--latest`，但同样要检查全局版本号递增。
 - Beta→Stable 的转正路径不进入 build/sign 阶段。使用保护环境、与原工作流相同的发布并发组 `argentroom-release`，默认只读权限；仅显式获准的转正步骤持有 `contents:write`。转正依赖维护者确认审查范围，不能把“Beta 已上传”当作质量自动合格。
-- Pages 下载入口应继续使用官方 `/releases/latest`（Stable），另设明显的 Beta 跳转链接；不要将 Beta 标为 Stable。无须修改已经发布的 v1.4.6。
+- Pages 下载入口应继续使用官方 `/releases/latest`（Stable），另设明显的 Beta 跳转链接；不要将 Beta 标为 Stable。无须修改已经发布的旧版本。
 
 ## 转正验证（不需要重建/重签）
 

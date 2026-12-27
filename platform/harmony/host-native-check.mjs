@@ -18,6 +18,23 @@ assert.notDeepEqual(Buffer.from(a.rgba),Buffer.from(toned.rgba));
 const print=await ar.renderRgba(b.buffer,w,h,{...recipe,film:'kodak_portra_400',paperID:'fujifilm_crystal_archive_typeii'});
 assert.notDeepEqual(Buffer.from(v.rgba),Buffer.from(print.rgba));
 console.log('PASS shared real tonal controls and paper');
+const jpeg=await ar.renderRgba(b.buffer,w,h,recipe,1);
+const p3=await ar.renderRgba(b.buffer,w,h,recipe,2);
+const adobe=await ar.renderRgba(b.buffer,w,h,recipe,3);
+assert.notDeepEqual(Buffer.from(jpeg.rgba),Buffer.from(p3.rgba));
+assert.notDeepEqual(Buffer.from(jpeg.rgba),Buffer.from(adobe.rgba));
+assert.deepEqual(Buffer.from(p3.rgba),Buffer.from((await ar.renderRgba(b.buffer,w,h,recipe,2)).rgba));
+assert.throws(()=>ar.renderRgba(b.buffer,w,h,recipe,4));
+console.log('PASS native known JPEG colour encodings, repeat and invalid encoding rejection');
+
+const frame=await ar.renderRgba(b.buffer,h,w,{...recipe,frameFormat:'135',frameFog:0,frameLeaks:0});
+assert(frame.width>=h&&frame.height>=w&&frame.height>frame.width);
+const fog=await ar.renderRgba(b.buffer,h,w,{...recipe,frameFormat:'135',frameFog:1.2,frameLeaks:2});
+assert.notDeepEqual(Buffer.from(frame.rgba),Buffer.from(fog.rgba));
+await assert.rejects(ar.renderRgba(b.buffer,h,w,{...recipe,frameFormat:'invalid',frameFog:0,frameLeaks:0}));
+const unframed=await ar.renderRgba(b.buffer,w,h,recipe);
+assert.deepEqual(Buffer.from(unframed.rgba),Buffer.from(a.rgba));console.log('PASS real upright physical film edge, effects and old recipe unchanged');
+
 const hash=()=>crypto.createHash('sha256').update(fs.readFileSync(path)).digest('hex');
 assert.equal(hash(),'250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f');
 let start=performance.now();
@@ -31,6 +48,13 @@ const warm=performance.now()-start;
 assert.notDeepEqual(Buffer.from(raw.rgba),Buffer.from(altered.rgba));
 assert.deepEqual(Buffer.from(raw.reference),Buffer.from(altered.reference));
 console.log('PASS real RAW cache',raw.width,raw.height,'cold',cold,'ms warm',warm,'ms (host only)');
+const rawFramed=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,{...recipe,frameFormat:'120_645',frameFog:.7,frameLeaks:1.2});
+assert(rawFramed.width>=raw.width&&rawFramed.height>=raw.height);
+assert(rawFramed.width>rawFramed.height);
+assert.deepEqual(Buffer.from(rawFramed.reference),Buffer.from(raw.reference));
+assert.equal(hash(),'250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f');
+console.log('PASS real RAW physical film edge with separate unchanged reference',rawFramed.width,rawFramed.height);
+
 const noRef=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,{...recipe,filmEV:.7},false);
 assert.deepEqual(Buffer.from(noRef.rgba),Buffer.from(altered.rgba));
 assert.equal(noRef.reference.byteLength,0);

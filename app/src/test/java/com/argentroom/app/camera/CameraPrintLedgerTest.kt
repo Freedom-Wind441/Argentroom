@@ -2,6 +2,14 @@
 package com.argentroom.app.camera
 
 import android.net.Uri
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import org.robolectric.shadows.ShadowContentResolver
 import androidx.core.content.FileProvider
 import com.argentroom.app.export.ExportCache
 import com.argentroom.app.look.ParamsState
@@ -65,15 +73,18 @@ class CameraPrintLedgerTest {
         assertFalse(CameraPrintLedger(app).seal(marker, uri) { false })
         assertEquals(CameraPrintMatch(null), probe())
         assertTrue(CameraPrintLedger(app).seal(marker, uri))
-        assertEquals(CameraPrintMatch(uri), probe())
+        assertEquals(uri, (probe())?.original)
         val key = checkNotNull(Recipes.keyFor(uri))
         assertTrue(Recipes.saveJson(app, key, edited, file.name))
-        assertEquals(CameraPrintMatch(uri), probe())
+        assertEquals(uri, (probe())?.original)
         val restored = ParamsState()
         assertTrue(Recipes.load(app, key, restored))
         assertEquals(-.25f, restored.exposureCompensationEv)
         Recipes.delete(app, key)
-        assertEquals(CameraPrintMatch(null), probe())
+        val cleared = checkNotNull(probe())
+        assertEquals(uri, cleared.original)
+        CameraPrintLedger(app).restoreMissingVersion(cleared)
+        assertFalse(Recipes.exists(app, key))
         assertTrue(Recipes.wasCleared(app, key))
     }
 
@@ -82,7 +93,7 @@ class CameraPrintLedgerTest {
         val second = original()
         val before = confirm(first)
         assertFalse(CameraPrintLedger(app).seal(before, SpCameraStorage.uriFor(app, second)))
-        assertEquals(CameraPrintMatch(before.original), probe())
+        assertEquals(before.original, (probe())?.original)
         val after = intent(second)
         assertEquals(CameraPrintMatch(null), probe())
         assertTrue(CameraPrintLedger(app).seal(after, after.original))
@@ -97,11 +108,11 @@ class CameraPrintLedgerTest {
     @Test fun fileNamesAndSizesAreNotProofAndCancellationStopsTheRead() {
         val file = original()
         val sealed = confirm(file)
-        assertEquals(CameraPrintMatch(sealed.original), probe())
+        assertEquals(sealed.original, (probe())?.original)
         val nameOnly = File(print.parentFile, "different.jpg")
         nameOnly.writeBytes(print.readBytes())
         val alternate = FileProvider.getUriForFile(app, SharedSourceCopies.authority(app), nameOnly)
-        assertEquals(CameraPrintMatch(sealed.original), CameraPrintLedger(app).lookup(alternate) { true })
+        assertEquals(sealed.original, (CameraPrintLedger(app).lookup(alternate) { true })?.original)
         var checks = 0
         assertNull(CameraPrintLedger(app).lookup(positive) { ++checks < 4 })
         assertEquals(4, checks)
@@ -120,7 +131,7 @@ class CameraPrintLedgerTest {
         fun open(origin: Uri) = CameraPrintLedger(app).lookupSelection(positive, origin) { true }
         val first = confirm(original())
         CameraPrintLedger(app).notePublication(first, row)
-        assertEquals(CameraPrintMatch(first.original), open(row))
+        assertEquals(first.original, (open(row))?.original)
         val data = print.readBytes()
         print.writeBytes(data.copyOf().also { it[4096] = 91 })
         assertEquals(CameraPrintMatch(null), open(row))
@@ -128,7 +139,7 @@ class CameraPrintLedgerTest {
         // The replacement itself is an independently verified exposure. Its receipt
         // still cannot silently reassign a previously published MediaStore row.
         val replacement = confirm(original())
-        assertEquals(CameraPrintMatch(replacement.original), open(other))
+        assertEquals(replacement.original, (open(other))?.original)
         assertEquals(CameraPrintMatch(null), open(row))
         print.appendBytes(byteArrayOf(1))
         assertEquals(CameraPrintMatch(null), open(row))
@@ -141,15 +152,156 @@ class CameraPrintLedgerTest {
     @Test fun missingReplacedOrBrokenOriginalsNeverBecomeEditableByAssociation() {
         val file = original()
         val entry = confirm(file)
-        assertEquals(CameraPrintMatch(entry.original), probe())
+        assertEquals(entry.original, (probe())?.original)
         val saved = file.readBytes()
         file.writeBytes(saved.copyOf().also { it[400] = 73 })
         assertEquals(CameraPrintMatch(null), probe())
         assertTrue(file.delete())
         assertEquals(CameraPrintMatch(null), probe())
         file.writeBytes(saved)
-        assertEquals(CameraPrintMatch(entry.original), probe())
+        assertEquals(entry.original, (probe())?.original)
         File(entry.directory, "receipt.json").writeText("{}")
         assertEquals(CameraPrintMatch(null), probe())
     }
+    @Test fun pendingRowIsNotEditableButUnsealedPublishedRowRecoversAcrossProcessRestart() {
+        val file = original()
+        val originalBytes = file.readBytes()
+        val uri = SpCameraStorage.uriFor(app, file)
+        val row = Uri.parse("content://media/external/images/media/901")
+        val media = TestPrintRows().apply {
+            attachInfo(app, android.content.pm.ProviderInfo().also {
+                it.authority = "media"; it.name = javaClass.name; it.packageName = app.packageName
+                it.exported = true
+            })
+        }
+        ShadowContentResolver.registerProviderInternal("media", media)
+        media.rows[row] = TestPrintRows.Row(print, pending = true)
+        // The real provider-state query plus exact source bytes are both
+        // independently exercised. Robolectric's synthetic provider has no
+        // system media process, so give its ContentResolver a fresh real file
+        // stream on each read, never a synthetic success hash.
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(row) {
+            media.rows.getValue(row).file.inputStream()
+        }
+        fun providerPending(): Int = checkNotNull(app.contentResolver.query(row,
+            arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)).use {
+            assertTrue(it.moveToFirst()); it.getInt(0)
+        }
+        assertEquals(1,providerPending())
+        assertArrayEquals(print.readBytes(), app.contentResolver.openInputStream(row)!!.use { it.readBytes() })
+        val ledger = CameraPrintLedger(app)
+        val record = checkNotNull(ledger.prepare(uri, recipe, print.length(),
+            ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes())),
+            cameraCapture = true))
+        ledger.reserve(record, row)
+        assertNull(CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
+        assertNull(CameraPrintLedger(app).latestPublishedForOriginal(uri))
+        // Simulate a kill immediately after the provider unpends the committed
+        // verified row: no callback has written receipt.json yet.
+        media.rows.getValue(row).pending = false
+        assertEquals(0,providerPending())
+        assertFalse(File(record.directory, "receipt.json").exists())
+        assertEquals(uri, CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
+        assertTrue(File(record.directory, "receipt.json").isFile)
+        assertEquals(row, CameraPrintLedger(app).latestPublishedForOriginal(uri))
+        assertEquals(CameraSavedPrint(row,uri,file.name),CameraPrintLedger(app).latestCameraPrint())
+        // A newer reservation is not a published photograph. Keep the actual
+        // previous viewer target across a failure/new process.
+        val newer=original(1725123456791)
+        val newerRow=Uri.parse("content://media/external/images/media/905")
+        val newerRecord=checkNotNull(ledger.prepare(SpCameraStorage.uriFor(app,newer),recipe,print.length(),
+            ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes())),cameraCapture=true))
+        media.rows[newerRow]=TestPrintRows.Row(print,pending=true)
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(newerRow) { print.inputStream() }
+        ledger.reserve(newerRecord,newerRow)
+        assertEquals(row,CameraPrintLedger(app).latestCameraPrint()?.row)
+        assertArrayEquals(originalBytes, file.readBytes())
+        // The immutable version can recover a genuinely missing sidecar.
+        val key = checkNotNull(Recipes.keyFor(uri))
+        assertTrue(File(Recipes.directory(app), "$key.json").delete())
+        val recovered = checkNotNull(CameraPrintLedger(app).lookupSelection(positive,row) { true })
+        CameraPrintLedger(app).restoreMissingVersion(recovered)
+        val restored = ParamsState()
+        assertTrue(Recipes.load(app, key, restored))
+        assertEquals(.75f, restored.exposureCompensationEv)
+        // Editing the public row invalidates both the exact binding and view target.
+        print.writeBytes(print.readBytes().also { it[100] = 99 })
+        assertNull(CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
+        assertNull(CameraPrintLedger(app).latestPublishedForOriginal(uri))
+    }
+
+    @Test fun sourceChangedBetweenEditorRenderAndPublicationCannotBindNewNegative() {
+        val original=original(); val uri=SpCameraStorage.uriFor(app,original)
+        val sha=ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(original.readBytes()))
+        val printed=ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes()))
+        val expected=sha to original.length()
+        assertNotNull(CameraPrintLedger(app).prepare(uri,recipe,print.length(),printed,expectedOriginal=expected))
+        original.writeBytes(original.readBytes().also { it[12345]=77 })
+        assertNull(CameraPrintLedger(app).prepare(uri,recipe,print.length(),printed,expectedOriginal=expected))
+    }
+
+    @Test fun distinctRowsWithIdenticalBytesUseTheirOwnDurableBindingAndVersion() {
+        val a = original()
+        val b = original(at = 1725123456790)
+        val uriA = SpCameraStorage.uriFor(app, a)
+        val uriB = SpCameraStorage.uriFor(app, b)
+        val rowA = Uri.parse("content://media/external/images/media/902")
+        val rowB = Uri.parse("content://media/external/images/media/903")
+        val media = TestPrintRows()
+        ShadowContentResolver.registerProviderInternal("media", media)
+        media.rows[rowA] = TestPrintRows.Row(print, pending = false)
+        media.rows[rowB] = TestPrintRows.Row(print, pending = false)
+        val ledger = CameraPrintLedger(app)
+        val first = intent(a, recipe)
+        ledger.reserve(first, rowA); assertTrue(ledger.seal(first, uriA))
+        val second = intent(b, edited)
+        ledger.reserve(second, rowB); assertTrue(ledger.seal(second, uriB))
+        assertEquals(uriA, CameraPrintLedger(app).lookupSelection(positive, rowA) { true }?.original)
+        assertEquals(uriB, CameraPrintLedger(app).lookupSelection(positive, rowB) { true }?.original)
+        // Copies with no row provenance are intentionally ambiguous.
+        assertNull(CameraPrintLedger(app).lookup(positive) { true }?.original)
+        // Saving another version of the same original retains the working edit.
+        val key = checkNotNull(Recipes.keyFor(uriA))
+        assertTrue(Recipes.saveJson(app, key, edited, a.name, rotationDegrees = 90))
+        val variant = checkNotNull(ledger.prepare(uriA, recipe, print.length(),
+            ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes())),
+            manualRotationDeg = 180))
+        assertNotEquals(first.directory, variant.directory)
+        val rowC = Uri.parse("content://media/external/images/media/904")
+        media.rows[rowC] = TestPrintRows.Row(print,pending=false)
+        ledger.reserve(variant,rowC); assertTrue(ledger.seal(variant,uriA))
+        val selected = checkNotNull(ledger.lookupSelection(positive,rowC){true})
+        assertEquals(uriA, selected.original)
+        ledger.restoreMissingVersion(selected)
+        assertEquals(90,Recipes.loadRotation(app,key).degrees)
+        val current=ParamsState();assertTrue(Recipes.load(app,key,current))
+        assertEquals(-.25f,current.exposureCompensationEv)
+        assertArrayEquals(a.readBytes(), File(SpCameraStorage.directory(app), a.name).readBytes())
+    }
+
+    private class TestPrintRows : ContentProvider() {
+        data class Row(val file: File, var pending: Boolean)
+        val rows = mutableMapOf<Uri, Row>()
+        override fun onCreate() = true
+        override fun getType(uri: Uri) = "image/jpeg"
+        override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+            selectionArgs: Array<out String>?, sortOrder: String?): Cursor? {
+            val row = rows[uri] ?: return null
+            val cols = projection?.toList()?.toTypedArray()
+                ?: arrayOf(OpenableColumns.SIZE, MediaStore.MediaColumns.IS_PENDING)
+            return MatrixCursor(cols).apply {
+                addRow(cols.map { col -> when (col) {
+                    OpenableColumns.SIZE -> row.file.length()
+                    MediaStore.MediaColumns.IS_PENDING -> if (row.pending) 1 else 0
+                    else -> null
+                }})
+            }
+        }
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
+            ParcelFileDescriptor.open(checkNotNull(rows[uri]).file, ParcelFileDescriptor.MODE_READ_ONLY)
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    }
+
 }

@@ -2,12 +2,15 @@
 import { common, appManager } from '@kit.AbilityKit';
 import { fileIo, picker, fileUri } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
-import { image, colorSpaceManager } from '@kit.ImageKit';
+import { image } from '@kit.ImageKit';
+import { colorSpaceManager } from '@kit.ArkGraphics2D';
 import { camera, cameraPicker } from '@kit.CameraKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { buffer, util } from '@kit.ArkTS';
 import native from 'libentry.so';
 import { Recipe, RenderResult } from 'libentry.so';
+import { jpegOrientation } from './JPEGOrientation';
+import { mustUseRAW } from './PhotoKind';
 
 export interface Film {
   id: string;
@@ -46,6 +49,9 @@ export interface Raster {
   rgba: ArrayBuffer;
   width: number;
   height: number;
+  // 0/undefined: colour-managed SDR sRGB, legacy raster processing.
+  // 1/2/3: actual decoded JPEG sRGB/Display P3/Adobe RGB respectively.
+  encoding?: number;
 }
 function bytesToHex(bytes: Uint8Array): string {
   let result = '';
@@ -85,10 +91,13 @@ async function readDigest(path: string): Promise<string> {
     return bytesToHex((await digest.digest()).data);
   } finally { fileIo.closeSync(src); }
 }
-function knownRaw(name: string): boolean {
-  let lower = name.toLowerCase();
-  return ['.cr2','.cr3','.crw','.nef','.nrw','.arw','.srf','.sr2','.raf','.rw2','.rw1','.orf','.ori',
-    '.dng','.3fr','.iiq','.pef','.erf','.mrw','.mos','.rwl','.x3f','.raw'].some((extension: string) => lower.endsWith(extension));
+async function classifyOriginal(path:string,name:string):Promise<boolean> {
+  const f = fileIo.openSync(path,fileIo.OpenMode.READ_ONLY);
+  try {
+    const header = new ArrayBuffer(64);
+    const size = await fileIo.read(f.fd,header);
+    return mustUseRAW(name,new Uint8Array(header,0,size));
+  } finally { fileIo.closeSync(f); }
 }
 export class NativeStudio {
   private context: common.UIAbilityContext;
@@ -182,7 +191,7 @@ export class NativeStudio {
     if (!stat.isFile() || stat.size < 1 || stat.size > 512 * 1024 * 1024) { throw new Error('原片尺寸不受支持'); }
     const digest = await readDigest(path);
     if (await readDigest(path) !== digest) { throw new Error('原片读取期间发生变化'); }
-    return { path: path, name: id, sha256: digest, raw: knownRaw(id), retainedCapture: true };
+    return { path: path, name: id, sha256: digest, raw: await classifyOriginal(path,id), retainedCapture: true };
   }
   private async copyOriginal(uri: string, retainedCapture: boolean = false): Promise<Document> {
     let name = new fileUri.FileUri(uri).name;
@@ -211,8 +220,9 @@ export class NativeStudio {
       } finally { fileIo.closeSync(dst); }
       let digest = bytesToHex((await md.digest()).data);
       if (total === 0 || await readDigest(destination) !== digest) { throw new Error('原片校验失败'); }
+      const raw = await classifyOriginal(destination,name);
       published = true;
-      return { path: destination, name: name, sha256: digest, raw: knownRaw(name), retainedCapture: retainedCapture };
+      return { path: destination, name: name, sha256: digest, raw: raw, retainedCapture: retainedCapture };
     } finally {
       fileIo.closeSync(source);
       if (!published && fileIo.accessSync(destination)) { fileIo.unlinkSync(destination); }
@@ -263,17 +273,57 @@ export class NativeStudio {
       let info = await decoder.getImageInfo();
       // A DNG/RAW asset with an opaque URI must never be mislabelled SDR.
       let mime = info.mimeType.toLowerCase();
-      if (mime.includes('raw') || mime.includes('dng')) { throw new Error('请从文件选择原始 RAW，不使用系统缩略图'); }
+      if (!['image/jpeg','image/jpg','image/png','image/webp','image/bmp','image/x-ms-bmp',
+        'image/gif','image/heif','image/heic','image/avif','image/heif-sequence','image/heic-sequence'].includes(mime)) {
+        throw new Error('原片格式不属于已确认的 SDR 路径，不使用系统内嵌缩略图');
+      }
       let width = info.size.width, height = info.size.height;
       let ratio = Math.min(1, Math.sqrt(cap / (width * height)), edge / Math.max(width, height));
+      const jpeg = mime === 'image/jpeg' || mime === 'image/jpg';
+      let orientationValue = '';
+      if (jpeg) {
+        try { orientationValue = await decoder.getImageProperty(image.PropertyKey.ORIENTATION); } catch (_e) {}
+      }
+      const orientation = jpegOrientation(orientationValue);
       const pixel = await decoder.createPixelMap({
         desiredSize: { width: Math.max(1, Math.floor(width * ratio)), height: Math.max(1, Math.floor(height * ratio)) },
         desiredPixelFormat: image.PixelMapFormat.RGBA_8888,
-        desiredDynamicRange: image.DecodingDynamicRange.SDR
+        desiredDynamicRange: image.DecodingDynamicRange.SDR,
+        editable: true
       });
       try {
-        await pixel.applyColorSpace(colorSpaceManager.create(colorSpaceManager.ColorSpace.SRGB));
+        // PixelMap has no original EXIF header. Normalize the actual decoded
+        // JPEG grid once, before making the original reference or developing
+        // the film. The SDK's Image orientation only affects display.
+        const before = (await pixel.getImageInfo()).size;
+        if (orientation.horizontal || orientation.vertical) {
+          await pixel.flip(orientation.horizontal, orientation.vertical);
+        }
+        if (orientation.clockwise !== 0) { await pixel.rotate(orientation.clockwise); }
+        const oriented = (await pixel.getImageInfo()).size;
+        const swaps = orientation.clockwise === 90 || orientation.clockwise === 270;
+        if (oriented.width !== (swaps ? before.height : before.width) ||
+          oriented.height !== (swaps ? before.width : before.height)) {
+          throw new Error('原片方向转换后的尺寸不正确');
+        }
+        // Preserve a *known* wide-gamut JPEG's actual decoded pixel coordinates.
+        // The system reports the PixelMap colourspace, not just the file name.
+        // Other SDR input is genuinely converted to sRGB, never simply retagged.
+        let encoding = jpeg ? 1 : 0;
+        if (jpeg) {
+          try {
+            const reported = pixel.getColorSpace().getColorSpaceName();
+            if (reported === colorSpaceManager.ColorSpace.DISPLAY_P3) { encoding = 2; }
+            else if (reported === colorSpaceManager.ColorSpace.ADOBE_RGB_1998) { encoding = 3; }
+          } catch (_e) { /* unknown, use actual SDR conversion below */ }
+        }
+        if (encoding < 2) {
+          await pixel.applyColorSpace(colorSpaceManager.create(colorSpaceManager.ColorSpace.SRGB));
+        }
         const meta = await pixel.getImageInfo();
+        if (meta.pixelFormat !== image.PixelMapFormat.RGBA_8888) {
+          throw new Error('系统未提供约定的 RGBA 像素格式');
+        }
         width = meta.size.width; height = meta.size.height;
         const compactBytes = width * height * 4;
         const storedBytes = pixel.getPixelBytesNumber();
@@ -303,7 +353,7 @@ export class NativeStudio {
           }
           data[i + 3] = 255;
         }
-        return { rgba: rgba, width: width, height: height };
+        return { rgba: rgba, width: width, height: height, encoding: encoding };
       } finally { await pixel.release(); }
     } finally {
       await decoder.release();
@@ -311,12 +361,28 @@ export class NativeStudio {
     }
   }
   async toPixel(r: Raster): Promise<image.PixelMap> {
-    return await image.createPixelMap(r.rgba, {
+    // The platform default input buffer order is BGRA. Specify RGBA explicitly
+    // and tag the *actual* coordinates rather than swapping red and blue.
+    const pixel = await image.createPixelMap(r.rgba, {
       size: { width: r.width, height: r.height },
+      srcPixelFormat: image.PixelMapFormat.RGBA_8888,
       pixelFormat: image.PixelMapFormat.RGBA_8888,
       alphaType: image.AlphaType.OPAQUE,
       editable: false
     });
+    try {
+      const space = r.encoding === 2 ? colorSpaceManager.ColorSpace.DISPLAY_P3 :
+        r.encoding === 3 ? colorSpaceManager.ColorSpace.ADOBE_RGB_1998 : colorSpaceManager.ColorSpace.SRGB;
+      pixel.setColorSpace(colorSpaceManager.create(space));
+      const meta = await pixel.getImageInfo();
+      if (meta.pixelFormat !== image.PixelMapFormat.RGBA_8888 ||
+        meta.size.width !== r.width || meta.size.height !== r.height) {
+        throw new Error('系统像素输出不符合已验证尺寸或通道顺序');
+      }
+      return pixel;
+    } catch (e) {
+      await pixel.release(); throw e;
+    }
   }
   async rawBudget(): Promise<number> {
     // This is maximum process memory reported in MiB, not free RAM.
@@ -334,7 +400,7 @@ export class NativeStudio {
       return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference);
     }
     const raster = preview && cached ? cached : await this.decodeSDR(document, cap, preview ? 1400 : 9000);
-    return await native.renderRgba(raster.rgba, raster.width, raster.height, recipe);
+    return await native.renderRgba(raster.rgba, raster.width, raster.height, recipe, raster.encoding ?? 0);
   }
   cancel(): void { native.cancel(); }
   async saveToGallery(result: RenderResult, onStage: (stage: string) => void): Promise<void> {

@@ -2,9 +2,9 @@
 
 This is an **unreleased** platform workstream. The published Android 1.4.7 remains untouched; this branch imports its verified shared core and retains the platform-specific LibRaw build flags.
 
-- `common/` is a small C ABI wrapping the current portable C++ spectral renderer, not a LUT filter or UI stand-in. It has a real two-stock/Exact-Fast/cancellation host smoke test. Platform JPEG/HEIC/PNG input is explicitly OS-decoded, colour-managed SDR sRGB; the common API never labels those bytes RAW.
+- `common/` is a small C ABI wrapping the current portable C++ spectral renderer, not a LUT filter or UI stand-in. It has a real two-stock/Exact-Fast/cancellation host smoke test. The shared API never labels OS-decoded JPEG/HEIC/PNG bytes RAW. Apple JPEG adds a distinct extended-linear RGB path for an embedded wide-gamut profile, still outputting SDR; platform colour-management acceptance is pending the current Xcode tests. Other raster paths remain colour-managed SDR.
 - `apple/` implements the native SwiftUI iPhone/iPad studio, PhotosPicker/PhotoKit and AVFoundation physical lenses with capability-gated Bayer RAW/DNG or explicitly labelled JPEG capture (device qualification pending), cancellable CPU film rendering, and a normal Xcode project generation path. Initial responsive layout, source/export pixel limits and original preservation are real; the actual pinned shared RAW decoder now supports a security-scoped Files route, immutable linear proxy, and full decode export. Camera originals are written byte-for-byte to Files-visible app Documents before opening the darkroom. Apple camera RAW acquisition, physical lens switching and maximum-dimension JPEG are implemented through the native API; actual device acceptance, ProRAW compatibility, image quality/thermal and distribution signing remain separate gates. See native simulator evidence for exact scope.
-- `harmony/` will use the official HarmonyOS NEXT Stage model, ArkUI/ArkTS and the same C ABI via N-API; neither a WebView nor a remote service.
+- `harmony/` implements a Stage model source project, ArkUI/ArkTS and the same C ABI via N-API; neither a WebView nor a remote service. Its Linux N-API bridge has been compiled and executed; the actual official SDK/ArkTS build is still pending.
 - The mature public Silverphase native iOS project at commit `0fbd13c30d6d05b872883d50369a09f9877d0ef1` supplies useful architecture and workflow reference (GPL-3.0-or-later code; separately licensed data/art). This workstream retains Argentroom's own shared engine and assets instead of mislabelling an upstream binary.
 - Do not publish the test-only unsigned Apple device artifact as a directly installable IPA. It needs authorized signing/provisioning for actual devices; App Store/TestFlight distribution also requires the appropriate developer account and licence compliance. Keep all upstream notices and exact corresponding source with distributed binaries.
 
@@ -28,3 +28,29 @@ and accessibility announcements. A temporary compact window does not destroy
 the user's wider preferred width, and the toolbar does not show toggles for
 unavailable panels. Actual simulator tests and device archive remain separate
 from physical-device camera, signing and distribution qualification.
+
+### Native darkroom features and engineering evidence
+
+Apple explicit saved projects preserve the original's SHA, share one immutable
+private source blob across saved recipes, and restore the selected film,
+exposure/paper parameters and output ceiling. Deleting a project cannot delete
+the user's external source or another saved project's blob. Files and album
+writes require real platform interaction; the latest simulator integration
+tests are pending, not assumed green.
+
+Both native clients expose the shared physical film rebate: ten real format
+geometries, adjustable fog and leaks, portrait/landscape automatic fitting,
+and an opt-out that keeps the old rendering path. An exact geometry query
+runs the same physical layout planner before the expensive render and rejects
+a canvas above 24 MP (the source pixel choice does not include the rebate).
+No pixel enlargement, crop or old-recipe change is silently substituted.
+The actual Linux portable test executed all 20 combinations of ten formats
+and two orientations, rejected an oversized canvas, and confirmed ordinary
+unframed output identity. The actual Linux N-API test rendered a licensed
+Sony ARW from 1500×1000 to a 1632×1094 645 canvas with unchanged linear
+reference bytes and original SHA. These are not Mac/iOS/Harmony device tests.
+
+The Apple native display buffer is transferred from its C owner to immutable
+Foundation Data rather than copied. This avoids one explicit 4-byte-per-pixel
+memory copy (48 MB at 12 MP); actual process peak memory and device performance
+remain to be measured, and the pixel/admission limits are unchanged.

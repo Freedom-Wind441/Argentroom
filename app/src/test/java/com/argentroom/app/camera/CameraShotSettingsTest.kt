@@ -9,6 +9,7 @@ import com.argentroom.app.look.Presets
 import com.argentroom.app.look.NEW_PHOTO_DEFAULT_FILM
 import com.argentroom.app.look.freshFilmId
 import com.argentroom.engine.ColorSpace
+import com.argentroom.libraw.WhiteBalance
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -123,6 +124,27 @@ class CameraShotSettingsTest {
         Presets.decode(legacy,reopened)
         assertFalse(reopened.filmEdge.preserveComposition)
         assertFalse(reopened.cameraJpegBaseOnly)
+    }
+
+    @Test fun captureRawBalanceIsExplicitFrozenAndOldRecipesDefaultToAsShot() {
+        val original = CameraOutputPreset(stamp = CameraStamp.DATA)
+        val legacy = original.encode().apply { remove("rawWhiteBalance"); remove("rawTemperature"); remove("rawTint") }
+        assertEquals(original, CameraOutputPreset.decode(legacy))
+        val preset = original.copy(rawWhiteBalance = WhiteBalance.CALIBRATED_AS_SHOT)
+        val custom = original.copy(rawWhiteBalance = WhiteBalance.CUSTOM, rawTemperature = 3500f, rawTint = .87f)
+        for (choice in listOf(preset, custom)) {
+            val snapshot = frozen.withOutputPreset(choice).forShutter(211)
+            val restored = requireNotNull(CameraShotSettings.decode(snapshot.encode())).outputPreset!!
+            assertEquals(choice.copy(frameSeed = 211), restored)
+            val state = ParamsState(); restored.applyTo(state)
+            val reopened = ParamsState(); Presets.decode(JSONObject(Presets.toJsonString(state)), reopened)
+            assertEquals(choice.rawWhiteBalance, reopened.rawWhiteBalance)
+            assertEquals(choice.rawTemperature, reopened.rawTemperature, 0f)
+            assertEquals(choice.rawTint, reopened.rawTint, 0f)
+        }
+        assertNull(CameraOutputPreset.decode(original.encode().put("rawWhiteBalance", "unknown")))
+        assertNull(CameraOutputPreset.decode(original.encode().put("rawTemperature", -100)))
+        assertNull(CameraOutputPreset.decode(original.encode().put("rawTint", 3)))
     }
 
 }

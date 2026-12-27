@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Native Apple proof only. No signing secrets, no automatic release.
-name: v1.4.7 Apple native engineering
+name: v1.4.8 Apple native engineering
 on:
   push:
     branches: ['platform/cross-platform-1.4.7']
@@ -103,7 +103,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist" | tee -a build/device-identity.txt
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
-          (cd build && zip -qr Argentroom-v1.4.7-UNSIGNED.ipa Payload)
+          (cd build && zip -qr Argentroom-v1.4.8-UNSIGNED.ipa Payload)
           echo "Unsigned device IPA requires valid authorized provisioning and signing. Not directly installable." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

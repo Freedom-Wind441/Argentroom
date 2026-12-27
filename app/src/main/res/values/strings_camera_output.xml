@@ -18,4 +18,8 @@
     <string name="camera_output_jpeg_hdr">Reconstruct JPEG HDR highlights</string>
     <string name="camera_output_jpeg_hdr_note">Off uses the captured base image, retaining its color profile. RAW is unchanged. Enable only when you want the JPEG gain map expanded.</string>
     <string name="sp_crop_source_preview">Source %1$s · Preview %2$d × %3$d</string>
+    <string name="camera_output_raw_balance">RAW scene white balance</string>
+    <string name="camera_output_raw_balance_note">Applied to RAW development after the shutter, not the live camera finder. JPEG retains its captured white balance. You can edit the retained original later.</string>
+    <string name="sp_wb_calibrated">Indoor DNG calibration · Experimental</string>
+    <string name="sp_wb_calibrated_note">Uses compatible DNG dual-illuminant matrices with as-shot white balance. Daylight, extreme or off-locus light, and unsupported files retain the original as-shot calibration. This is not a filter, and is not a universal correction.</string>
 </resources>

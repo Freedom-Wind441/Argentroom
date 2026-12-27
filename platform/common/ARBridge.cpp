@@ -118,11 +118,28 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
     p.camera_tone_whites=o.camera_whites;
     p.camera_tone_blacks=o.camera_blacks;
     p.gpu_export=SPK_GPU_EXPORT_OFF;
+    int32_t expected_w=source.width,expected_h=source.height;
+    if(o.frame_format&&*o.frame_format){
+        if(!id_ok(o.frame_format)||!std::isfinite(o.frame_fog)||o.frame_fog<0||o.frame_fog>4||
+           !std::isfinite(o.frame_leaks)||o.frame_leaks<0||o.frame_leaks>4)
+            return fail(SPK_ERR_BAD_ARGS,"invalid physical film edge");
+        p.overscan_active=1;
+        p.overscan_format=o.frame_format;
+        p.overscan_preserve_composition=1;
+        p.overscan_fog=o.frame_fog;
+        p.overscan_leaks=o.frame_leaks;
+        auto rc=spk_query_film_edge_canvas(context->engine,&p,source.width,source.height,&expected_w,&expected_h);
+        if(rc!=SPK_OK)return fail(rc,spk_last_error_message());
+        if(expected_w<1||expected_h<1||uint64_t(expected_w)*expected_h>max_pixels)
+            return fail(SPK_ERR_OOM,"physical film edge exceeds the current 24 MP canvas limit; choose a smaller source size");
+    }
     ImageGuard rendered;
     auto rc=spk_simulate_cancellable(context->engine,&source,&p,&rendered.image,cancelled,cancel);
     if(rc!=SPK_OK)return fail(rc,spk_last_error_message());
     if(!rendered.image.data||rendered.image.width<1||rendered.image.height<1)
         return fail(SPK_ERR_INTERNAL,"empty film engine output");
+    if(rendered.image.width!=expected_w||rendered.image.height!=expected_h)
+        return fail(SPK_ERR_INTERNAL,"physical film canvas differs from the admitted geometry");
     uint64_t n=static_cast<uint64_t>(rendered.image.width)*rendered.image.height;
     if(n>max_pixels)return fail(SPK_ERR_OOM,"film output exceeds buffer limit");
     std::unique_ptr<uint8_t,decltype(&std::free)> encoded(static_cast<uint8_t*>(std::malloc(n*4u)),&std::free);
@@ -153,7 +170,7 @@ ARContext* ar_create(const char* dir) {
 }
 void ar_destroy(ARContext* c){delete c;}
 void ar_default_options(AROptions* o){
-    if(o)*o=AROptions{"fujifilm_velvia_100",nullptr,0.f,0.f,1.f,4.f,1,0,1,0.f,0.f,0.f,0.f};
+    if(o)*o=AROptions{"fujifilm_velvia_100",nullptr,0.f,0.f,1.f,4.f,1,0,1,0.f,0.f,0.f,0.f,nullptr,0.f,0.f};
 }
 ARCancel* ar_cancel_create(){return new(std::nothrow) ARCancel;}
 void ar_cancel_request(ARCancel* c){if(c)c->cancelled.store(true,std::memory_order_relaxed);}
@@ -197,12 +214,26 @@ int32_t ar_render_linear_romm(ARContext* context,const float* rgb,size_t count,i
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"linear RGB development failed");}
 }
-static int32_t render_bytes(bool jpeg,ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
+// Source primaries composed into extended-linear sRGB D65, following the
+// primary chromaticities and transfer functions in W3C CSS Color 4 §19.
+// Negative/non-displayable coordinates are intentional; never clip here.
+static void jpeg_to_romm(float r,float g,float b,int encoding,float* dst){
+    if(encoding==2){
+        to_romm(1.22494018f*r-0.22494018f*g,
+               -0.04205695f*r+1.04205695f*g,
+               -0.01963755f*r-0.07863605f*g+1.09827360f*b,dst);
+    }else if(encoding==3){
+        to_romm(1.39835574f*r-0.39835574f*g,g,
+               -0.04292899f*g+1.04292899f*b,dst);
+    }else to_romm(r,g,b,dst);
+}
+static int32_t render_bytes(int encoding,ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
                   const AROptions* options,ARCancel* cancel,ARImage* out){
     if(!out)return fail(SPK_ERR_BAD_ARGS,"missing output");
     *out=ARImage{};
-    if(!context||!rgba||!options||w<1||h<1)
-        return fail(SPK_ERR_BAD_ARGS,"invalid input image");
+    if(!context||!rgba||!options||w<1||h<1||encoding<0||encoding>3)
+        return fail(SPK_ERR_BAD_ARGS,"invalid input image or encoding");
+    const bool jpeg=encoding!=0;
     const uint64_t pixels=static_cast<uint64_t>(w)*static_cast<uint64_t>(h);
     if(pixels>max_pixels||pixels*4u!=bytes)
         return fail(SPK_ERR_BAD_ARGS,"invalid or excessive pixel count; choose a smaller output size");
@@ -211,14 +242,15 @@ static int32_t render_bytes(bool jpeg,ARContext* context,const uint8_t* rgba,siz
         float lut[256];
         if(jpeg)for(int i=0;i<256;++i){
             const double x=i/255.;
-            lut[i]=static_cast<float>(x<=0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4));
+            lut[i]=static_cast<float>(encoding==3 ? std::pow(x,563.0/256.0)
+                : (x<=0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4)));
         }
         for(size_t i=0;i<pixels;++i){
             if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
             if(jpeg){
                 const auto* s=rgba+4*i;
                 if(s[3]!=255)return fail(SPK_ERR_BAD_ARGS,"opaque JPEG required");
-                to_romm(lut[s[0]],lut[s[1]],lut[s[2]],rgb.data()+3*i);
+                jpeg_to_romm(lut[s[0]],lut[s[1]],lut[s[2]],encoding,rgb.data()+3*i);
                 continue;
             }
             rgb[3*i]=rgba[4*i]/255.f;rgb[3*i+1]=rgba[4*i+1]/255.f;rgb[3*i+2]=rgba[4*i+2]/255.f;
@@ -235,7 +267,13 @@ int32_t ar_render(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,
 }
 int32_t ar_render_jpeg_srgb(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
                   const AROptions* options,ARCancel* cancel,ARImage* out){
-    return render_bytes(true,context,rgba,bytes,w,h,options,cancel,out);
+    return render_bytes(1,context,rgba,bytes,w,h,options,cancel,out);
+}
+int32_t ar_render_jpeg_color(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
+                    int32_t encoding,const AROptions* options,ARCancel* cancel,ARImage* out){
+    if(out)*out=ARImage{};
+    if(encoding<1||encoding>3)return fail(SPK_ERR_BAD_ARGS,"unsupported JPEG colour encoding");
+    return render_bytes(encoding,context,rgba,bytes,w,h,options,cancel,out);
 }
 int32_t ar_raw_available(void) {
 #if defined(AR_ENABLE_RAW)

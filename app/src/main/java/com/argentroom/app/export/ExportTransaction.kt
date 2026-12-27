@@ -132,6 +132,7 @@ internal class ExportTransaction(
         artifact: EncodedArtifact,
         spec: ExportDestinationSpec,
         isCancelled: () -> Boolean = { false },
+        onReserved: (String) -> Unit = {},
         onPublished: (String) -> Unit = {},
     ): String {
         throwIfExportCancelled(isCancelled)
@@ -159,6 +160,11 @@ internal class ExportTransaction(
         }
 
         try {
+            throwIfExportCancelled(isCancelled)
+            // A camera's original/recipe association can now atomically record
+            // the exact pending row before any public image bytes are written.
+            // A failure participates in the same pending-row cleanup contract.
+            onReserved(token)
             throwIfExportCancelled(isCancelled)
             val copied = copyAndDigest(artifact.file, backend.openWrite(token), isCancelled)
             if (copied.length != artifact.length || copied.sha256 != artifact.sha256) {
@@ -566,6 +572,7 @@ internal fun publishStagedImage(
     displayName: String,
     mimeType: String,
     isCancelled: () -> Boolean = { false },
+    onReserved: (Uri) -> Unit = {},
     onPublished: (Uri) -> Unit = {},
 ): Uri {
     check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
@@ -585,6 +592,7 @@ internal fun publishStagedImage(
                 relativePath = MEDIASTORE_EXPORT_RELATIVE_PATH,
             ),
             isCancelled = isCancelled,
+            onReserved = { token -> onReserved(Uri.parse(token)) },
             onPublished = { token -> onPublished(Uri.parse(token)) },
         )
     }

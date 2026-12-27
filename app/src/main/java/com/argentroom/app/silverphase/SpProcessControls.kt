@@ -33,10 +33,18 @@ import kotlin.math.log2
 import kotlin.math.pow
 
 /** Daylight and Tungsten are fixed presets, not the as-shot state. */
-internal val WhiteBalance.isAsShot: Boolean get() = this == WhiteBalance.AS_SHOT
+internal val WhiteBalance.isAsShot: Boolean get() = this == WhiteBalance.AS_SHOT || this == WhiteBalance.CALIBRATED_AS_SHOT
+
+internal fun rawWhiteBalanceLabel(mode: WhiteBalance): Int = when (mode) {
+    WhiteBalance.AS_SHOT -> R.string.sp_as_shot
+    WhiteBalance.DAYLIGHT -> R.string.sp_daylight
+    WhiteBalance.TUNGSTEN -> R.string.sp_tungsten
+    WhiteBalance.CUSTOM -> R.string.sp_custom
+    WhiteBalance.CALIBRATED_AS_SHOT -> R.string.sp_wb_calibrated
+}
 
 internal fun WhiteBalance.withAsShot(enabled: Boolean): WhiteBalance = when {
-    enabled -> WhiteBalance.AS_SHOT
+    enabled -> if (isAsShot) this else WhiteBalance.AS_SHOT
     isAsShot -> WhiteBalance.CUSTOM
     else -> this
 }
@@ -136,15 +144,16 @@ internal fun ColumnScope.SpProcessControls(
             SpSectionTitle(spS(R.string.sp_white_balance))
             if (host.isRaw) {
                 val preset = when (s.rawWhiteBalance) {
-                    WhiteBalance.AS_SHOT -> "asShot"; WhiteBalance.DAYLIGHT -> "daylight"; WhiteBalance.TUNGSTEN -> "tungsten"
+                    WhiteBalance.CALIBRATED_AS_SHOT -> "calibrated"; WhiteBalance.AS_SHOT -> "asShot"; WhiteBalance.DAYLIGHT -> "daylight"; WhiteBalance.TUNGSTEN -> "tungsten"
                     else -> when (s.rawTemperature.toInt()) { 6500 -> "cloudy"; 7500 -> "shade"; 4000 -> "fluorescent"; else -> "custom" }
                 }
                 SpChoice(
                     spS(R.string.sp_white_balance_preset), preset,
-                    listOf("asShot" to spS(R.string.sp_as_shot), "daylight" to spS(R.string.sp_daylight), "cloudy" to spS(R.string.sp_cloudy), "shade" to spS(R.string.sp_wb_shade), "tungsten" to spS(R.string.sp_tungsten), "fluorescent" to spS(R.string.sp_fluorescent), "custom" to spS(R.string.sp_custom)),
+                    listOf("asShot" to spS(R.string.sp_as_shot), "calibrated" to spS(R.string.sp_wb_calibrated), "daylight" to spS(R.string.sp_daylight), "cloudy" to spS(R.string.sp_cloudy), "shade" to spS(R.string.sp_wb_shade), "tungsten" to spS(R.string.sp_tungsten), "fluorescent" to spS(R.string.sp_fluorescent), "custom" to spS(R.string.sp_custom)),
                     enabled = en, help = R.string.sp_help_wb_preset) { id ->
                     when (id) {
                         "asShot" -> s.rawWhiteBalance = WhiteBalance.AS_SHOT
+                        "calibrated" -> s.rawWhiteBalance = WhiteBalance.CALIBRATED_AS_SHOT
                         "daylight" -> s.rawWhiteBalance = WhiteBalance.DAYLIGHT
                         "tungsten" -> s.rawWhiteBalance = WhiteBalance.TUNGSTEN
                         "cloudy" -> { s.rawWhiteBalance = WhiteBalance.CUSTOM; s.rawTemperature = 6500f }
@@ -160,6 +169,7 @@ internal fun ColumnScope.SpProcessControls(
                 num(spS(R.string.sp_tint), (s.rawTint - 1.0) * 300.0, -150.0, 150.0, 0.0, step = 5.0, digits = 0, help = R.string.sp_help_tint) {
                     s.rawWhiteBalance = WhiteBalance.CUSTOM; s.rawTint = (1.0 + it / 300.0).toFloat()
                 }
+                if (s.rawWhiteBalance == WhiteBalance.CALIBRATED_AS_SHOT) SpHelp(spS(R.string.sp_wb_calibrated_note))
                 SpFlag(spS(R.string.sp_temperature_as_shot), s.rawWhiteBalance.isAsShot, en) {
                     s.rawWhiteBalance = s.rawWhiteBalance.withAsShot(it)
                 }

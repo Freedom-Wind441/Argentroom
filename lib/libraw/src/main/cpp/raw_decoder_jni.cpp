@@ -138,6 +138,7 @@ argentroom::DecodeOptions readOptions(
         case 1: options.whiteBalance = argentroom::WhiteBalanceMode::Daylight; break;
         case 2: options.whiteBalance = argentroom::WhiteBalanceMode::Tungsten; break;
         case 3: options.whiteBalance = argentroom::WhiteBalanceMode::Custom; break;
+        case 4: options.whiteBalance = argentroom::WhiteBalanceMode::CalibratedAsShot; break;
         default: options.whiteBalance = argentroom::WhiteBalanceMode::AsShot; break;
     }
     options.temperatureK = temperatureK;

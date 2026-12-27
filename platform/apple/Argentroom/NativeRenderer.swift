@@ -180,6 +180,30 @@ struct Raster: Sendable {
     }
 }
 
+enum FilmFrameFormat:String,CaseIterable,Codable,Sendable {
+    case full35="135", half35="135_half", medium645="120_645", square="120_6x6"
+    case medium67="120_6x7", medium68="120_6x8", medium69="120_6x9"
+    case xpan="135_xpan", panoramic612="120_6x12", panoramic617="120_6x17"
+    var title:String{
+        switch self{
+        case .full35:return "135 · 全幅"
+        case .half35:return "135 · 半格"
+        case .medium645:return "120 · 645"
+        case .square:return "120 · 6×6"
+        case .medium67:return "120 · 6×7"
+        case .medium68:return "120 · 6×8"
+        case .medium69:return "120 · 6×9"
+        case .xpan:return "135 · XPan"
+        case .panoramic612:return "120 · 6×12"
+        case .panoramic617:return "120 · 6×17"
+        }
+    }
+}
+struct FilmFrame:Equatable,Codable,Sendable {
+    var format:FilmFrameFormat
+    var fog=0.0
+    var leaks=0.0
+}
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -194,6 +218,28 @@ struct Recipe: Equatable, Codable, Sendable {
     var fast = true
     var grain = false
     var autoExposure = true
+    // Optional field keeps existing Studio Looks / Projects v1 decodable.
+    var frame:FilmFrame? = nil
+
+    func withNativeOptions<T>(_ body: (inout AROptions)->T)->T{
+        var opts=AROptions();ar_default_options(&opts)
+        opts.film_ev=Float(filmEV);opts.print_ev=Float(paperEV)
+        opts.halation_amount=Float(halo);opts.headroom_ev=Float(headroom)
+        opts.fast=fast ? 1:0;opts.grain=grain ? 1:0;opts.auto_exposure=autoExposure ? 1:0
+        opts.camera_highlights=Float(highlights);opts.camera_shadows=Float(shadows)
+        opts.camera_whites=Float(whites);opts.camera_blacks=Float(blacks)
+        opts.frame_fog=Float(frame?.fog ?? 0);opts.frame_leaks=Float(frame?.leaks ?? 0)
+        return film.withCString { film in
+            opts.film_id=film
+            return paperID.withCString{paper in
+                opts.print_id=paper
+                return (frame?.format.rawValue ?? "").withCString{edge in
+                    opts.frame_format=edge
+                    return body(&opts)
+                }
+            }
+        }
+    }
 }
 
 final class CancellationFlag: @unchecked Sendable {
@@ -209,9 +255,17 @@ final class NativeRaw: @unchecked Sendable {
     deinit{ar_linear_raw_destroy(pointer)}
 }
 extension Raster{
-    static func fromNative(_ image:ARImage) throws -> Raster{
-        guard let pointer=image.rgba,image.width>0,image.height>0 else{throw StudioError.invalidImage}
-        return Raster(pixels:Data(bytes:pointer,count:image.byte_count),width:Int(image.width),height:Int(image.height))
+    // ARImage's successful buffer is malloc-owned. Transfer ownership to
+    // Foundation instead of retaining a second full RGBA copy. All callers
+    // continue to defer ar_image_free, which now sees an empty descriptor.
+    static func takeNative(_ image:inout ARImage) throws -> Raster{
+        let w=Int(image.width),h=Int(image.height)
+        guard let pointer=image.rgba,w>0,h>0,w<=24_000_000/h,
+              image.byte_count==w*h*4 else{throw StudioError.invalidImage}
+        let storage=Data(bytesNoCopy:UnsafeMutableRawPointer(pointer),
+                         count:image.byte_count,deallocator:.free)
+        image=ARImage()
+        return Raster(pixels:storage,width:w,height:h)
     }
     static func isRawData(_ data:Data)->Bool{
         guard let source=CGImageSourceCreateWithData(data as CFData,nil),
@@ -238,43 +292,28 @@ actor NativeRenderer {
     }
 
     private func renderNow(_ input: Raster, recipe: Recipe, flag: CancellationFlag) throws -> Raster {
-        var opts = AROptions()
-        ar_default_options(&opts)
-        opts.film_ev=Float(recipe.filmEV)
-        opts.print_ev=Float(recipe.paperEV)
-        opts.halation_amount=Float(recipe.halo)
-        opts.headroom_ev=Float(recipe.headroom)
-        opts.fast=recipe.fast ? 1:0
-        opts.grain=recipe.grain ? 1:0
-        opts.auto_exposure=recipe.autoExposure ? 1:0
-        opts.camera_highlights=Float(recipe.highlights);opts.camera_shadows=Float(recipe.shadows)
-        opts.camera_whites=Float(recipe.whites);opts.camera_blacks=Float(recipe.blacks)
         var image = ARImage()
-        let result: Int32 = recipe.film.withCString { film in
-            opts.film_id=film
-            return recipe.paperID.withCString{paper in
-                opts.print_id=paper
-                if case let .linear(frame)? = input.jpegInput {
-                    return frame.withRGB { rgb in
-                        ar_render_linear_romm(context, rgb.baseAddress, rgb.count,
-                                              Int32(input.width), Int32(input.height), &opts, flag.pointer, &image)
-                    }
+        let result: Int32 = recipe.withNativeOptions{opts in
+            if case let .linear(frame)? = input.jpegInput {
+                return frame.withRGB { rgb in
+                    ar_render_linear_romm(context, rgb.baseAddress, rgb.count,
+                                          Int32(input.width), Int32(input.height), &opts, flag.pointer, &image)
                 }
-                return input.pixels.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
-                    if case .srgb? = input.jpegInput {
-                        return ar_render_jpeg_srgb(context, raw.bindMemory(to: UInt8.self).baseAddress,
-                                                   input.pixels.count, Int32(input.width), Int32(input.height),
-                                                   &opts, flag.pointer, &image)
-                    }
-                    return ar_render(context,raw.bindMemory(to: UInt8.self).baseAddress,input.pixels.count,
-                              Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
+            }
+            return input.pixels.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
+                if case .srgb? = input.jpegInput {
+                    return ar_render_jpeg_srgb(context, raw.bindMemory(to: UInt8.self).baseAddress,
+                                               input.pixels.count, Int32(input.width), Int32(input.height),
+                                               &opts, flag.pointer, &image)
                 }
+                return ar_render(context,raw.bindMemory(to: UInt8.self).baseAddress,input.pixels.count,
+                          Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
             }
         }
         defer { ar_image_free(&image) }
         if result == 7 { throw CancellationError() }
         guard result == 0 else { throw StudioError.native(String(cString:ar_last_error())) }
-        return try Raster.fromNative(image)
+        return try Raster.takeNative(&image)
     }
 
     nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int) async throws -> NativeRaw {
@@ -330,7 +369,7 @@ actor NativeRenderer {
         let rc=ar_linear_raw_reference(raw.pointer,flag.pointer,&result)
         if rc==7{throw CancellationError()}
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
-        return try Raster.fromNative(result)
+        return try Raster.takeNative(&result)
     }
     nonisolated func renderRaw(_ raw:NativeRaw,recipe:Recipe)async throws->Raster{
         let flag=CancellationFlag()
@@ -339,22 +378,12 @@ actor NativeRenderer {
         },onCancel:{flag.stop()})
     }
     private func renderRawNow(_ raw:NativeRaw,recipe:Recipe,flag:CancellationFlag)throws->Raster{
-        var opts=AROptions();ar_default_options(&opts)
-        opts.film_ev=Float(recipe.filmEV);opts.print_ev=Float(recipe.paperEV)
-        opts.halation_amount=Float(recipe.halo);opts.headroom_ev=Float(recipe.headroom)
-        opts.fast=recipe.fast ? 1:0;opts.grain=recipe.grain ? 1:0;opts.auto_exposure=recipe.autoExposure ? 1:0
-        opts.camera_highlights=Float(recipe.highlights);opts.camera_shadows=Float(recipe.shadows)
-        opts.camera_whites=Float(recipe.whites);opts.camera_blacks=Float(recipe.blacks)
         var result=ARImage();defer{ar_image_free(&result)}
-        let rc=recipe.film.withCString{film in
-            opts.film_id=film
-            return recipe.paperID.withCString{paper in
-                opts.print_id=paper
-                return ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
-            }
+        let rc=recipe.withNativeOptions{opts in
+            ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
         }
         if rc==7{throw CancellationError()}
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
-        return try Raster.fromNative(result)
+        return try Raster.takeNative(&result)
     }
 }

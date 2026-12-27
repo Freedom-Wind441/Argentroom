@@ -203,7 +203,7 @@ class SpCameraBenchUiTest {
 
     private fun control(id: Int) = compose.onNodeWithContentDescription(app.getString(id))
 
-    @Test fun pressReviewsDuringDevelopmentThenLongPressEditsTheFinishedOriginal() {
+    @Test fun longPressReviewsAndShortTapUsesExternalPreviewAfterDevelopment() {
         mount()
         control(R.string.spcam_latest).assertIsNotEnabled()
         compose.runOnIdle { shots = 1 }
@@ -232,7 +232,7 @@ class SpCameraBenchUiTest {
             assertEquals(1, shots)
             assertEquals(0, dismissals)
         }
-        control(R.string.spcam_latest).performTouchInput { longClick() }
+        control(R.string.spcam_latest).performClick()
         compose.runOnIdle { assertFalse(reviewing); assertEquals(1, dismissals) }
     }
 
@@ -241,7 +241,7 @@ class SpCameraBenchUiTest {
         shots = 1
         printReady = true
         mount()
-        control(R.string.spcam_latest).performClick()
+        control(R.string.spcam_latest).performTouchInput { longClick() }
         compose.onNodeWithText(app.getString(R.string.camera_drive_print_thumb)).assertIsDisplayed().assertIsSelected()
         compose.onNodeWithText(app.getString(R.string.camera_drive_camera_thumb)).assertIsDisplayed().performClick().assertIsSelected()
         compose.onRoot().performTouchInput { click(Offset(6f, centerY)) }

@@ -38,6 +38,7 @@ enum class WhiteBalanceMode {
     Daylight,  // 'daylight' -> LibRaw daylight base, no adaptation
     Tungsten,  // 'tungsten' -> adapt 2850 K -> 6504 K, tint = 1.0
     Custom,    // 'custom'   -> adapt <temperature> K -> 6504 K, tint = <tint>
+    CalibratedAsShot,  // Explicit experimental DNG indoor calibration; legacy fallback.
 };
 
 struct DecodeOptions {

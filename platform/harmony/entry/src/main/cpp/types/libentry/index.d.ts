@@ -12,6 +12,9 @@ export interface Recipe {
   fast: boolean;
   grain: boolean;
   autoExposure: boolean;
+  frameFormat?: string;
+  frameFog?: number;
+  frameLeaks?: number;
 }
 export interface RenderResult {
   rgba: ArrayBuffer;
@@ -29,6 +32,6 @@ export interface RenderResult {
 export const configure: (assetDir: string) => boolean;
 export const cancel: () => void;
 export const releasePreview: () => boolean;
-export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe) => Promise<RenderResult>;
+export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
   admittedBytes: number, recipe: Recipe, includeReference?: boolean) => Promise<RenderResult>;

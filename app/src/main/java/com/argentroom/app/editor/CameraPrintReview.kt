@@ -64,8 +64,13 @@ internal suspend fun reviewCameraPrint(
                 val target = original ?: return null
                 if (!isCurrent()) return null
                 val verified = withContext(io) {
-                    val latest = CameraPrintLedger(context).lookup(imported.source, isCurrent)
-                    if (latest?.original != target || !isCurrent()) return@withContext null
+                    val ledger = CameraPrintLedger(context)
+                    val incoming = SharedSourceCopies.originOf(imported.source) ?: imported.source
+                    val latest = ledger.lookupSelection(imported.source, incoming, isCurrent)
+                        ?: return@withContext null
+                    if (latest.original != target || !isCurrent()) return@withContext null
+                    ledger.restoreMissingVersion(latest)
+                    if (!isCurrent()) return@withContext null
                     SharedSourceCopies.Imported(
                         target, readSourceMetadata(context.contentResolver, target),
                         copied = false, copyFailed = false,

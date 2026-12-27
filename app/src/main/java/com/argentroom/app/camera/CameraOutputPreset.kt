@@ -6,6 +6,7 @@ import com.argentroom.app.look.FrameSpec
 import com.argentroom.app.look.OperationalParamLimits
 import com.argentroom.app.look.ParamsState
 import com.argentroom.engine.FilmEdgeParams
+import com.argentroom.libraw.WhiteBalance
 import org.json.JSONObject
 
 internal enum class CameraStamp { NONE, DATE, DATA, BOTH }
@@ -25,6 +26,9 @@ internal data class CameraOutputPreset(
     val frameSeed: Int = 1,
     val preserveComposition: Boolean = true,
     val reconstructJpegHdr: Boolean = false,
+    val rawWhiteBalance: WhiteBalance = WhiteBalance.AS_SHOT,
+    val rawTemperature: Float = 5500f,
+    val rawTint: Float = 1f,
 ) {
     val canStamp: Boolean get() = !filmEdge || format in stampFormats
 
@@ -51,6 +55,11 @@ internal data class CameraOutputPreset(
             dateStyle = if (nativeData && !date) "data" else if (dotDate) "dots" else "lcd",
             dateWithData = nativeData && date,
         )
+        // These parameters are consumed only by SourceKind.RAW. Captured JPEG
+        // already has vendor white balance and must not be balanced again.
+        state.rawWhiteBalance = rawWhiteBalance
+        state.rawTemperature = rawTemperature
+        state.rawTint = rawTint
         state.dateStampActive = false
         halation?.let { state.halHalationAmount = it }
         headroomEv?.let { state.halationHeadroomEv = it }
@@ -62,6 +71,7 @@ internal data class CameraOutputPreset(
         leaks in OperationalParamLimits.FILM_EDGE_AMOUNT && frameSeed in 1..999999 &&
         (halation == null || halation in 0f..4f) &&
         (headroomEv == null || headroomEv in OperationalParamLimits.HALATION_HEADROOM_EV) &&
+        rawTemperature in 1000f..12000f && rawTint in .2f..1.8f &&
         (canStamp || stamp == CameraStamp.NONE)
 
     fun encode(): JSONObject = JSONObject().apply {
@@ -71,6 +81,9 @@ internal data class CameraOutputPreset(
         put("stamp", stamp.name); put("dotDate", dotDate); put("frameSeed", frameSeed)
         put("preserveComposition", preserveComposition)
         if (reconstructJpegHdr) put("reconstructJpegHdr", true)
+        if (rawWhiteBalance != WhiteBalance.AS_SHOT) put("rawWhiteBalance", rawWhiteBalance.name)
+        if (rawTemperature != 5500f) put("rawTemperature", rawTemperature.toDouble())
+        if (rawTint != 1f) put("rawTint", rawTint.toDouble())
         put("halation", halation?.toDouble() ?: JSONObject.NULL)
         put("headroomEv", headroomEv?.toDouble() ?: JSONObject.NULL)
     }
@@ -92,6 +105,9 @@ internal data class CameraOutputPreset(
                 optionalFloat("halation"), optionalFloat("headroomEv"), value.getInt("frameSeed"),
                 value.optBoolean("preserveComposition", legacyPreserveComposition),
                 value.optBoolean("reconstructJpegHdr", false),
+                WhiteBalance.valueOf(value.optString("rawWhiteBalance", WhiteBalance.AS_SHOT.name)),
+                value.optDouble("rawTemperature", 5500.0).toFloat(),
+                value.optDouble("rawTint", 1.0).toFloat(),
             ).takeIf { it.valid() }
         }.getOrNull()
     }

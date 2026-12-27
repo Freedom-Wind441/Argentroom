@@ -253,6 +253,7 @@ internal suspend fun savePreparedToGallery(
     onCommitted: (Uri?) -> Unit = {},
     onStaged: (File, Long, String) -> Unit = { _, _, _ -> },
     onPrepared: ((Long, String) -> Unit)? = null,
+    onReserved: (Uri) -> Unit = {},
 ): Uri {
     descriptor.requireExportable(Build.VERSION.SDK_INT)
     require(descriptor.encoder == OutputEncoder.ANDROID_BITMAP_PNG ||
@@ -360,6 +361,7 @@ internal suspend fun savePreparedToGallery(
             format.mime,
             isCancelled,
             onCommitted,
+            onReserved,
         )
         onStaged(artifact.file, artifact.length, artifact.sha256)
         return published
@@ -412,6 +414,8 @@ suspend fun saveSimResultAsTiff(
      * is internal.
      */
     onStaged: (File, Long, String) -> Unit = { _, _, _ -> },
+    onPrepared: ((Long, String) -> Unit)? = null,
+    onReserved: (Uri) -> Unit = {},
 ): Uri {
     require(descriptor.encoder == OutputEncoder.NATIVE_TIFF_UINT16 ||
         descriptor.encoder == OutputEncoder.NATIVE_TIFF_FLOAT32) {
@@ -484,6 +488,7 @@ suspend fun saveSimResultAsTiff(
         ensureExportActive()
         val isCancelled = { exportJob?.isActive == false }
         val artifact = EncodedArtifact.fromCompletedFile(tmpFile, encodedBytes, isCancelled)
+        onPrepared?.invoke(artifact.length, artifact.sha256)
         val published = publishStagedToGallery(
             ctx,
             artifact,
@@ -491,6 +496,7 @@ suspend fun saveSimResultAsTiff(
             descriptor.format.mime,
             isCancelled,
             onCommitted,
+            onReserved,
         )
         onStaged(artifact.file, artifact.length, artifact.sha256)
         return published
@@ -516,14 +522,15 @@ internal fun publishCachedExport(
     mime: String,
     isCancelled: () -> Boolean = { false },
     onCommitted: (Uri?) -> Unit = {},
-): Uri = publishStagedToGallery(
-    ctx,
-    EncodedArtifact(entry.payload, entry.bytes, entry.sha256),
-    displayName,
-    mime,
-    isCancelled,
-    onCommitted,
-)
+    onPrepared: ((Long, String) -> Unit)? = null,
+    onReserved: (Uri) -> Unit = {},
+): Uri {
+    onPrepared?.invoke(entry.bytes, entry.sha256)
+    return publishStagedToGallery(
+        ctx, EncodedArtifact(entry.payload, entry.bytes, entry.sha256),
+        displayName, mime, isCancelled, onCommitted, onReserved,
+    )
+}
 
 /** Publish one already-encoded, verified stage through the shared transaction path. */
 private fun publishStagedToGallery(
@@ -533,11 +540,13 @@ private fun publishStagedToGallery(
     mime: String,
     isCancelled: () -> Boolean = { false },
     onCommitted: (Uri?) -> Unit = {},
+    onReserved: (Uri) -> Unit = {},
 ): Uri {
     // The container already exists here. Cache hits enter directly; they do not encode.
     ExportWorkRuntime.reportStage(ExportStage.PUBLISH)
     val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        publishStagedImage(ctx, artifact, name, mime, isCancelled, onPublished = onCommitted)
+        publishStagedImage(ctx, artifact, name, mime, isCancelled,
+            onReserved = onReserved, onPublished = onCommitted)
     } else {
         publishLegacyArtifact(ctx, artifact, name, mime, isCancelled, onCommitted)
     }
@@ -787,6 +796,8 @@ suspend fun saveSimResultAsPng16(
      * is internal.
      */
     onStaged: (File, Long, String) -> Unit = { _, _, _ -> },
+    onPrepared: ((Long, String) -> Unit)? = null,
+    onReserved: (Uri) -> Unit = {},
 ): Uri {
     require(descriptor.encoder == OutputEncoder.NATIVE_PNG16 &&
         descriptor.quantizer == OutputQuantizer.UINT16_ROUND_CLAMP) {
@@ -838,6 +849,7 @@ suspend fun saveSimResultAsPng16(
         val name = "${displayName ?: defaultExportBaseName(System.currentTimeMillis())}.png"
         val isCancelled = { exportJob?.isActive == false }
         val artifact = EncodedArtifact.fromCompletedFile(tmpFile, encodedBytes, isCancelled)
+        onPrepared?.invoke(artifact.length, artifact.sha256)
         val published = publishStagedToGallery(
             ctx,
             artifact,
@@ -845,6 +857,7 @@ suspend fun saveSimResultAsPng16(
             descriptor.format.mime,
             isCancelled,
             onCommitted,
+            onReserved,
         )
         onStaged(artifact.file, artifact.length, artifact.sha256)
         return published

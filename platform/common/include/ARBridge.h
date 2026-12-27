@@ -25,6 +25,11 @@ typedef struct {
     float camera_shadows;
     float camera_whites;
     float camera_blacks;
+    // Empty disables film edge and preserves existing recipes byte-for-byte.
+    // Real physical overscan, upright source fit, no implicit crop.
+    const char* frame_format;
+    float frame_fog;             /* 0..4 */
+    float frame_leaks;           /* 0..4 */
 } AROptions;
 
 typedef struct {
@@ -63,6 +68,12 @@ int32_t ar_render_linear_romm(ARContext* context, const float* rgb, size_t float
 int32_t ar_render_jpeg_srgb(ARContext* context, const uint8_t* rgba, size_t byte_count,
                             int32_t width, int32_t height, const AROptions* options,
                             ARCancel* cancel, ARImage* output);
+/* Known standard encoded JPEG pixel coordinates, NOT an arbitrary ICC guess.
+ * 1 = sRGB, 2 = Display P3, 3 = Adobe RGB (1998). The platform must obtain the
+ * actual colourspace of its decoded bytes. No early clipping to sRGB. */
+int32_t ar_render_jpeg_color(ARContext* context, const uint8_t* rgba, size_t byte_count,
+                             int32_t width, int32_t height, int32_t encoding,
+                             const AROptions* options, ARCancel* cancel, ARImage* output);
 typedef struct {
     int32_t width, height;       /* actual decoded dimensions before pixel ceiling */
     int32_t effective_bits, processed_bits;

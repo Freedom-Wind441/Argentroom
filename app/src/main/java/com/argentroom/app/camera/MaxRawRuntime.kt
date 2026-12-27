@@ -54,6 +54,9 @@ internal object MaxRawRuntime {
         if (current != null || !size.valid || focalMm <= 0f || !focalMm.isFinite()) return false
         val snapshot = recipe.shotSettings ?: return false
         val app = context.applicationContext
+        // Freeze once for BOTH the private admission and successful queue.
+        val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
+            checkRawMeter = false)
         val owner = Flight()
         current = owner
         mutableBusy.value = true // Compose disposes its CameraX use cases.
@@ -80,20 +83,24 @@ internal object MaxRawRuntime {
                 }
                 if (owner.cancelled.get()) return@launch
                 val manager = app.getSystemService(CameraManager::class.java) ?: error("no_camera_manager")
-                if (size !in MaxRawCapture.probe(manager,logicalId).choices) error("max_mode_unavailable")
+                val catalog = MaxRawCapture.probe(manager,logicalId)
+                if (size !in catalog.choices) error("max_mode_unavailable")
+                val reserveBytes = catalog.reserveBytes(size)
                 val capture = withContext(ProcessDispatchers.io) {
                     val memory = app.getSystemService(ActivityManager::class.java) ?: error("memory_unknown")
                     val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
                     // The raw buffers are admitted in the same process budget;
                     // keep a separate system margin for HAL allocations and the
                     // eventual developer, rather than relying on free disk alone.
-                    if (info.lowMemory || info.availMem - info.threshold - 512L*1024*1024 < size.reserveBytes)
+                    if (info.lowMemory || info.availMem - info.threshold - 512L*1024*1024 < reserveBytes)
                         error("memory")
                     AppMemoryBudget.configure(app)
-                    reservation = JvmMemoryReservation.acquire(size.reserveBytes, MemoryBudgetStage.DECODE)
+                    reservation = JvmMemoryReservation.acquire(reserveBytes, MemoryBudgetStage.DECODE)
                     SpCameraStorage.newCapture(app).also {
                         if (it.dng.parentFile?.usableSpace?.let { free -> free >= size.diskBytes } != true)
                             error("storage")
+                        it.recordShutter(SpCameraDevelop.shutterRequest(frozen, useDng = true, appOnly = appOnly,
+                            dedicatedRawOnly = true))
                     }
                 }
                 target = capture
@@ -115,8 +122,6 @@ internal object MaxRawRuntime {
                 // Release capturing memory BEFORE a queued full RAW develop.
                 reservation?.close(); reservation = null
                 if (result?.saved != null && result.saved == capture.dng.absoluteFile && capture.dng.length() > 0L) {
-                    val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
-                        checkRawMeter = false)
                     submitted = withContext(ProcessDispatchers.io) {
                         SpCameraDevelop.submit(app, capture, frozen, useDng = true, appOnly = appOnly,
                             dedicatedRawOnly = true) != null
@@ -146,6 +151,7 @@ internal object MaxRawRuntime {
                     if (!submitted) target?.takeIf { it.dng.isFile && it.dng.length() > 0L }?.let {
                         withContext(ProcessDispatchers.io) { runCatching { it.retainDngOnly() } }
                     }
+                    if (!submitted) target?.let { withContext(ProcessDispatchers.io) { it.discardUncapturedShutter() } }
                 } finally {
                     if (current === owner) {
                         current = null

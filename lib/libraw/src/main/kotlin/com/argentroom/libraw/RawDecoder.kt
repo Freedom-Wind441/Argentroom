@@ -41,7 +41,9 @@ enum class WhiteBalance(val nativeMode: Int) {
     AS_SHOT(0),
     DAYLIGHT(1),
     TUNGSTEN(2),
-    CUSTOM(3);
+    CUSTOM(3),
+    /** Explicit indoor DNG dual-illuminant calibration; unsupported files use original as-shot. */
+    CALIBRATED_AS_SHOT(4);
 
     companion object {
         /** Custom white balance from a colour temperature (K) and green tint. */

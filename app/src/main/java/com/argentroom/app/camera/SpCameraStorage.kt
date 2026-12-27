@@ -55,6 +55,13 @@ internal object SpCameraStorage {
         return capture
     }
 
+    /** Only an exact retained URI can recover its own original shutter recipe. */
+    fun retainedShutter(context: Context, uri: Uri): SpCameraCaptureFiles.Request? {
+        if (!isRetainedOriginal(context, uri)) return null
+        val stem = uri.lastPathSegment?.substringBeforeLast('.') ?: return null
+        return SpCameraCaptureFiles(directory(context), stem).readShutter()
+    }
+
     fun previousCaptures(context: Context, beforeMillis: Long): List<SpCameraCaptureFiles> =
         SpCameraCaptureFiles.previousCaptures(directory(context), PREFIX, beforeMillis)
 

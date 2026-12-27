@@ -56,11 +56,15 @@ is implied.
   individual drag packets. Coalesced zoom acknowledgements do not discard
   the preceding pinch distance. Do not compare a clipped JPEG to unprocessed
   sensor data as if the same photons were arriving at the print stage.
-- A supported rear lens may bind RAW + JPEG. Prefer DNG only for acknowledged
-  1× framing and a usable pair. Zoomed framing uses JPEG rather than replacing
-  a crop with the full sensor. RAW setup or development failure can fall
-  back to JPEG. Front captures use JPEG. Device support is not inferred from
-  a model name; no physical device result is implied here.
+- A supported rear lens may bind RAW + JPEG. Use a valid DNG only after
+  confirmed physical-camera identity and framing: the fixed full sensor can
+  be cropped in the linear domain for settled digital zoom. Unknown geometry,
+  RAW setup or decode failure uses the same-shot, already framed JPEG, while
+  retaining a valid DNG when available. Front captures use JPEG. A separately
+  selected experimental Camera2 maximum RAW route requires the actual public
+  capabilities, regular Bayer output, same-frame metadata and resource checks;
+  ordinary capture remains default. Device support is not inferred from a
+  model name; no physical-device maximum pixel count is implied here.
 - A tap, the hardware camera/volume key release and a self-timer use the
   same readiness check: foreground, working stream, open camera, no
   outstanding exposure/zoom change, no current write and fewer than eight
@@ -171,21 +175,20 @@ from the active camera, not hard-coded lens names. One unit of the drag scale
 corresponds to a ratio, not a fixed addition to zoom. A ratchet marks crossings;
 continuous events are coalesced once per display frame plus a final drain.
 The transient gesture target is not a claim about the lens. The resting
-readout follows CameraX. Only settled, acknowledged 1× framing can select RAW.
+readout follows actual Camera2/CameraX optics and confirmed framing. A fixed
+sensor's acknowledged digital zoom can develop its real linear RAW crop.
 Existing pinch-to-zoom is independent of the scale's pointer target.
 
-Tap a retained frame for the editor. While development is pending, a tap
-opens an existing preview instead; without pixels it reports the pending
-job. It never opens the editor automatically when the job finishes. Hold
-the frame for an in-place light table if a preview exists. The two tabs show the oriented camera JPEG
-thumbnail and the developed thumbnail **for that same exposure**, when
-available. These are small previews, not the DNG or full-size proofs. A tab
-without pixels stays disabled. Each fits independently: a print may be
-square, an original may be uncropped, or RAW framing may differ. There is
-no simulated wipe, export, database write or extra decode on entry. Closing
-returns to the same finder. A change of exposure ID, camera session or
-foreground state clears review. The shutter, timer, sensor controls and
-hardware-trigger path cannot initiate capture behind it.
+Tap the recent frame to review its real saved print in an available system
+photo viewer. If no suitable viewer responds, the Camera presents a read-only
+preview or the truthful pending state; it never opens the editor automatically.
+Hold the frame to deliberately open a light table or original-edit action.
+The original proof is identified as the actual decoded RAW view or the same-shot
+camera JPEG, not an enlarged tiny thumbnail; the second tab is the developed
+print for the same exposure. A tab without pixels stays unavailable. Each
+fits its own actual geometry. Closing returns to the same finder; safely
+rebind the lens and restore the supported zoom/exposure on return. The
+shutter and timer cannot trigger behind a review.
 
 The status stays with the photo: queued, developing, ready (even when the
 print preview is missing), not developed, or kept in the app. If a private
@@ -197,9 +200,7 @@ An original that could not be retained still uses temporary-file recovery
 via the finder thumbnail. Reviewing a frame does not dismiss a failure
 notice for a different exposure.
 
-长按最近一张，可在同一页查看显影进度和结果。显影时如果已有预览，轻点也能
-查看。显影缩略图缺失不代表显影失败。原片保留后可直接点“编辑原片”，不对已
-显影的照片再套一次胶片。
+轻点相机左下角最近一张，打开系统原生相册/图片查看器；没有适用查看器时在应用内只读回看。长按才进入原片对照或明确的「编辑原片」入口。显影缩略图缺失不代表显影失败；回到相机时根据实际镜头能力恢复倍率和曝光。编辑以真实保留的 DNG 或 JPEG 为起点，不对已显影的照片再套一次胶片。
 
 The light table is optional, never an automatic interruption. Reduced
 motion removes its lift and crossfade. Test fixtures validate the Compose
@@ -210,8 +211,8 @@ focus, exposure latency, thumbnail delivery, haptics or physical lens changes.
 
 The exposure's source label follows the **retained** file, not the RAW preference
 or a requested camera mode. For example, a RAW+JPEG session can develop a
-JPEG because of zoom or a RAW decode failure. The capture tab always shows
-the companion JPEG, not a RAW rendering.
+JPEG because of zoom or a RAW decode failure. The capture tab identifies a real RAW linear proof when available, or the
+companion camera JPEG; a JPEG is never presented as a RAW rendering.
 
 A magnifier and **100%** appear over an eligible print. Tap a point in that
 print to inspect the corresponding region of the saved JPEG; the accessibility
@@ -224,7 +225,7 @@ A second tap or Back returns to the contact sheet. The 100% inspection is
 separate from the finder's square **1:1** crop.
 
 成片标签中的 DNG 或 JPEG 是实际用于显影的原片格式，不是“优先 RAW”的开关值。
-拍摄缩略图始终来自相机 JPEG。看到放大镜和 **100%** 时，轻点成片中的一个位置，
+拍摄缩略图明确区分真实 RAW 线性预览和同快门 JPEG，不把已显影版当作原片。看到放大镜和 **100%** 时，轻点成片中的一个位置，
 可按原像素查看该处细节；再点一次或返回即可查看全图。缩略图不能用来判断成片锐度。
 若成片被替换、无权读取或无法核对，不会拿放大的缩略图顶替。
 
@@ -234,27 +235,33 @@ separate from the finder's square **1:1** crop.
 菜单也保留网格和水平仪。标记表示按当前取景将优先尝试的来源，**不是**成片承诺。
 若大字体下显示网格图标，也可通过该按钮打开同一菜单。
 
-- 优先 RAW：只有已确认的 1× 取景尝试 DNG。变焦、取景倍率仍在变化、DNG 读取失败时可改用 JPEG，避免把整张传感器图误当作变焦构图。
+- 优先 RAW：只有已确认物理镜头和实际取景的 DNG 才进入 RAW 显影。固定视场可先取完整原生 RAW，再按已确认数字倍率在线性域裁切。未知取景、读取失败或实际镜头不匹配时用同快门已构图 JPEG，保留有效 DNG，不插值冒充像素。
+- 实验性的最高原生 RAW：在设备公开真实 Camera2 最大 Bayer RAW、同帧元数据和资源条件支持时才手选。正常 CameraX 捕获仍是默认；设备标称分辨率不等于实际已验证的最高捕获像素。
+- 出片预设中的 RAW 场景白平衡只作用于快门后的 RAW 显影。可选择原拍摄时、日光、钨丝灯、自定，或手选兼容 DNG 的室内输入标定实验；已有 JPEG 保留相机白平衡，默认和历史配方不变。
 - 相机 JPEG：使用 CameraX 提供的 JPEG 作底片。它已经过设备处理，但不等于厂商自带相机的算法或 HDR。
 - 切换原片来源可能重新连接相机。确认构图和曝光后再拍。切换不会改动已拍照片，也不会更换胶片。按住缩略图查看实际显影来源。
 
 ## 从成片回到底片
 
-- 想调胶片、曝光、印片或方画幅，优先从相机缩略图或私有胶卷进入。编辑对象是保留的 DNG 或相机 JPEG，配方单独保存在本机。修改、撤销、重做都以原片为起点，不改写原片。
+- 想调胶片、曝光、印片或方画幅，长按相机缩略图或从图库打开「原片库」。编辑对象是保留的 DNG 或相机 JPEG，配方单独保存在本机。修改、撤销、重做都以原片为起点，不改写原片。
+- 原片库支持按 RAW/JPEG 筛选、显示存储占用及复制原始文件并核验 SHA-256。原片不自动删除；卸载或清除应用数据会移除私有原片。复制原片仅复制源文件，不含完整配方或成片关系。
 - 从图库、系统选图或分享打开一张本机可核实的显影成片，先看到成片预览。选「编辑原片」会打开对应原片和**当前**配方。如果后来调过参数，不会悄悄覆盖成拍摄时的值。只有明确选「将成片作为新图再处理」，成片才会作为新输入。
-- 原片缺失、配方被清除或同一成片对应多张原片或多份拍摄配方时，不猜测。仍可查看成片，也可明确选择重新处理。仅查看或返回不会对它二次显影。
+- 原片缺失、配方明确被清除或同一成片对应多张原片或多份不明确配方时，不猜测。只在已核实原片和对应版本配方仍存在且未明确重置时恢复。仍可查看成片，也可明确选择重新处理；仅查看或返回不会对它二次显影。
 - 从同一系统相册地址打开一张已登记的成片，即使系统隐藏了 GPS、行内容被替换或大小不明，也只会提示查看，不会仅凭相册编号找回底片。
-- 这不是可随图带走的 XMP。公开照片里不增加内部标识或配方。本机索引不参与备份。清除数据、换机、较早版本导出的旧照片、从其他地址打开且第三方重编码、系统隐去位置导致字节变化或提供方不报告大小时，可能无法识别，仍按普通导入处理。批量套用和另存的照片不在自动关联范围。
+- 这不是可随图带走的 XMP。公开照片里不增加内部标识或配方。本机索引不参与备份。清除数据、换机、较早版本导出的旧照片、从其他地址打开且第三方重编码、系统隐去位置导致字节变化或提供方不报告大小时，可能无法识别，仍按普通导入处理。未明确建立经核实关联的其他批量套用或普通另存照片不在自动关联范围。
 
 ### Private print receipts
 
 The local index is restricted to **camera-developed prints**. It contains hashes
 and the internal negative name, no pixels. Before publication, the encoder already
 has the final byte count and SHA-256 (including published EXIF). Reserve a
-binding to the intended negative and recipe there. A serial background worker
-seals it only after success, retention and sidecar save. An interrupted reservation
-or an ambiguous binding permits review, not automatic selection. This intentionally
-favours missing a link over editing the wrong exposure.
+binding to the intended retained original, its verified bytes and the frozen
+recipe there. Before any public row is committed, its unique stable MediaStore
+URI and pending receipt are made durable. An interrupted publication can be
+reconciled only when the recorded public row is actually published, its bytes
+match the print receipt, and the retained negative still matches. Ambiguous or
+changed data permits review but never guessing a different negative. This
+intentionally favours missing a link over editing the wrong exposure.
 
 A JPEG from the **RAW / Files** system document picker goes through the same
 review as a Photo Picker or gallery open. Only the image-only picker can supply

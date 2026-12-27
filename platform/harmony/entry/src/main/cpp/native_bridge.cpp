@@ -40,9 +40,9 @@ Session state;
 struct Task {
     napi_deferred deferred=nullptr;
     napi_async_work work=nullptr;
-    std::string assets,film,paper,path,scratch;
+    std::string assets,film,paper,frame,path,scratch;
     std::vector<uint8_t> rgba;
-    int w=0,h=0,cap=0;
+    int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0;
     bool raw=false,proxy=false,includeReference=true,success=false;
     AROptions options{};
@@ -83,6 +83,15 @@ void recipe(napi_env e,napi_value v,Task& t){
     t.options.fast=boolean(e,prop(e,v,"fast"));
     t.options.grain=boolean(e,prop(e,v,"grain"));
     t.options.auto_exposure=boolean(e,prop(e,v,"autoExposure"));
+    bool hasFrame=false;AR_NAPI(napi_has_named_property(e,v,"frameFormat",&hasFrame));
+    if(hasFrame){
+        t.frame=str(e,prop(e,v,"frameFormat"),true);
+        if(!t.frame.empty()){
+            t.options.frame_format=t.frame.c_str();
+            t.options.frame_fog=float(num(e,prop(e,v,"frameFog")));
+            t.options.frame_leaks=float(num(e,prop(e,v,"frameLeaks")));
+        }
+    }
 }
 struct Fd { int fd; ~Fd(){if(fd>=0)close(fd);} };
 void execute(napi_env,void* data){
@@ -102,10 +111,13 @@ void execute(napi_env,void* data){
             state.engine=Engine(p,ar_destroy);state.loadedAssets=t.assets;
         }
         t.options.film_id=t.film.c_str();t.options.print_id=t.paper.empty()?nullptr:t.paper.c_str();
+        t.options.frame_format=t.frame.empty()?nullptr:t.frame.c_str();
         int rc=0;
         if(!t.raw){
             state.preview.reset();state.cachedPath.clear();
-            rc=ar_render(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.output);
+            rc=t.encoding ? ar_render_jpeg_color(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,t.encoding,
+                    &t.options,t.cancel.get(),&t.output)
+                : ar_render(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.output);
             t.info.width=t.w;t.info.height=t.h;
         }else{
             Raw decoded;
@@ -214,12 +226,13 @@ napi_value releasePreview(napi_env e,napi_callback_info){
 }
 napi_value rgba(napi_env e,napi_callback_info info){
     try{
-        size_t n=4;napi_value a[4];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
-        if(n!=4)throw std::runtime_error("expected RGBA, width, height, recipe");
+        size_t n=5;napi_value a[5];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n!=4&&n!=5)throw std::runtime_error("expected RGBA, width, height, recipe and optional colour encoding");
         auto t=std::make_unique<Task>();t->w=integer(e,a[1],1,16000);t->h=integer(e,a[2],1,16000);
         size_t length=0;void* buffer=nullptr;AR_NAPI(napi_get_arraybuffer_info(e,a[0],&buffer,&length));
         if(uint64_t(t->w)*t->h>24'000'000||uint64_t(t->w)*t->h*4!=length)throw std::runtime_error("invalid RGBA geometry");
         const auto* p=static_cast<const uint8_t*>(buffer);t->rgba.assign(p,p+length);
+        if(n==5)t->encoding=integer(e,a[4],0,3);
         recipe(e,a[3],*t);return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }

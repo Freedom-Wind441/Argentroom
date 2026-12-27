@@ -98,7 +98,7 @@ class CameraPrintReviewUiTest {
         ))
         assertTrue(ledger.seal(record, negative))
         prepared = prepareIncomingImage(app, print, preferOriginal = true) { true }
-        assertEquals(CameraPrintMatch(negative), prepared.cameraPrint)
+        assertEquals(negative, prepared.cameraPrint?.original)
     }
 
     @After fun releaseImport() { SharedSourceCopies.pendingImport.value = null }

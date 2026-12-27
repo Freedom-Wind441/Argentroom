@@ -301,6 +301,15 @@ internal fun LibraryFolderAndAlbums(
         }
     }
     val running = paste is LibraryPasteState.Running
+    var originalArchive by rememberSaveable { mutableStateOf(false) }
+    if (originalArchive) com.argentroom.app.camera.CameraOriginalArchiveDialog(
+        onClose={originalArchive=false},onOpenInEditor={ uri -> originalArchive=false; onOpen(uri,emptyList()) },
+        onOpenRoll={uri,entries ->
+            originalArchive=false
+            onOpen(uri,entries.map { item -> LibraryEntry(item.uri.toString(),item.name,
+                if(item.raw) "image/x-adobe-dng" else "image/jpeg",item.modifiedMs,item.bytes) })
+        },
+    )
     val add: @Composable () -> Unit = {
         if (!selecting && !gallerySelecting) {
             LibraryFabMenu(
@@ -315,6 +324,7 @@ internal fun LibraryFolderAndAlbums(
                 onChooseFolder = choose,
                 changingFolder = state.treeUri != null,
                 compact = true,
+                onOpenArchive = { originalArchive=true },
             )
         }
     }

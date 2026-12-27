@@ -3,7 +3,7 @@ package com.argentroom.app.camera.maxraw
 
 internal data class RawSize(val width: Int, val height: Int) {
     val pixels: Long get() = width.toLong() * height
-    val valid: Boolean get() = width in 1..65535 && height in 1..65535
+    val valid: Boolean get() = width in 1..32768 && height in 1..32768
     val reserveBytes: Long get() = pixels * 6 + 32L * 1024 * 1024
     val diskBytes: Long get() = pixels * 2 + 64L * 1024 * 1024
 }
@@ -45,3 +45,18 @@ internal fun rawMatches(imageNs: Long, resultNs: Long?, maximum: Boolean, sameOp
 
 internal fun rawFramingAllowed(zoom: Float, focal: Float, orientation: Int) =
     zoom == 1f && focal.isFinite() && focal > 0f && orientation in setOf(1, 3, 6, 8)
+
+/** A grouped maximum sensor is never written as a regular Bayer DNG unless
+ * the actual still result explicitly says a regular Bayer pattern was used.
+ * Missing metadata is not proof; ordinary ungrouped mode stays compatible. */
+internal fun regularMaximumBayer(groupedSensor: Boolean, mixedRequest: Boolean, binningUsed: Boolean?): Boolean =
+    if (groupedSensor) mixedRequest && binningUsed == false else binningUsed != true
+
+/** Extra max-mode non-RAW output triggers the HAL's documented remosaic
+ * path. It is drained, not used as a replacement photo. Conservatively
+ * budget its queue separately from both RAW and normal 3A meter buffers. */
+internal data class MaxRawAuxiliary(val format: Int, val size: RawSize) {
+    val reserveBytes: Long get() = size.pixels * 6L + 32L*1024*1024
+}
+internal fun chooseMaxRawAuxiliary(choices: Collection<MaxRawAuxiliary>): MaxRawAuxiliary? =
+    choices.filter { it.size.valid }.distinct().minWithOrNull(compareBy<MaxRawAuxiliary> { it.reserveBytes }.thenBy { it.format })

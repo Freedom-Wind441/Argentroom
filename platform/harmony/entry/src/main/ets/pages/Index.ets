@@ -41,6 +41,16 @@ struct Index {
   @State private fast: boolean = true;
   @State private grain: boolean = false;
   @State private autoExposure: boolean = true;
+  @State private frameFormat: string = '';
+  @State private frameFog: number = 0;
+  @State private frameLeaks: number = 0;
+  private frameIDs: string[] = ['', '135', '135_half', '120_645', '120_6x6', '120_6x7',
+    '120_6x8', '120_6x9', '135_xpan', '120_6x12', '120_6x17'];
+  private frameNames: SelectOption[] = [
+    { value: '无片边' }, { value: '135 · 全幅' }, { value: '135 · 半格' },
+    { value: '120 · 645' }, { value: '120 · 6×6' }, { value: '120 · 6×7' },
+    { value: '120 · 6×8' }, { value: '120 · 6×9' }, { value: '135 · XPan' },
+    { value: '120 · 6×12' }, { value: '120 · 6×17' }];
   @State private cap: number = 12_000_000;
   @State private isRaw: boolean = false;
   @State private panel: number = 0;
@@ -90,7 +100,8 @@ struct Index {
   private recipe(): Recipe {
     return { film: this.film, filmEV: this.filmEV, paperID: this.paperID, paperEV: this.paperEV,
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
-      headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure };
+      headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure,
+      frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks };
   }
   private async open(kind: number, savedID: string = ''): Promise<void> {
     if (!this.active || !this.ready || this.exporting || this.importing || !this.studio) { return; }
@@ -121,6 +132,9 @@ struct Index {
         const preview = await service.toPixel(raster);
         if (!this.active || token !== this.revision) { await preview.release(); return; }
         this.pixels = raster; this.original = preview;
+        const space = raster.encoding === 2 ? 'JPEG Display P3' : raster.encoding === 3 ? 'JPEG Adobe RGB' :
+          raster.encoding === 1 ? 'JPEG sRGB' : 'SDR sRGB';
+        this.receipt = space + ' · 原片 SHA-256 ' + doc.sha256.substring(0, 12);
       }
       if (this.active && token === this.revision) { this.schedule(); }
     } catch (e) {
@@ -447,6 +461,20 @@ struct Index {
           Toggle({ type: ToggleType.Switch, isOn: this.grain }).selectedColor(this.accent)
             .onChange((v: boolean) => { this.grain = v; this.schedule(); })
         }
+        Row() {
+          Text('片边').fontSize(17).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
+          Blank()
+          Text('FILM REBATE').fontSize(10).fontColor(this.accent).letterSpacing(2)
+        }.margin({ top: 8 })
+        Select(this.frameNames).selected(this.frameIDs.indexOf(this.frameFormat))
+          .accessibilityText('胶片规格').onSelect((index: number) => {
+            this.frameFormat = this.frameIDs[index]; this.schedule();
+          })
+        if (this.frameFormat.length > 0) {
+          this.Dial('边缘雾化', this.frameFog, 0, 4, (v: number) => { this.frameFog = v; })
+          this.Dial('漏光', this.frameLeaks, 0, 4, (v: number) => { this.frameLeaks = v; })
+          Text('自动匹配原片方向，不裁切构图。物理片边与显影同时计算。').fontSize(12).fontColor('#AAA49B')
+        }
       }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
     }.width('100%').height('100%').scrollBar(BarState.Auto).backgroundColor(this.card).borderRadius(23).enabled(!this.exporting)
   }
@@ -470,7 +498,10 @@ struct Index {
             .accessibilityText(!this.fast ? '精确显影，已选择' : '精确显影')
             .onClick(() => { this.fast = false; this.schedule(); })
         }
-        Text('输出像素上限 · 不插值').fontSize(13).fontColor('#D5CFC5')
+        Text('画面像素上限 · 不插值').fontSize(13).fontColor('#D5CFC5')
+        if (this.frameFormat.length > 0) {
+          Text('片边画布最多 24 MP；超限时请选择较小的画面像素上限。').fontSize(12).fontColor('#AAA49B')
+        }
         Row({ space: 6 }) {
           ForEach([3_000_000,6_000_000,12_000_000], (n: number) => {
             Button((n / 1_000_000) + ' MP').fontSize(11).layoutWeight(1)

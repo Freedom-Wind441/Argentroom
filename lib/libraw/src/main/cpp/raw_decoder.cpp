@@ -25,6 +25,7 @@
 #include "raw_decode_budget.h"
 #include "raw_cleanup.h"
 #include "raw_inset_crop.h"
+#include "dng_illuminant_profile.h"
 
 #include <algorithm>
 #include <array>
@@ -2444,6 +2445,7 @@ bool rawWhiteBalanceOptionsValid(const DecodeOptions& options) noexcept {
         case WhiteBalanceMode::Daylight:
         case WhiteBalanceMode::Tungsten:
         case WhiteBalanceMode::Custom:
+        case WhiteBalanceMode::CalibratedAsShot:
             break;
         default:
             return false;
@@ -2466,6 +2468,7 @@ bool applyAcesWhiteBalance(float* rgb, size_t pixelCount,
     // As-shot/daylight ownership stays entirely with LibRaw. Do not even run an
     // identity matrix: these modes must remain byte-for-byte unchanged.
     if (options.whiteBalance == WhiteBalanceMode::AsShot ||
+        options.whiteBalance == WhiteBalanceMode::CalibratedAsShot ||
         options.whiteBalance == WhiteBalanceMode::Daylight) {
         return true;
     }
@@ -2569,7 +2572,8 @@ void applyParityParams(LibRaw& raw, const DecodeOptions& options) {
     // the LibRaw instance is ever reused or partially re-initialized by a caller.
     p.half_size = options.halfSize ? 1 : 0;
 
-    if (options.whiteBalance == WhiteBalanceMode::AsShot) {
+    if (options.whiteBalance == WhiteBalanceMode::AsShot ||
+        options.whiteBalance == WhiteBalanceMode::CalibratedAsShot) {
         p.use_camera_wb = 1;
     } else {
         // daylight / tungsten / custom: LibRaw daylight-balanced base output, then
@@ -2580,6 +2584,38 @@ void applyParityParams(LibRaw& raw, const DecodeOptions& options) {
         // daylight multipliers explicitly via p.user_mul / raw.imgdata.color.pre_mul
         // so the base matches rawpy's daylight default exactly.
     }
+}
+
+// An explicit experimental choice can change the camera-calibration matrix,
+// not the raw sample levels or as-shot WB. The exact old path remains the
+// fallback for any unsupported metadata, including non-DNG and LinearRaw.
+static std::optional<dngcolor::Solution> applyCalibratedAsShot(
+        LibRaw& raw,const std::uint8_t* data,std::size_t len,
+        const dngsniff::PrimaryImageInfo& source) {
+    const auto& id=raw.imgdata.idata;auto& saved=raw.imgdata.rawdata.color;auto& current=raw.imgdata.color;
+    if(!source.isDng||source.photometric!=32803||source.cfaPatternRows!=2||source.cfaPatternColumns!=2||
+       source.samplesPerPixel!=1||source.bitsPerSample>16||id.colors!=3||id.filters<=1000U||
+       id.filters==UINT32_MAX||!raw.imgdata.rawdata.raw_image||saved.as_shot_wb_applied||current.as_shot_wb_applied)return{};
+    auto p=dngcolor::profileFromDng(data,len);if(!p)return{};
+    // Only apply when the same parsed camera neutral is actually used by the
+    // pinned LibRaw WB path. No alternate white-sample demosaic or vendor WB.
+    for(int i=0;i<3;++i){
+        if(p->neutral[i]<=.01||!std::isfinite(saved.cam_mul[i])||!std::isfinite(current.cam_mul[i])||
+           std::abs(saved.cam_mul[i]*p->neutral[i]-1)>.002||std::abs(current.cam_mul[i]*p->neutral[i]-1)>.002)return{};
+    }
+    for(const auto& row:saved.white)for(auto v:row)if(v!=0)return{};
+    if(saved.cam_mul[3]!=0 && std::abs(saved.cam_mul[3]-saved.cam_mul[1])>.002)return{};
+    const auto old=dngcolor::legacyDaylight(*p);if(!old)return{};
+    for(int i=0;i<3;++i)for(int j=0;j<3;++j){
+        if(!std::isfinite(saved.rgb_cam[i][j])||std::abs(saved.rgb_cam[i][j]-(*old)[3*i+j])>.001 ||
+           !std::isfinite(current.rgb_cam[i][j])||std::abs(current.rgb_cam[i][j]-(*old)[3*i+j])>.001)return{};
+    }
+    const auto solution=dngcolor::solve(*p);if(!solution)return{};
+    // raw2image_start restores rawdata.color, so both copies must be updated.
+    // This is a call-local LibRaw object. No source file, shared state or pixels
+    // are mutated. The original WB/demosaic/precision/ACES conversion remains.
+    for(int i=0;i<3;++i){for(int j=0;j<3;++j){const auto f=static_cast<float>(solution->rgbCam[3*i+j]);saved.rgb_cam[i][j]=current.rgb_cam[i][j]=f;}saved.rgb_cam[i][3]=current.rgb_cam[i][3]=0;}
+    return solution;
 }
 
 // The geometry raw_inset_crop.h needs, read once unpack() has finalized it.
@@ -2732,6 +2768,15 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
         return precisionMetadataFailure(precisionFailure);
     }
     applyParityParams(raw, options);
+    if (options.whiteBalance == WhiteBalanceMode::CalibratedAsShot) {
+        const auto calibrated=applyCalibratedAsShot(raw,srcData,srcLen,finalizedSource);
+#ifdef __ANDROID__
+        if(calibrated) __android_log_print(ANDROID_LOG_INFO,"sfraw","DNG indoor profile applied CCT=%.0fK uv-distance=%.5f warm-weight=%.4f forward=%d",calibrated->estimatedKelvin,calibrated->uvDistance,calibrated->warmWeight,int(calibrated->usedForward));
+        else __android_log_print(ANDROID_LOG_INFO,"sfraw","DNG indoor profile unsupported; original as-shot calibration retained");
+#else
+        (void)calibrated;
+#endif
+    }
     if (options.hotPixelCorrection) {
         auto& rawData = raw.imgdata.rawdata;
         const auto& sizes = raw.imgdata.sizes;

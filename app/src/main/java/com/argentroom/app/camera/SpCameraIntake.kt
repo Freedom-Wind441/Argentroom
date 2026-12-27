@@ -71,11 +71,15 @@ internal object SpCameraIntake {
         worker.launch {
             try {
                 val files = SpCameraStorage.newCapture(app, time)
+                // A private shutter snapshot is not permission to publish. The
+                // public queue is still created only after completed callbacks.
+                files.recordShutter(SpCameraDevelop.shutterRequest(shutterRecipe, raw && useRawDevelop, appOnly))
                 val handler = Save(app, token, files, shutterRecipe, raw, useRawDevelop, appOnly)
                 withContext(Dispatchers.Main.immediate) {
                     // Preparation may have overlapped a permission/lifecycle change.
                     if (!stillActive()) {
                         mutable.update { it.finish(token, null) }
+                        worker.launch { files.discardUncapturedShutter() }
                         return@withContext
                     }
                     // Apply the actual admitted shutter orientation synchronously

@@ -37,7 +37,7 @@ struct StudioView:View {
     private let accent=Color(red:0.96,green:0.71,blue:0.39)
     private let dark=Color(red:0.055,green:0.053,blue:0.052)
 
-    private var canSplitCompare:Bool{PhotoViewport.compatible(studio.original,studio.developed)}
+    private var canSplitCompare:Bool{studio.recipe.frame == nil && PhotoViewport.compatible(studio.original,studio.developed)}
     private func resetComparison(){comparing=false;splitComparing=false;splitFraction=0.5}
     private var stocks:[FilmStock]{
         let q=findFilm.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -405,7 +405,7 @@ struct StudioView:View {
             .accessibilityLabel(title).accessibilityIdentifier("mobile-panel-\(index)")
     }
     private var inspector:some View {
-        VStack(alignment:.leading,spacing:13){tonePanel;exportPanel}.disabled(studio.exporting)
+        VStack(alignment:.leading,spacing:13){tonePanel;framePanel;exportPanel}.disabled(studio.exporting)
     }
     private var tonePanel:some View{
         VStack(alignment:.leading,spacing:12){
@@ -440,15 +440,51 @@ struct StudioView:View {
                 .font(.caption).buttonStyle(.bordered)
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17)).disabled(studio.exporting)
     }
+    private var framePanel:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{
+                Text("片边").font(.headline);Spacer()
+                Text("FILM REBATE").font(.caption2.monospaced()).foregroundStyle(accent)
+            }
+            Picker("胶片规格",selection:Binding<FilmFrameFormat?>(
+                get:{studio.recipe.frame?.format},
+                set:{format in
+                    if let format{
+                        var edge=studio.recipe.frame ?? FilmFrame(format:format)
+                        edge.format=format;studio.recipe.frame=edge
+                    }else{studio.recipe.frame=nil}
+                })){
+                Text("无片边").tag(nil as FilmFrameFormat?)
+                ForEach(FilmFrameFormat.allCases,id:\.self){format in
+                    Text(format.title).tag(Optional(format))
+                }
+            }.pickerStyle(.menu).accessibilityIdentifier("film-edge-format")
+            if studio.recipe.frame != nil{
+                dial("边缘雾化",value:Binding(
+                    get:{studio.recipe.frame?.fog ?? 0},
+                    set:{value in if var edge=studio.recipe.frame{edge.fog=value;studio.recipe.frame=edge}}
+                ),range:0...4,suffix:"")
+                dial("漏光",value:Binding(
+                    get:{studio.recipe.frame?.leaks ?? 0},
+                    set:{value in if var edge=studio.recipe.frame{edge.leaks=value;studio.recipe.frame=edge}}
+                ),range:0...4,suffix:"")
+                Text("按原片方向拟合真实胶片规格，保留构图。片边与显影同时计算，成片画布会比画面更大。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17))
+    }
     private var exportPanel:some View{
         VStack(alignment:.leading,spacing:10){
             HStack{Text("出片").font(.headline);Spacer();Text("PRINT").font(.caption2.monospaced()).foregroundStyle(accent)}
             Picker("显影模式",selection:$studio.recipe.fast){
                 Text("快速").tag(true);Text("精确").tag(false)
             }.pickerStyle(.segmented)
-            Picker("像素上限",selection:$maxPixels){
+            Picker("画面像素上限",selection:$maxPixels){
                 Text("3 MP").tag(3_000_000);Text("6 MP").tag(6_000_000);Text("12 MP").tag(12_000_000)
             }.pickerStyle(.segmented)
+            if studio.recipe.frame != nil {
+                Text("片边画布最多 24 MP；如超限，请选择较小的画面像素上限。").font(.caption).foregroundStyle(.secondary)
+            }
             Text("本地 CPU · RAW 完整解码 · SDR JPEG 出片。不以代理预览导出或插值放大。")
                 .font(.caption).foregroundStyle(.secondary)
             Button{studio.export(maxPixels:maxPixels)}label:{

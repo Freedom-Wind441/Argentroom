@@ -53,6 +53,7 @@ internal fun LibraryFabMenu(
     changingFolder: Boolean,
     /** Fixed home navigation owns the bottom edge; keep the import tray in the app bar. */
     compact: Boolean = false,
+    onOpenArchive: (() -> Unit)? = null,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val title = stringResource(R.string.library_sources_add)
@@ -141,6 +142,8 @@ internal fun LibraryFabMenu(
                         R.string.editor_open_photo, SpectraIcons.OpenPhoto, controlId = "ar_library_open_photo",
                     ) { take(onOpenPhoto) }
                     SourceChoice(R.string.editor_source_open_raw, SpectraIcons.ImportRaw) { take(onOpenRaw) }
+                    if(onOpenArchive!=null) SourceChoice(R.string.camera_archive_title, SpectraIcons.StageFilm,
+                        controlId="ar_library_original_archive") { take(onOpenArchive) }
                 }
                 SourceGroup(stringResource(R.string.library_sources_many, stringResource(R.string.album_imported))) {
                     SourceChoice(R.string.library_import_photos, SpectraIcons.AddToAlbum) { take(onImportPhotos) }

@@ -67,3 +67,51 @@ extension NativeRendererTests {
         print("RAW_ACCEPTANCE stage=encoded-jpeg-verified width=\(reopened.width) height=\(reopened.height)")
     }
 }
+
+
+extension NativeRendererTests{
+    func testPhysicalFilmEdgeFitsUprightPortraitAndOldLookRemainsValid()async throws{
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let engine=try NativeRenderer(directory:assets)
+        // Deliberately portrait with a different aspect from the 135 gate.
+        var pixels=Data(repeating:255,count:96*128*4)
+        for n in 0..<(96*128){ pixels[n*4]=UInt8(n%251) }
+        let original=Raster(pixels:pixels,width:96,height:128)
+        let recipe=Recipe()
+        let before=try await engine.render(original,recipe:recipe)
+        var framed=recipe;framed.frame=FilmFrame(format:.full35,fog:1.2,leaks:0.7)
+        let film=try await engine.render(original,recipe:framed)
+        XCTAssertGreaterThanOrEqual(film.width,96);XCTAssertGreaterThanOrEqual(film.height,128)
+        XCTAssertGreaterThan(film.height,film.width)
+        let after=try await engine.render(original,recipe:recipe)
+        XCTAssertEqual(before.pixels,after.pixels)
+        let old=try JSONEncoder().encode(recipe)
+        let dictionary=try XCTUnwrap(JSONSerialization.jsonObject(with:old) as? [String:Any])
+        XCTAssertNil(dictionary["frame"])
+        XCTAssertEqual(try JSONDecoder().decode(Recipe.self,from:old),recipe)
+        let saved=try JSONEncoder().encode(framed)
+        XCTAssertEqual(try JSONDecoder().decode(Recipe.self,from:saved),framed)
+    }
+}
+
+
+extension NativeRendererTests{
+    func testNativeDisplayOwnershipSurvivesSubsequentRenderAndEngineDestruction()async throws{
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let source=Raster.sampleChart()
+        func render()async throws->(Raster,Data){
+            let engine=try NativeRenderer(directory:assets)
+            let first=try await engine.render(source,recipe:Recipe())
+            // Force an independently allocated reference before a second render.
+            let snapshot=first.pixels.withUnsafeBytes { Data($0) }
+            var changed=Recipe();changed.film="kodak_portra_400"
+            let second=try await engine.render(source,recipe:changed)
+            XCTAssertNotEqual(second.pixels,snapshot)
+            return (first,snapshot)
+        }
+        let (retained,reference)=try await render()
+        XCTAssertEqual(retained.pixels,reference)
+        XCTAssertNotNil(retained.image)
+        XCTAssertFalse(try retained.jpeg().isEmpty)
+    }
+}

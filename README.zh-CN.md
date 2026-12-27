@@ -23,7 +23,7 @@
 
 [**125** 款胶片配置 · **13** 种印放介质](docs/films-and-papers.md)　／　[**125** 组起始配方](docs/PRESETS.md)　／　[版本记录](https://github.com/zy839971925-zyy/Argentroom/releases)
 
-> **RAW / JPEG 导入：** DNG、CR2/CR3、NEF/NRW、ARW、RAF、ORF、RW2、PEF、3FR、IIQ 等相机 RAW 通过当前 LibRaw 路线按设备及编码支持；并非每一款相机/压缩格式都受支持。JPEG/HEIF 是已经过相机或编辑器处理的照片，应用会按可用 ICC/传递函数与 Ultra HDR 增益图转换，不把它们冒充未处理传感器 RAW。完整计划见 [1.4.5 开发交接](docs/PRODUCT_145_CAMERA_HANDOFF.md)。
+> **RAW / JPEG 导入：** DNG、CR2/CR3、NEF/NRW、ARW、RAF、ORF、RW2、PEF、3FR、IIQ 等相机 RAW 通过当前 LibRaw 路线按设备及编码支持；并非每一款相机/压缩格式都受支持。JPEG/HEIF 是已经过相机或编辑器处理的照片，应用会按可用 ICC/传递函数与 Ultra HDR 增益图转换，不把它们冒充未处理传感器 RAW。RAW 输入与实验性色彩标定见 [RAW 成像技术说明](docs/RAW_DNG.md)。
 
 ## 从取景器走到街头
 
@@ -77,7 +77,7 @@
 
 ## 从选片到试印
 
-**1.4.6**　简单与专业模式都从编辑器底栏的「片边」进入胶片片边或相纸与画框。单张导出切换快速、精确时，沿用当前照片的设置。批量输出的相纸选项保留在高级设置。相机状态栏可直接切换镜头，像素档位表示成片上限。详见[交接与验证](docs/PRODUCT_146_STUDIO_HANDOFF.md)。
+**1.4.8**　相机在发布成片前持久保留真实底片、可编辑配方与经核验的成片关联。轻点最近一张，进入系统原生相册查看成片；长按才进入明确的原片编辑流程。图库新增原片库；快门前可预选 RAW 场景白平衡。最高原生 Bayer RAW 和[室内 DNG 输入标定](docs/RAW_DNG.md)仍是手选实验功能；普通拍摄及原拍摄时标定保持默认。详见[版本更新日志](docs/releases/v1.4.8.md)。
 
 **先拍，再决定怎么冲。** 在相机里轻点测光，按下快门后再冲印。对能识别来源的相机成片，可以回到保留的原片，重新选择当天想要的颜色。
 
