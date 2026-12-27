@@ -58,4 +58,14 @@
     <string name="camera_project_import_done">工程已校验并恢复为一张新原片，打开即可继续编辑。</string>
     <string name="camera_project_import_failed">无法恢复工程，现有照片和配方未改变。</string>
     <string name="camera_project_open_restored">编辑已恢复的原片</string>
+    <string name="camera_archive_search">搜索原片</string>
+    <string name="camera_archive_search_example">日期、名称或格式</string>
+    <string name="camera_archive_results">显示 %1$d / %2$d 张原片</string>
+    <string name="camera_archive_no_match">没有匹配的原片。</string>
+    <string name="camera_archive_raw_preview">相机内嵌预览 · 非显影图</string>
+    <string name="camera_archive_jpeg_preview">原始 JPEG · 非显影图</string>
+    <string name="camera_archive_thumb_placeholder">未显示预览 · 原片仍保留</string>
+    <string name="camera_archive_reminder">原片仅保存在本机。卸载前请先备份。</string>
+    <string name="camera_archive_details">原片与工程备份说明</string>
+    <string name="camera_archive_hide_details">收起备份说明</string>
 </resources>

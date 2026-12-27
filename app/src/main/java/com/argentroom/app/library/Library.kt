@@ -391,6 +391,15 @@ internal object LibraryThumbnails {
 
     private fun decode(context: Context, frame: BrowseFrame, signal: CancellationSignal): Bitmap? {
         val uri = Uri.parse(frame.uri)
+        // A retained camera negative has a regular private source rather
+        // than a MediaStore thumbnail provider. Never ask a generic provider
+        // to develop a RAW for the archive (and never substitute a print).
+        if(com.argentroom.app.camera.SpCameraStorage.isRetainedReference(context,uri)){
+            if(!com.argentroom.app.camera.SpCameraStorage.isRetainedOriginal(context,uri)||
+                com.argentroom.app.camera.SpCameraStorage.isDng(context,uri)!=frame.raw)return null
+            signal.throwIfCanceled()
+            return if(frame.raw)camera(context,uri,signal) else sampled(context,uri,signal)
+        }
         // CR3, 3FR and IIQ often have a camera JPEG but no readable EXIF thumbnail.
         if (frame.raw) camera(context, uri, signal)?.let { return it }
         signal.throwIfCanceled()
@@ -443,7 +452,8 @@ internal object LibraryThumbnails {
     /**
      * Before Android 10 the resolver has no thumbnail call: decode the photo itself, sampled
      * down to about the cell size, and turn it upright from its EXIF orientation. Only for
-     * MediaStore photos (camera JPEGs, screenshots), never a RAW, which [camera] covers.
+     * MediaStore photos (camera JPEGs, screenshots) or retained private
+     * JPEG originals, never a RAW, which [camera] covers.
      */
     private fun sampled(context: Context, uri: Uri, signal: CancellationSignal): Bitmap? = runCatching {
         val resolver = context.contentResolver
@@ -455,14 +465,21 @@ internal object LibraryThumbnails {
         }
         val bitmap = resolver.readPreviewStream(uri, signal) { BitmapFactory.decodeStream(it, null, options) }
             ?: return@runCatching null
-        val orientation = resolver.readPreviewStream(uri, signal) { input ->
-            ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        } ?: ExifInterface.ORIENTATION_NORMAL
-        OpenPlaceholder.applyTransform(
-            bitmap,
-            placeholderTransform(ExifOrientation.fromExif(orientation), SourceRotation.NONE),
-            maxEdge = EDGE_PX,
-        )
+        try{
+            signal.throwIfCanceled()
+            val orientation = resolver.readPreviewStream(uri, signal) { input ->
+                ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } ?: ExifInterface.ORIENTATION_NORMAL
+            signal.throwIfCanceled()
+            OpenPlaceholder.applyTransform(
+                bitmap,
+                placeholderTransform(ExifOrientation.fromExif(orientation), SourceRotation.NONE),
+                maxEdge = EDGE_PX,
+            )
+        }catch(failure:Throwable){
+            if(!bitmap.isRecycled)bitmap.recycle()
+            throw failure
+        }
     }.getOrNull()
 }
 

@@ -118,6 +118,7 @@ import com.argentroom.app.camera.maxraw.RawSize
 import com.argentroom.app.ProcessDispatchers
 import com.argentroom.app.R
 import com.argentroom.app.look.LcPreset
+import com.argentroom.app.library.BrowseFrame
 import kotlin.math.roundToInt
 import com.argentroom.app.diagnostics.Diag
 import com.argentroom.app.settings.AppSettings
@@ -142,7 +143,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SpCameraScreen(
     onClose: () -> Unit,
-    onOpenInEditor: (Uri) -> Unit,
+    onOpenInEditor: (Uri,List<BrowseFrame>?) -> Unit,
     modifier: Modifier = Modifier,
     previousOriginal: Uri? = null,
 ) {
@@ -230,7 +231,7 @@ internal enum class GridMode { OFF, THIRDS, GOLDEN }
 private fun SpCameraContent(
     prefs: SpCameraPrefs,
     onClose: () -> Unit,
-    onOpenInEditor: (Uri) -> Unit,
+    onOpenInEditor: (Uri,List<BrowseFrame>?) -> Unit,
     previousOriginal: Uri?,
 ) {
     val ctx = LocalContext.current
@@ -581,7 +582,7 @@ private fun SpCameraContent(
     var checking by remember { mutableStateOf(false) }
     var galleryReview by remember { mutableStateOf<CameraGalleryReview?>(null) }
     var archiveOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    fun explicitEditOriginal(original: Uri) {
+    fun explicitEditOriginal(original: Uri,roll:List<CameraOriginalEntry>?=null) {
         if (checking) return
         checking = true
         navigation.launch {
@@ -590,7 +591,7 @@ private fun SpCameraContent(
                 if (resumed && attached.get()) {
                     if (readable) {
                         galleryReview = null; archiveOpen = false
-                        currentOpen(original)
+                        currentOpen(original,roll?.let{cameraArchiveBrowseFrames(original,it).orEmpty()})
                     } else feedback.say(R.string.camera_drive_temp_unavailable)
                 }
             } finally { checking = false }
@@ -1296,7 +1297,7 @@ private fun SpCameraContent(
                         ?: return@edit
                     inspecting = false
                     studioTouch.select()
-                    currentOpen(original)
+                    currentOpen(original,null)
                 },
             )
         }
@@ -1307,7 +1308,8 @@ private fun SpCameraContent(
         }
         if (archiveOpen) {
             CameraOriginalArchiveDialog(onClose = { archiveOpen = false },
-                onOpenInEditor = { explicitEditOriginal(it) })
+                onOpenInEditor = { explicitEditOriginal(it) },
+                onOpenRoll={uri,entries->explicitEditOriginal(uri,entries)})
         }
         CameraFeedbackLayer(
             feedback, shots, controlRotation, reduceMotion, Modifier.align(Alignment.Center),

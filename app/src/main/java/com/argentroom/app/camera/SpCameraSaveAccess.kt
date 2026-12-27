@@ -34,6 +34,8 @@ import com.argentroom.app.ProcessDispatchers
 import com.argentroom.app.R
 import com.argentroom.app.export.EXPORT_BRAND
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal fun Context.canPublishCameraShot(): Boolean =
     Build.VERSION.SDK_INT >= 29 || ContextCompat.checkSelfPermission(
@@ -50,8 +52,9 @@ internal fun rememberCameraRoll(): List<Uri> {
     val app = LocalContext.current.applicationContext
     val archive by produceState(emptyList<Uri>(), app) {
         value = withContext(ProcessDispatchers.io) {
-            SpCameraCaptureFiles.retainedOriginals(SpCameraStorage.directory(app), EXPORT_BRAND)
-                .mapNotNull { file -> runCatching { SpCameraStorage.uriFor(app, file) }.getOrNull() }
+            val cc=currentCoroutineContext()
+            SpCameraCaptureFiles.retainedOriginals(SpCameraStorage.directory(app),EXPORT_BRAND){cc.ensureActive()}
+                .mapNotNull { file -> cc.ensureActive();runCatching { SpCameraStorage.uriFor(app, file) }.getOrNull() }
         }
     }
     val session by SpCameraDevelop.shots.collectAsStateWithLifecycle()

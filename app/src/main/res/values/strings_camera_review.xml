@@ -62,4 +62,14 @@
     <string name="camera_project_import_done">Project verified and restored as a new original. Open it to continue editing.</string>
     <string name="camera_project_import_failed">The project could not be restored. Existing photos and edits are unchanged.</string>
     <string name="camera_project_open_restored">Open restored photo</string>
+    <string name="camera_archive_search">Search originals</string>
+    <string name="camera_archive_search_example">Date, name or format</string>
+    <string name="camera_archive_results">%1$d of %2$d originals</string>
+    <string name="camera_archive_no_match">No originals match this search.</string>
+    <string name="camera_archive_raw_preview">Camera-embedded preview · not developed</string>
+    <string name="camera_archive_jpeg_preview">Original JPEG · not developed</string>
+    <string name="camera_archive_thumb_placeholder">Preview not shown · original retained</string>
+    <string name="camera_archive_reminder">Originals are private. Back them up before uninstalling.</string>
+    <string name="camera_archive_details">Original and project backup details</string>
+    <string name="camera_archive_hide_details">Hide backup details</string>
 </resources>

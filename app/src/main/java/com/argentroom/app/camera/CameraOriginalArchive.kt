@@ -5,17 +5,23 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -29,6 +35,12 @@ import com.argentroom.app.R
 import com.argentroom.app.diagnostics.Diag
 import com.argentroom.app.export.EXPORT_BRAND
 import com.argentroom.app.export.ExportCache
+import com.argentroom.app.library.BrowseFrame
+import com.argentroom.app.library.LibraryRevision
+import com.argentroom.app.library.rememberLibraryThumbnail
+import com.argentroom.app.silverphase.SpChromeButton
+import com.argentroom.app.silverphase.SpGlyph
+import com.argentroom.app.silverphase.SpGlyphIcon
 import com.argentroom.app.silverphase.SpDesign
 import com.argentroom.app.silverphase.SpStyle
 import com.argentroom.app.silverphase.spPressable
@@ -36,23 +48,49 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class CameraOriginalEntry(
     val uri: Uri, val name: String, val raw: Boolean, val bytes: Long, val shutter: String, val modifiedMs: Long,
-)
+) {
+    // Date spellings with separators and the exact original name all search
+    // the same immutable metadata. Never index image contents or EXIF GPS.
+    val searchKeys=listOf(normalizeArchiveTerm(name),normalizeArchiveTerm(shutter),if(raw)"rawdng" else "jpegjpg")
+    fun browseFrame()=BrowseFrame(uri.toString(),raw,bytes,LibraryRevision(modifiedMs))
+}
+
+private fun normalizeArchiveTerm(value:String)=value.lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
+
+internal fun filterCameraOriginals(originals:List<CameraOriginalEntry>,format:String,query:String):List<CameraOriginalEntry>{
+    val words=query.take(120).trim().split(Regex("""\s+""")).map(::normalizeArchiveTerm).filter(String::isNotEmpty)
+    if(format=="ALL"&&words.isEmpty())return originals
+    return originals.filter{entry->
+        val correctFormat=when(format){"RAW"->entry.raw;"JPEG"->!entry.raw;else->true}
+        correctFormat&&words.all{word->entry.searchKeys.any{key->word in key}}
+    }
+}
+
+/** An explicitly selected archive subset remains the editor's browse order.
+ * If the selected URI did not belong to it, never swipe into unrelated files. */
+internal fun cameraArchiveBrowseFrames(selected:Uri,entries:List<CameraOriginalEntry>):List<BrowseFrame>?=
+    entries.takeIf{it.any{entry->entry.uri==selected}}?.map(CameraOriginalEntry::browseFrame)
+
 internal data class CameraArchive(val originals: List<CameraOriginalEntry>, val bytes: Long, val freeBytes: Long)
 
 internal object CameraOriginalArchive {
     /** Private folder only, no MediaStore enumeration or image decoding. Both
      * same-shutter DNG and JPEG fallback are visible as separate real sources. */
-    fun list(context: Context): CameraArchive {
+    fun list(context: Context,checkpoint:()->Unit={}): CameraArchive {
         val app = context.applicationContext
-        val originals = SpCameraCaptureFiles.retainedOriginals(SpCameraStorage.directory(app), EXPORT_BRAND)
+        val originals = SpCameraCaptureFiles.retainedOriginals(SpCameraStorage.directory(app),EXPORT_BRAND,checkpoint)
             .mapNotNull { file ->
+                checkpoint()
                 runCatching {
                     val uri = SpCameraStorage.uriFor(app, file)
                     if (!SpCameraStorage.isRetainedOriginal(app, uri)) return@runCatching null
@@ -61,6 +99,7 @@ internal object CameraOriginalArchive {
                 }.getOrNull()
             }
             .sortedWith(compareByDescending<CameraOriginalEntry> { it.name.substringBeforeLast('.') }.thenByDescending { it.raw })
+        checkpoint()
         return CameraArchive(originals, originals.sumOf { it.bytes }, app.filesDir.usableSpace)
     }
 
@@ -117,11 +156,16 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
     val worker = rememberCoroutineScope()
     var revision by remember { mutableIntStateOf(0) }
     val archive by produceState<CameraArchive?>(null, app,revision) {
-        value = withContext(ProcessDispatchers.io) { CameraOriginalArchive.list(app) }
+        value = withContext(ProcessDispatchers.io) {
+            val cc=currentCoroutineContext()
+            CameraOriginalArchive.list(app){cc.ensureActive()}
+        }
     }
     var pendingCopy by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingProject by rememberSaveable { mutableStateOf<String?>(null) }
     var format by rememberSaveable { mutableStateOf("ALL") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     var projectBusy by remember { mutableStateOf(false) }
     val busy=copying||projectBusy
@@ -176,7 +220,7 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                         CameraPortableProject.restore(app,document,isCurrent={isActive})
                     }
                     lastRestored=restored.toString()
-                    revision++;format="ALL"
+                    revision++;format="ALL";query=""
                     status=R.string.camera_project_import_done
                 } catch(cancelled:CancellationException) { throw cancelled }
                 catch(failure:Exception) {
@@ -194,7 +238,8 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
         ) {
             Text(stringResource(R.string.camera_archive_title), style = SpDesign.panelTitle, color = SpStyle.primary)
             val known=archive
-            LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth(),
+            val shown=remember(known,format,query){known?.let{filterCameraOriginals(it.originals,format,query)}.orEmpty()}
+            LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth().testTag("camera.archive.list"),
                 verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 item {
                     ArchiveAction(R.string.camera_project_import,!busy&&!awaiting,Modifier.fillMaxWidth()) {
@@ -203,8 +248,15 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text(stringResource(R.string.camera_archive_privacy),style=SpDesign.help,color=SpStyle.secondaryText)
-                    Text(stringResource(R.string.camera_project_scope),style=SpDesign.help,color=SpStyle.secondaryText)
+                    Text(stringResource(R.string.camera_archive_reminder),style=SpDesign.help,color=SpStyle.secondaryText)
+                    TextButton(onClick={showDetails=!showDetails},modifier=Modifier.fillMaxWidth().testTag("camera.archive.about")){
+                        Text(stringResource(if(showDetails)R.string.camera_archive_hide_details else R.string.camera_archive_details),
+                            style=SpDesign.label,color=SpStyle.accent)
+                    }
+                    if(showDetails){
+                        Text(stringResource(R.string.camera_archive_privacy),style=SpDesign.help,color=SpStyle.secondaryText)
+                        Text(stringResource(R.string.camera_project_scope),style=SpDesign.help,color=SpStyle.secondaryText)
+                    }
                 }
                 if(known==null) item { Text(stringResource(R.string.editor_loading),style=SpDesign.label,color=SpStyle.secondaryText) }
                 else {
@@ -214,9 +266,6 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                             android.text.format.Formatter.formatFileSize(app,known.freeBytes)),
                             style=SpDesign.label,color=SpStyle.accent)
                     }
-                    val shown=known.originals.filter {
-                        format=="ALL"||(format=="RAW")==it.raw
-                    }
                     if(known.originals.isNotEmpty()) item {
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             for((kind,label) in listOf("ALL" to R.string.camera_archive_all,"RAW" to R.string.camera_archive_raw,"JPEG" to R.string.camera_archive_jpeg)) {
@@ -224,20 +273,22 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                             }
                         }
                     }
-                    if(shown.isEmpty()) item { Text(stringResource(R.string.camera_archive_empty),style=SpDesign.label,color=SpStyle.secondaryText) }
+                    if(known.originals.isNotEmpty())item{
+                        OutlinedTextField(query,{query=it.take(120)},singleLine=true,enabled=!busy,
+                            label={Text(stringResource(R.string.camera_archive_search),maxLines=1,overflow=TextOverflow.Ellipsis)},
+                            placeholder={Text(stringResource(R.string.camera_archive_search_example),maxLines=1,overflow=TextOverflow.Ellipsis)},
+                            modifier=Modifier.fillMaxWidth().testTag("camera.archive.query"),
+                            trailingIcon={if(query.isNotEmpty())SpChromeButton(stringResource(R.string.sp_clear_search),SpGlyph.CLOSE){query=""}})
+                        Text(stringResource(R.string.camera_archive_results,shown.size,known.originals.size),
+                            style=SpDesign.caption,color=SpStyle.secondaryText)
+                    }
+                    if(shown.isEmpty()) item { Text(stringResource(if(known.originals.isEmpty())R.string.camera_archive_empty
+                        else R.string.camera_archive_no_match),style=SpDesign.label,color=SpStyle.secondaryText) }
                     items(shown,key={it.uri.toString()}) { original ->
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
                             .background(SpStyle.well).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment=Alignment.CenterVertically) {
-                                Text(if(original.raw)"RAW" else "JPEG",style=SpDesign.label,
-                                    color=if(original.raw)SpStyle.accent else SpStyle.primary)
-                                Spacer(Modifier.width(8.dp))
-                                Text(original.shutter,Modifier.weight(1f),style=SpDesign.label,
-                                    color=SpStyle.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                Text(android.text.format.Formatter.formatFileSize(app,original.bytes),
-                                    style=SpDesign.caption,color=SpStyle.secondaryText)
-                            }
-                            Text(original.name,style=SpDesign.caption,color=SpStyle.secondaryText,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            CameraArchiveContact(original)
+                            Text(original.name,style=SpDesign.caption,color=SpStyle.secondaryText,maxLines=2,overflow=TextOverflow.Ellipsis)
                             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                                 ArchiveAction(R.string.camera_proof_edit,!busy,Modifier.weight(1f)) {
                                     if(onOpenRoll!=null) onOpenRoll(original.uri,shown) else onOpenInEditor(original.uri)
@@ -280,5 +331,31 @@ private fun ArchiveAction(label: Int, enabled: Boolean, modifier: Modifier, sele
         .padding(7.dp), contentAlignment = Alignment.Center) {
         val tint=if(selected) SpStyle.ink else SpStyle.primary
         Text(stringResource(label), style = SpDesign.label, color = tint.copy(alpha = if (enabled) 1f else .45f))
+    }
+}
+
+/** The list's visible contact image is bounded by the existing shared thumbnail
+ * cache and its three-worker permit budget. RAW without a camera JPEG remains
+ * a placeholder; never run a full RAW development or use the saved print. */
+@Composable
+private fun CameraArchiveContact(original:CameraOriginalEntry){
+    val thumb=rememberLibraryThumbnail(remember(original){original.browseFrame()})
+    val image=remember(thumb){thumb?.asImageBitmap()}
+    val sourceLabel=stringResource(if(original.raw)R.string.camera_archive_raw_preview else R.string.camera_archive_jpeg_preview)
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        Box(Modifier.size(width=84.dp,height=96.dp).clip(RoundedCornerShape(10.dp))
+            .background(SpStyle.ink),contentAlignment=Alignment.Center){
+            if(image!=null)Image(image,null,Modifier.fillMaxSize().padding(3.dp),contentScale=ContentScale.Fit)
+            else SpGlyphIcon(SpGlyph.PHOTO,SpStyle.secondaryText,Modifier.size(28.dp))
+        }
+        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)){
+            Text(stringResource(if(original.raw)R.string.camera_archive_raw else R.string.camera_archive_jpeg),
+                style=SpDesign.label,color=if(original.raw)SpStyle.accent else SpStyle.primary)
+            Text(original.shutter,style=SpDesign.label,color=SpStyle.primary)
+            Text(android.text.format.Formatter.formatFileSize(LocalContext.current,original.bytes),
+                style=SpDesign.caption,color=SpStyle.secondaryText)
+            Text(if(image!=null)sourceLabel else stringResource(R.string.camera_archive_thumb_placeholder),
+                style=SpDesign.caption,color=SpStyle.secondaryText)
+        }
     }
 }

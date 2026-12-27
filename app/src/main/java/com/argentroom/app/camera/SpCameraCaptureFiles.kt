@@ -207,11 +207,11 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
         private const val JOURNAL_VERSION = 4
 
         /** Private originals only. Never expose a journal, an in-flight capture or a zero-byte file. */
-        fun retainedOriginals(directory: File, prefix: String): List<File> {
+        fun retainedOriginals(directory: File, prefix: String,checkpoint:()->Unit={}): List<File> {
             val name = Regex(Regex.escape(prefix) + """_\d{8}_\d{6}_\d{3}(?:_\d+)?\.(?:jpg|dng)""")
             return directory.listFiles().orEmpty()
-                .filter { name.matches(it.name) && it.isFile && it.length() > 0L }
-                .sortedByDescending { it.name }
+                .filter { checkpoint();name.matches(it.name) && it.isFile && it.length() > 0L }
+                .sortedByDescending { it.name }.also{checkpoint()}
         }
 
         /** Format the local shutter date embedded in app-generated camera names for EXIF. */

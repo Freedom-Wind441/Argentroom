@@ -219,11 +219,12 @@ internal fun AppRoot(
         ),
     )
     var cameraEditorUri by rememberSaveable { mutableStateOf<String?>(null) }
-    fun openCameraFrame(uri: Uri, originals: List<Uri>) {
+    fun openCameraFrame(uri: Uri, originals: List<Uri>,archiveFrames:List<BrowseFrame>?=null) {
         val roll = if (uri in originals) originals else listOf(uri)
-        PhotoBrowse.frames = roll.map {
-            BrowseFrame(it.toString(), com.argentroom.app.camera.SpCameraStorage.isDng(ctx, it))
-        }
+        fun frame(it:Uri)=BrowseFrame(it.toString(),com.argentroom.app.camera.SpCameraStorage.isDng(ctx,it))
+        PhotoBrowse.frames=if(archiveFrames!=null)
+            archiveFrames.takeIf{it.any{item->item.uri==uri.toString()}}?:listOf(frame(uri))
+        else roll.map(::frame)
         cameraEditorUri = uri.toString()
         incomingImageIntent.value = Intent(Intent.ACTION_VIEW, uri)
     }
@@ -243,9 +244,9 @@ internal fun AppRoot(
                     if (backStack.lastOrNull() == CameraRoute) backStack.removeAt(backStack.lastIndex)
                 },
                 previousOriginal = originals.firstOrNull(),
-                onOpenInEditor = { uri ->
+                onOpenInEditor = { uri,archiveFrames ->
                     firstCamera.value = false
-                    openCameraFrame(uri, originals)
+                    openCameraFrame(uri, originals,archiveFrames)
                     while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
                 },
             )
@@ -786,8 +787,8 @@ internal fun AppRoot(
                         com.argentroom.app.camera.SpCameraScreen(
                             onClose = { pop() },
                             previousOriginal = originals.firstOrNull(),
-                            onOpenInEditor = { uri ->
-                                openCameraFrame(uri, originals)
+                            onOpenInEditor = { uri,archiveFrames ->
+                                openCameraFrame(uri, originals,archiveFrames)
                                 growIntoEditor = true
                                 popToEditor()
                             },
