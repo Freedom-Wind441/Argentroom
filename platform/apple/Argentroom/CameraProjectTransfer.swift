@@ -39,10 +39,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
         let info=try projection(manifest)
         return(string(info.source_sha256),Int(info.source_bytes),info.is_raw != 0)
     }
-    private init(source:URL,directory:URL,manifest:Data,info:ARCameraProjectInfo)throws{
-        self.source=source;self.directory=directory;self.manifest=manifest
-        name=Self.string(info.source_name);hash=Self.string(info.source_sha256)
-        bytes=Int(info.source_bytes);isRaw=info.is_raw != 0
+    static func mappedRecipe(_ info:ARCameraProjectInfo)throws->Recipe{
         var r=Recipe()
         if info.recipe_state==2 {
             r.film=Self.string(info.film_id);r.paperID=Self.string(info.print_id)
@@ -50,7 +47,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
             r.highlights=info.highlights;r.shadows=info.shadows;r.whites=info.whites;r.blacks=info.blacks
             r.halo=info.halation;r.headroom=info.headroom
             r.grain=info.grain != 0;r.autoExposure=info.auto_exposure != 0
-            if isRaw,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
+            if info.is_raw != 0,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
                 r.rawImport=RawImportSettings(mode:mode,temperature:info.raw_temperature,tint:info.raw_tint)
             }
             if info.crop_active != 0 {
@@ -63,7 +60,67 @@ final class CameraProjectTransfer:@unchecked Sendable {
         // Reject a native projection beyond local control limits instead of
         // silently clamping values or changing the preserved foreign recipe.
         try StudioLookStore.validate(r)
-        recipe=r
+        return r
+    }
+    /// Only explicitly changed, supported controls are reverse-mapped.
+    /// Local-only controls are not silently substituted into the foreign
+    /// recipe; its original bytes and unknown fields stay intact.
+    static func derivedManifest(_ original:Data,current:Recipe,uprightWidth:Int,uprightHeight:Int)throws->Data{
+        let info=try projection(original)
+        guard info.recipe_state==2 else{throw StudioError.native("原 Android 工程没有可回写的已编辑配方。")}
+        let base=try mappedRecipe(info)
+        try StudioLookStore.validate(current)
+        guard current.film==base.film,current.paperID==base.paperID,current.frame==base.frame else{
+            throw StudioError.native("胶片、相纸或片边发生改变；当前反向传输尚不支持这些更换。请保留本机工程或复制原 Android 工程。")
+        }
+        var e=ARProjectEdits()
+        func changed<T:BinaryInteger>(_ a:Double,_ b:Double,_ mask:T)->Bool{
+            if a==b{return false};e.mask |= UInt32(mask);return true
+        }
+        if changed(base.filmEV,current.filmEV,AR_PROJECT_EDIT_FILM_EV){e.film_ev=current.filmEV}
+        if changed(base.paperEV,current.paperEV,AR_PROJECT_EDIT_PAPER_EV){e.paper_ev=current.paperEV}
+        if changed(base.highlights,current.highlights,AR_PROJECT_EDIT_HIGHLIGHTS){e.highlights=current.highlights}
+        if changed(base.shadows,current.shadows,AR_PROJECT_EDIT_SHADOWS){e.shadows=current.shadows}
+        if changed(base.whites,current.whites,AR_PROJECT_EDIT_WHITES){e.whites=current.whites}
+        if changed(base.blacks,current.blacks,AR_PROJECT_EDIT_BLACKS){e.blacks=current.blacks}
+        if changed(base.halo,current.halo,AR_PROJECT_EDIT_HALATION){e.halation=current.halo}
+        if changed(base.headroom,current.headroom,AR_PROJECT_EDIT_HEADROOM){e.headroom=current.headroom}
+        if base.grain != current.grain{e.mask |= UInt32(AR_PROJECT_EDIT_GRAIN);e.grain=current.grain ? 1:0}
+        if base.autoExposure != current.autoExposure{e.mask |= UInt32(AR_PROJECT_EDIT_AUTO_EXPOSURE);e.auto_exposure=current.autoExposure ? 1:0}
+        if base.rawSettings.decodeKey != current.rawSettings.decodeKey{
+            guard info.is_raw != 0,current.rawSettings.mode == .custom else{
+                throw StudioError.native("当前反向传输仅支持自定义 RAW 白平衡变化。")
+            }
+            e.mask |= UInt32(AR_PROJECT_EDIT_RAW_WB);e.raw_temperature=current.rawSettings.temperature;e.raw_tint=current.rawSettings.tint
+        }
+        if base.crop != current.crop{
+            guard info.has_unmapped_geometry==0,info.has_unmapped_masks==0,info.has_unmapped_stamp==0 else{
+                throw StudioError.native("原工程包含尚未适配的几何或蒙版，不能回写新的裁切。")
+            }
+            e.mask |= UInt32(AR_PROJECT_EDIT_CROP)
+            if let crop=current.crop{
+                guard crop.rect(width:uprightWidth,height:uprightHeight) != nil else{
+                    throw StudioError.native("当前真实参考尺寸无法证明该裁切含有效像素。")
+                }
+                e.crop_active=1;e.crop_center_x=crop.centerX;e.crop_center_y=crop.centerY;e.crop_size_x=crop.sizeX;e.crop_size_y=crop.sizeY
+            }else{e.crop_active=0}
+        }
+        guard e.mask != 0 else{throw StudioError.native("当前没有可回写的显影参数变化，可直接复制原 Android 工程。")}
+        var output=AREditedManifest()
+        defer{ar_camera_project_edited_manifest_free(&output)}
+        let rc=original.withUnsafeBytes{bytes in
+            ar_camera_project_edit_manifest(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,&e,&output)
+        }
+        guard rc==0,let bytes=output.bytes,output.length>0 else{
+            throw StudioError.native("回写的控制超出该 Android 原配方兼容范围，原工程未修改。")
+        }
+        return Data(bytes:bytes,count:output.length)
+    }
+    private init(source:URL,directory:URL,manifest:Data,info:ARCameraProjectInfo)throws{
+        self.source=source;self.directory=directory;self.manifest=manifest
+        name=Self.string(info.source_name);hash=Self.string(info.source_sha256)
+        bytes=Int(info.source_bytes);isRaw=info.is_raw != 0
+        recipe=try Self.mappedRecipe(info)
         var omitted=[String]()
         if info.has_unmapped_geometry != 0{omitted.append("裁切/方向")}
         if info.has_unmapped_masks != 0{omitted.append("局部蒙版")}
@@ -159,7 +216,7 @@ final class OriginalCameraPackage:Identifiable,@unchecked Sendable {
     private let directory:URL
     private init(url:URL,directory:URL){self.url=url;self.directory=directory}
     deinit{try? FileManager.default.removeItem(at:directory)}
-    static func make(manifest:Data,source:URL)throws->OriginalCameraPackage{
+    static func make(manifest:Data,source:URL,derived:Bool=false)throws->OriginalCameraPackage{
         let info=try CameraProjectTransfer.projection(manifest)
         let (sourceHash,count,_)=try CameraProjectTransfer.sourceIdentity(manifest)
         guard manifest.count<=CameraProjectTransfer.headerLimit,count>0 else{throw StudioProjectFailure.invalid}
@@ -172,7 +229,7 @@ final class OriginalCameraPackage:Identifiable,@unchecked Sendable {
         if let available=space.volumeAvailableCapacityForImportantUsage ?? space.volumeAvailableCapacity.map({Int64($0)}),
             available<Int64(count)+Int64(manifest.count)+64*1024*1024{throw StudioProjectFailure.capacity}
         let sourceName=withUnsafeBytes(of:info.source_name){String(decoding:$0.prefix(while:{$0 != 0}),as:UTF8.self)}
-        let label=(sourceName as NSString).deletingPathExtension+".argentroom"
+        let label=(sourceName as NSString).deletingPathExtension+(derived ? "-derived":"")+".argentroom"
         let destination=directory.appendingPathComponent(label)
         guard FileManager.default.createFile(atPath:destination.path,contents:nil) else{throw StudioProjectFailure.unavailable}
         let input=try FileHandle(forReadingFrom:source);defer{try? input.close()}

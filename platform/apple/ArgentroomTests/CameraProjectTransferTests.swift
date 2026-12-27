@@ -44,6 +44,29 @@ final class CameraProjectTransferTests:XCTestCase {
         let untouched=try fresh.prepareOriginalAndroidPackage(saved.id)
         XCTAssertEqual(try Data(contentsOf:untouched.url),sourceData,
             "Copying the original foreign package after native edits restores the exact untouched container")
+        // A separate native-adjusted derivative retains the original bytes
+        // and can be opened as a genuine v1 portable project.
+        var next=edited;next.shadows = -12;next.crop=NativeCrop(centerX:0.62,centerY:0.39,sizeX:0.35,sizeY:0.25)
+        let derivative=try fresh.prepareDerivedAndroidPackage(saved.id,recipe:next,uprightWidth:4000,uprightHeight:3000)
+        let reopenedDerivative=try CameraProjectTransfer.read(derivative.url)
+        XCTAssertEqual(reopenedDerivative.hash,transfer.hash)
+        XCTAssertEqual(reopenedDerivative.recipe.filmEV,next.filmEV)
+        XCTAssertEqual(reopenedDerivative.recipe.shadows,next.shadows)
+        XCTAssertEqual(reopenedDerivative.recipe.crop,next.crop)
+        XCTAssertNotEqual(reopenedDerivative.manifest,transfer.manifest)
+        let (parentManifest,parentCompatibility)=try XCTUnwrap(fresh.originalForeignManifestForNewVersion(saved.id))
+        XCTAssertEqual(parentManifest,transfer.manifest)
+        let independent=try fresh.save(name:"Native independent revision",source:opened,recipe:next,
+            pixelCeiling:12_000_000,foreignManifest:parentManifest,compatibility:parentCompatibility)
+        XCTAssertNotEqual(independent.id,saved.id)
+        XCTAssertEqual(try fresh.reopen(independent.id).0.recipe,next)
+        let independentOriginal=try fresh.prepareOriginalAndroidPackage(independent.id)
+        XCTAssertEqual(try Data(contentsOf:independentOriginal.url),sourceData)
+        var differentStock=next;differentStock.film="fujifilm_velvia_100"
+        XCTAssertThrowsError(try fresh.prepareDerivedAndroidPackage(saved.id,recipe:differentStock,uprightWidth:4000,uprightHeight:3000))
+        XCTAssertThrowsError(try fresh.prepareDerivedAndroidPackage(saved.id,recipe:recipe,uprightWidth:4000,uprightHeight:3000))
+        XCTAssertEqual(try Data(contentsOf:manifestFile),transfer.manifest)
+        XCTAssertEqual(try Data(contentsOf:untouched.url),sourceData)
         XCTAssertEqual(try Data(contentsOf:fixture),sourceData)
         let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
         let renderer=try NativeRenderer(directory:assets)

@@ -16,7 +16,7 @@ Upstream baseline:
 - annotated tag object: `24fa7e5463cbf8b8615dbd2b16c933a294d52400`
 - peeled commit: `b93f6e45c194f5df9b02a43b1af9a54b4f41f33f`
 - tag signature: none; the archive hash is therefore the shipping trust anchor
-- audited patched-tree aggregate: `29be40072fe3b05cba3e7768e4d8cacafbc2c18e5d962a13cbba855ff0b3745d`
+- audited patched-tree aggregate: `7f42e268705a558f000ec6c97cd763b9a2f38f340bac76f4ceb5a1029e0a68a3`
   over the resolver's sorted 100-file source/header manifest
 
 Patch order:
@@ -139,6 +139,14 @@ Patch order:
     behaviour); and starts every plane from the default curve instead of
     indeterminate stack memory. It also keeps the legacy Kodak JPEG loader
     unreachable under `LIBRAW_NO_KODAK_JPEG`, as it was in the `NO_JPEG` build.
+
+27. `0027-preserve-olympus-terminal-lookahead.patch`
+    (`1e6760e5406a7980e8c24f93b34e00e5ceccd2e635e9382168d59b68e848f1c6`)
+    restores real OM-1/OM-1 II terminal word lookahead compatibility.
+    The physical input length and every consumed entropy bit remain bounded:
+    the final partially available word is zero-filled only for prefetch,
+    and any attempt to consume synthetic padding is rejected. Existing
+    metadata, arithmetic and decoder-work protections remain unchanged.
 
 Patch 0021 deliberately preserves ordered first-match decoding rather than
 requiring a prefix-free codebook: Panasonic S5M2 metadata contains an 8-bit

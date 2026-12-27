@@ -16,6 +16,7 @@ struct StudioView:View {
     @State private var camera=false
     @State private var showLooks=false
     @State private var showProjects=false
+    @State private var stockNotes:FilmStock?
     @State private var comparing=false
     @State private var splitComparing=false
     @State private var splitFraction=0.5
@@ -147,6 +148,9 @@ struct StudioView:View {
                 }
             }
             .fullScreenCover(isPresented:$camera){NativeCamera{url in resetComparison();studio.openFile(url)}}
+            .sheet(item:$stockNotes){stock in
+                StockNotesSheet(stock:stock,note:studio.fieldNote(for:stock.id)).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+            }
             .sheet(isPresented:$showLooks){StudioLooksSheet(studio:studio).presentationDetents([.large]).presentationDragIndicator(.visible)}
             .sheet(isPresented:$showProjects){
                 StudioProjectsSheet(studio:studio,pixelCeiling:maxPixels,onOpened:{
@@ -311,7 +315,7 @@ struct StudioView:View {
             filmHeading
             filmSearchField
             ScrollView(.horizontal,showsIndicators:false){
-                LazyHStack(spacing:8){ForEach(stocks){stock in stockCard(stock,vertical:true).frame(width:144)}}
+                LazyHStack(spacing:8){ForEach(stocks){stock in stockCard(stock,vertical:true).frame(width:dynamicType.isAccessibilitySize ? 206:144)}}
             }
         }
     }
@@ -355,32 +359,45 @@ struct StudioView:View {
         }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
     }
     private func stockCard(_ stock:FilmStock,vertical:Bool)->some View {
-        Button{searchingFilm=false;studio.selectFilm(stock)}label:{
-            let selected=studio.recipe.film==stock.id
-            VStack(alignment:.leading,spacing:5){
-                if let image=StockArtwork.image(stock.id){
-                    Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
-                        .frame(maxWidth:.infinity,maxHeight:vertical ? 42:50)
-                        .accessibilityHidden(true)
-                }else{
-                    HStack{
-                        Image(systemName:stock.experimental ? "flask":"film").foregroundStyle(accent)
-                        Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced())
-                    }.frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
-                }
-                Text(stock.name).font(.subheadline.weight(.semibold)).lineLimit(2)
-                HStack{
-                    Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced())
-                    Spacer()
-                    if stock.experimental{Text("LAB").font(.caption2.weight(.bold)).foregroundStyle(accent)}
-                    if selected{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)}
-                }
-            }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
-                .background(selected ? accent.opacity(0.17):Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
-                .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(selected ? accent.opacity(0.8):.clear,lineWidth:1))
-        }.buttonStyle(DarkroomPressStyle()).accessibilityAddTraits(studio.recipe.film==stock.id ? .isSelected:[])
-            .accessibilityIdentifier("film."+stock.id)
-            .disabled(studio.exporting)
+        let selected=studio.recipe.film==stock.id
+        return VStack(alignment:.leading,spacing:1){
+            Button{searchingFilm=false;studio.selectFilm(stock)}label:{
+                VStack(alignment:.leading,spacing:5){
+                    if let image=StockArtwork.image(stock.id){
+                        Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
+                            .frame(maxWidth:.infinity,maxHeight:vertical ? 42:50).accessibilityHidden(true)
+                    }else{
+                        HStack{
+                            Image(systemName:stock.experimental ? "flask":"film").foregroundStyle(accent)
+                            Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced())
+                        }.frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
+                    }
+                    Text(stock.name).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    HStack(spacing:4){
+                        if stock.experimental{Text("LAB").font(.caption2.weight(.bold)).foregroundStyle(accent)}
+                        Spacer()
+                        if selected{Image(systemName:"checkmark.circle.fill").foregroundStyle(accent).accessibilityHidden(true)}
+                    }.accessibilityHidden(true)
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,10).padding(.top,10)
+                    .contentShape(Rectangle())
+            }.buttonStyle(DarkroomPressStyle()).accessibilityAddTraits(selected ? .isSelected:[])
+                .accessibilityIdentifier("film."+stock.id).disabled(studio.exporting)
+            HStack(spacing:2){
+                Text(stock.iso.map{"ISO \($0)"} ?? "FILM").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    .padding(.leading,10)
+                Spacer(minLength:0)
+                stockNoteAction(stock)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+            .background(selected ? accent.opacity(0.17):Color.secondary.opacity(0.1),in:RoundedRectangle(cornerRadius:14))
+            .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(selected ? accent.opacity(0.8):.clear,lineWidth:1).allowsHitTesting(false))
+    }
+    private func stockNoteAction(_ stock:FilmStock)->some View{
+        Button{searchingFilm=false;stockNotes=stock}label:{
+            Image(systemName:"info.circle").font(.system(size:17,weight:.medium))
+                .foregroundStyle(.secondary).frame(minWidth:44,minHeight:44)
+        }.buttonStyle(.plain).accessibilityLabel(stock.name+" · 资料")
+            .accessibilityIdentifier("film.note."+stock.id)
     }
     private var mobileDock:some View {
         HStack(spacing:8){
@@ -479,6 +496,7 @@ struct StudioView:View {
                         Image(uiImage:image).resizable().aspectRatio(contentMode:.fit).frame(width:76,height:42)
                             .accessibilityHidden(true)
                         Text(chosen.name).font(.subheadline.weight(.medium))
+                        Spacer();stockNoteAction(chosen)
                     }
                 }
                 Picker("相纸 / 印片",selection:$studio.recipe.paperID){

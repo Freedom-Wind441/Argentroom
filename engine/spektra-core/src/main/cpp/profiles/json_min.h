@@ -110,7 +110,11 @@ public:
           array_limit_(portable_ ? 4096 : kMaxArrayElements),
           string_limit_(portable_ ? 4u*65536 : kMaxDecodedStringBytes) {}
 
-    ValuePtr parse() {
+    // Optional token spans for byte-preserving portable recipe edits. Keys
+    // are valid only while the parsed tree lives. Normal parsing has no map.
+    using Spans = std::map<const Value*, std::pair<size_t, size_t>>;
+    ValuePtr parse(Spans* spans = nullptr) {
+        spans_ = spans;
         if (n_ > input_limit_)
             throw std::runtime_error("JSON: input exceeds document byte limit");
         skip_ws();
@@ -127,6 +131,7 @@ private:
     const bool portable_;
     const size_t member_limit_,input_limit_,depth_limit_,node_limit_,array_limit_,string_limit_;
     size_t nodes_ = 0;
+    Spans* spans_ = nullptr;
 
     [[noreturn]] void fail(const std::string& msg) {
         throw std::runtime_error("JSON parse error at " + std::to_string(pos_) + ": " + msg);
@@ -151,6 +156,15 @@ private:
     }
 
     ValuePtr parse_value(size_t depth) {
+        if (!spans_) return parse_token(depth);
+        skip_ws();
+        size_t start = pos_;
+        auto node = parse_token(depth);
+        spans_->emplace(node.get(), std::make_pair(start, pos_));
+        return node;
+    }
+
+    ValuePtr parse_token(size_t depth) {
         if (depth > depth_limit_) fail("nesting depth limit exceeded");
         // Fail before string/token decoding can allocate when the next value
         // would exceed the global node budget.

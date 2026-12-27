@@ -57,6 +57,8 @@ targets:
       - path: ../../engine/spektra-core/src/main/assets/spektra
         type: folder
         buildPhase: resources
+      - path: ../../app/src/main/assets/silverphase/stock_field_notes.json
+        buildPhase: resources
       - path: ../../app/src/main/assets/silverphase/covers
         type: folder
         buildPhase: resources

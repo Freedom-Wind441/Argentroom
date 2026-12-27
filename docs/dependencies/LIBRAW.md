@@ -10,7 +10,7 @@ Status: implemented for ticket [Patch LibRaw to 0.22.2 and add hostile-RAW regre
 | Official archive | `https://www.libraw.org/data/LibRaw-0.22.2.tar.gz` |
 | Archive size | `1,682,962` bytes |
 | Archive SHA-256 | `de86b035655accff8d4010f1a221fdf50d353cb7b1422ba26f14a0db92612cfa` |
-| Audited patched-tree SHA-256 | `29be40072fe3b05cba3e7768e4d8cacafbc2c18e5d962a13cbba855ff0b3745d` over the sorted 100-file source/header manifest |
+| Audited patched-tree SHA-256 | `7f42e268705a558f000ec6c97cd763b9a2f38f340bac76f4ceb5a1029e0a68a3` over the sorted 100-file source/header manifest |
 | Annotated Git tag object | `24fa7e5463cbf8b8615dbd2b16c933a294d52400` |
 | Peeled release commit | `b93f6e45c194f5df9b02a43b1af9a54b4f41f33f` |
 | Signature | The annotated tag is not signed; the official URL plus archive SHA-256 is the shipping trust anchor. |
@@ -60,6 +60,7 @@ The complete manifest and patch hashes are in
 | `0024-define-xtrans-negative-index-arithmetic.patch` | Rewrites X-Trans neighbor offsets from undefined `-i << c` to the intended `-(i << c)`. A valid 520 x 520 public-seam X-Trans DNG keeps the exact pre-fix float digest while ASan/UBSan stays clean; the digest is build-configuration-sensitive, so the host contract test pins one value per leg: `5238915555911424415` serial (matching the pre-fix capture), `2892219489530756344` OpenMP. |
 | `0025-define-icc-s15fixed16-conversion.patch` | Rounds generated ICC XYZ coefficients in the signed domain before defined s15Fixed16 word encoding, preserving negative ACES matrix entries without floating-to-unsigned undefined behavior. |
 | `0026-harden-lossy-dng-jpeg-loader.patch` | Hardens the lossy-JPEG DNG loader reached once libjpeg-turbo is linked: the tile-stream bound of 0006, 8-bit single-scan Huffman JPEG tiles only, no decompressor leak on a libjpeg error, `MapPolynomial` clamped before the `ushort` conversion, a defined default curve for every plane, and the legacy Kodak JPEG loader kept unreachable (`LIBRAW_NO_KODAK_JPEG`). |
+| `0027-preserve-olympus-terminal-lookahead.patch` | Preserves all earlier bounds while separating deterministic machine-word lookahead from actual consumed source bits. Real OM-1/OM-1 II decompression and the preceding E-M1 II reference are byte-identical to the official ordinary decoder. |
 
 Panasonic C8 codebooks are intentionally decoded in metadata order. Requiring a
 prefix-free table would reject a real S5M2 table whose 8-bit entry shadows two
@@ -185,7 +186,7 @@ s15Fixed16 conversion while retaining negative ACES profile coefficients. The
 under Clang 18.1.3 ASan + UBSan + float-cast-overflow on 2026-09-01, including
 both-endian hostile next/reduced IFDs and the complete RAW precision contract.
 Patch 0026 (2026-11-07) hardens the lossy-JPEG DNG loader that `USE_JPEG` makes
-reachable. The current 26-patch `29be4007…` aggregate, built with libjpeg-turbo
+reachable. The preceding 26-patch `29be4007…` aggregate, built with libjpeg-turbo
 3.1.4 under GCC ASan + UBSan + float-cast-overflow, passed the host suite
 including the new `sfraw.lossy-dng.contract` (baseline decode and descriptor,
 progressive and non-JPEG tiles failing closed without leaks, a NaN /
@@ -340,3 +341,42 @@ The Android CI job also extracts that ZIP and uses its standalone project with
 NDK 27 to rebuild x86_64 `libsfraw.so`, then checks its SONAME, JNI and
 recipient-marker exports, and 16 KiB `PT_LOAD` alignment. That automated result
 is not a legal conclusion.
+
+
+### Patch 0027: real OM System ordinary RAW compatibility
+
+The verified CC0 files listed in `platform/common/tests/raw-specimens-cc0.json`
+for OM SYSTEM OM-1, OM-1 Mark II, and Olympus E-M1 II are the ordinary camera
+acceptance corpus. With the preceding audited 26-patch source, the two OM-1
+files opened successfully but could not unpack; both file and memory routes
+returned an I/O failure. The unchanged official 0.22.2 decoder could decode
+all three. This isolated compatibility difference concerns terminal word
+lookahead, not unsupported camera hardware or a JPEG fallback.
+
+Patch 27 permits a bounded, deterministic zero-filled word lookahead but
+checks real source-bit availability at every entropy-bit consumption.
+No synthetic bit may be consumed, and the earlier metadata, checked predictor
+arithmetic and work bounds remain intact.
+
+Independent host comparison using the same pinned library and original decoder:
+- OM-1 sensor SHA-256 `e76d36fd88a7559d30f4e93147ed9f09b3a4573578e311b53f767bdaf4857c31`,
+  16-bit RGB `0cbad7b591b3e4cc3e2db73400c9b4d98d5a6b5824b97f15dc94a5853f47d55e`.
+- OM-1 II sensor SHA-256 `c833242a92839771353e70a0f11620ce14f9b02f7c373f1217c2aa9c0845280c`,
+  16-bit RGB `9eb4b4733aa757b2826e95344698c4818f802965582980d930e95c6324a1b933`.
+- E-M1 II sensor SHA-256 `09630ade7c0b48dccb11bfb4c092580eac4d9423c380b975129ef700dcadf419`,
+  16-bit RGB `01b055b0a06ccc8409ad91714c80b45db2a2d54a9b7d784d6bbdff0d447d2d04`.
+
+All sensor arrays and downstream 16-bit RGB bytes matched the official ordinary
+decoder. Both OM models decoded 5220×3912; E-M1 II 5240×3912. The entire patched
+LibRaw static library was separately built with address and undefined-behavior
+sanitizers. All three genuine images and 12 ordinary shortened copies
+(1, 4, 64, 4096 bytes each) passed the actual acceptance/rejection regression;
+the full sensor and RGB hashes also matched. LeakSanitizer could not execute
+under the traced host environment and is not claimed. These are host results,
+not an unconditional claim about all camera variations or a mobile performance
+measurement.
+
+The resolver verified exact 26→27 migration, fresh checksummed release archive
+patching, and idempotent repeat configuration with the new 100-file manifest.
+Use `AR_OLYMPUS_TEST_FIXTURES` to point the optional portable host test at the three
+SHA-verified normal files. The originals remain immutable.

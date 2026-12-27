@@ -5,7 +5,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { util, buffer } from '@kit.ArkTS';
 import native from 'libentry.so';
-import { CameraProjectProjection } from 'libentry.so';
+import { CameraProjectProjection, Recipe } from 'libentry.so';
 
 const marker: number[] = [65,82,71,80,82,79,74,1];
 const HEADER_LIMIT: number = 4*1024*1024+32*1024;
@@ -14,6 +14,11 @@ export interface PortableCameraDocument {
   path: string;
   manifest: CameraProjectProjection;
   id: string;
+  manifestData:Uint8Array;
+}
+export interface PortableCameraExport {
+  project:PortableCameraDocument;
+  manifestData:Uint8Array;
 }
 export interface PortableCameraEntry {
   id: string;
@@ -129,7 +134,7 @@ export class CameraProjects {
         // Publication is a single move of the private, fully verified directory.
         fileIo.renameSync(transient,destination);
         published=true;
-        return { path: destination+(projection.raw?'/source.dng':'/source.jpg'),manifest:projection,id:id };
+        return { path: destination+(projection.raw?'/source.dng':'/source.jpg'),manifest:projection,id:id,manifestData:manifest };
       } finally { fileIo.closeSync(input); }
     } finally {
       if (!published && fileIo.accessSync(transient)) {
@@ -162,15 +167,23 @@ export class CameraProjects {
     if (fileIo.statSync(path).size!==projection.sourceBytes || (await digestFile(path))!==projection.sourceSha256) {
       throw new Error('原片校验失败，未覆盖');
     }
-    return { path:path, manifest:projection, id:id };
+    return { path:path, manifest:projection, id:id, manifestData:data };
   }
-  async exportOriginal(id: string,uri: string): Promise<void> {
+  async prepareDerived(id:string,recipe:Recipe,width:number,height:number):Promise<PortableCameraExport>{
     const project=await this.reopen(id);
-    const file=this.root+'/'+id+'/original.json';
-    const size=fileIo.statSync(file).size;
-    const manifestFile=fileIo.openSync(file,fileIo.OpenMode.READ_ONLY);
-    let manifest: Uint8Array;
-    try { manifest=await exact(manifestFile.fd,size); } finally { fileIo.closeSync(manifestFile); }
+    const edited=native.deriveProjectManifest(project.manifestData.buffer,recipe,width,height);
+    const data=new Uint8Array(edited);
+    const check=native.inspectProject(data.buffer);
+    if(check.sourceSha256!==project.manifest.sourceSha256||check.sourceBytes!==project.manifest.sourceBytes||
+        check.raw!==project.manifest.raw){throw new Error('新配方原片凭证不一致');}
+    return {project:project,manifestData:data};
+  }
+  async exportOriginal(id:string,uri:string):Promise<void>{
+    const project=await this.reopen(id);
+    await this.exportPrepared({project:project,manifestData:project.manifestData},uri);
+  }
+  async exportPrepared(transfer:PortableCameraExport,uri:string):Promise<void>{
+    const project=transfer.project;const manifest=transfer.manifestData;
     const expected=native.inspectProject(manifest.buffer);
     if (expected.sourceSha256!==project.manifest.sourceSha256 || expected.sourceBytes!==project.manifest.sourceBytes) {
       throw new Error('工程在读取期间发生变化');
@@ -184,8 +197,9 @@ export class CameraProjects {
     let footer: Uint8Array;
     try {
       // The system save picker supplied this exact user-authorised URI.
-      const out=fileIo.openSync(uri,fileIo.OpenMode.WRITE_ONLY|fileIo.OpenMode.TRUNC);
+      const out=fileIo.openSync(uri,fileIo.OpenMode.WRITE_ONLY);
       try {
+        if(fileIo.statSync(out.fd).size!==0){throw new Error('请选择一个全新的工程文件；不会覆盖已存在的文件');}
         writeAll(out.fd,prefix);writeAll(out.fd,manifest);
         let left=expected.sourceBytes;
         while (left>0) {

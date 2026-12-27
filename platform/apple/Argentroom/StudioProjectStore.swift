@@ -244,6 +244,15 @@ final class StudioProjectStore:@unchecked Sendable {
         guard hash==project.sourceHash,count==project.sourceBytes,raw==project.isRaw else{throw StudioProjectFailure.changed}
         return data
     }
+    func originalForeignManifestForNewVersion(_ id:UUID)throws->(Data,String)?{
+        Self.lock.lock();defer{Self.lock.unlock()}
+        let (records,originals)=try folders()
+        let project=try readManifest(manifestURL(id,in:records))
+        guard let receipt=project.foreignRecipe else{return nil}
+        let manifest=try verifiedForeign(project,in:records)
+        try Self.verify(sourceURL(project.sourceHash,in:originals),project:project)
+        return(manifest,receipt.compatibility)
+    }
     // The untouched Android manifest is paired with its verified source,
     // never with a modified native recipe or a different photograph.
     func prepareOriginalAndroidPackage(_ id:UUID)throws->OriginalCameraPackage{
@@ -254,6 +263,17 @@ final class StudioProjectStore:@unchecked Sendable {
         let source=sourceURL(project.sourceHash,in:originals)
         try Self.verify(source,project:project)
         return try OriginalCameraPackage.make(manifest:manifest,source:source)
+    }
+    func prepareDerivedAndroidPackage(_ id:UUID,recipe:Recipe,uprightWidth:Int,uprightHeight:Int)throws->OriginalCameraPackage{
+        Self.lock.lock();defer{Self.lock.unlock()}
+        let (records,originals)=try folders()
+        let project=try readManifest(manifestURL(id,in:records))
+        let original=try verifiedForeign(project,in:records)
+        let edited=try CameraProjectTransfer.derivedManifest(original,current:recipe,
+            uprightWidth:uprightWidth,uprightHeight:uprightHeight)
+        let source=sourceURL(project.sourceHash,in:originals)
+        try Self.verify(source,project:project)
+        return try OriginalCameraPackage.make(manifest:edited,source:source,derived:true)
     }
     /// An independently owned working source. RAW is copied into a temporary
     /// immutable snapshot while the store lock protects it from deletion.

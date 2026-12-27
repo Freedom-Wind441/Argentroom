@@ -74,6 +74,9 @@ final class EncodedJPEG:@unchecked Sendable{
     fileprivate init(url:URL,directory:URL,width:Int,height:Int,bytes:Int){
         self.url=url;self.directory=directory;self.width=width;self.height=height;self.bytes=bytes
     }
+    func markPhotoLibraryStarted()throws{
+        try PrintScratchPool.markPhotoLibraryStarted(directory:directory)
+    }
     deinit{try? FileManager.default.removeItem(at:directory)}
 }
 
@@ -205,13 +208,11 @@ struct Raster: Sendable {
     /// Use the same system encoder and quality as jpeg(), but write the
     /// compressed image straight to a private file. The entire encoded JPEG
     /// never needs to become a second resident Data allocation.
-    func encodePrivateJPEG() throws -> EncodedJPEG {
+    func encodePrivateJPEG(pool:PrintScratchPool = .shared) throws -> EncodedJPEG {
         try Task.checkCancellation()
         guard let image else {throw StudioError.invalidImage}
-        let directory=FileManager.default.temporaryDirectory
-            .appendingPathComponent("Argentroom-Print-"+UUID().uuidString,isDirectory:true)
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
-        let url=directory.appendingPathComponent("Argentroom.jpg")
+        let (directory,url)=pool.allocate()
+        try pool.create(directory)
         var published=false
         defer{if !published{try? FileManager.default.removeItem(at:directory)}}
         guard let destination=CGImageDestinationCreateWithURL(url as CFURL,UTType.jpeg.identifier as CFString,1,nil)
