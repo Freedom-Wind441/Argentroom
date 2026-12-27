@@ -13,14 +13,21 @@ import com.argentroom.app.look.*
 import com.argentroom.app.render.*
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,7 +49,10 @@ internal fun EditorToolOverlays(
     cropBmp: Bitmap?,
     maskGeometryShown: Boolean,
     sampleReady: Boolean,
-    loadSourceCachedForZoom: suspend (maxEdge: Int) -> DecodedSourceCache.Lease,
+    grayAnchor:GraySamplingAnchor?,
+    grayWaiting:Boolean,
+    grayBitmap:Bitmap?,
+    grayDisplayAdjusted:Boolean,
     statusState: MutableState<String>,
 ) {
     val previewTickState = screen.previewTickState
@@ -69,47 +79,85 @@ internal fun EditorToolOverlays(
         )
     }
 
+    // A missing/retired reference must not open a ghost tool or sample
+    // stale pixels. Give a cancellable modal until the matching settle arrives.
+    if(grayWaiting){
+        val close={
+            screen.grayPointGate.invalidate()
+            toolVm.onAction(EditorToolAction.CloseSample)
+        }
+        AlertDialog(
+            onDismissRequest=close,
+            title={Text(stringResource(R.string.editor_sample_title_wb))},
+            text={Text(stringResource(R.string.editor_sample_wait_reference))},
+            confirmButton={TextButton(onClick=close){Text(stringResource(R.string.tool_cancel))}},
+        )
+    }
+
     // --- eyedropper: WB gray-point, or a color-/luminance-range mask target ---
     if (sampleReady) {
         PixelSampleOverlay(
-            bitmap = requireNotNull(cropBmp),
+            // The WB tap must be registered to the true before ROI, not
+            // a cropped/letterboxed developed film or its physical edge.
+            bitmap = if(toolUi.sampleWb)requireNotNull(grayBitmap)else requireNotNull(cropBmp),
             title = when {
                 toolUi.sampleWb -> stringResource(R.string.editor_sample_title_wb)
                 toolUi.sampleLuminance -> stringResource(R.string.editor_sample_title_tone)
                 else -> stringResource(R.string.editor_sample_title_color)
             },
             hint = when {
-                toolUi.sampleWb -> stringResource(R.string.editor_sample_hint_wb)
+                toolUi.sampleWb -> stringResource(if(grayDisplayAdjusted)R.string.editor_sample_hint_wb_adjusted else R.string.editor_sample_hint_wb_registered)
                 toolUi.sampleLuminance -> stringResource(R.string.editor_sample_hint_tone)
                 else -> stringResource(R.string.editor_sample_hint_color)
             },
             onPick = { r, g, b, nx, ny ->
                 val tool = toolVm.current
                 if (tool.sampleWb) {
+                    val anchor=grayAnchor
+                    // Freeze the full edit *at confirmation*, not after a
+                    // potentially slow worker. No result may overwrite a
+                    // later slider edit, recipe, authorization or photo.
+                    val frozen=runCatching{session.snapshot()}.getOrNull()
+                    val source=session.source.value
+                    if(anchor==null||frozen==null||!anchor.matchesCurrent(session,ctx,tool.cropOpen)){
+                        toolVm.onAction(EditorToolAction.CloseSample)
+                        scope.launch{scope.showEditorMessage(snackbarHost,ctx.getString(R.string.editor_msg_wb_sample_failed))}
+                        return@PixelSampleOverlay
+                    }
+                    val ticket=screen.grayPointGate.begin(screen.metadataEpoch.longValue,source,frozen)
                     toolVm.onAction(EditorToolAction.CloseSample)
-                    // Sample the engine INPUT (linear ProPhoto — creative WB's space) at the tap
-                    // and solve the WB that neutralizes it. Off the main thread (decode + crop).
-                    scope.launch {
-                        runCatching {
-                            val avg = loadSourceCachedForZoom(MAX_EDGE_PX).use { fullLease ->
-                                withContext(dispatchers.default) {
-                                    val crop = cropLinearImageRect(fullLease.image, nx, ny, 5, 5)
-                                    try { avgRgb(crop) } finally { crop.close() }
+                    scope.launch{
+                        fun current()=runCatching{
+                            !anchor.frame.retired&&screen.grayPointGate.accepts(
+                                ticket,screen.metadataEpoch.longValue,session.source.value,session.snapshot(),
+                            )&&anchor.matchesCurrent(session,ctx,toolVm.current.cropOpen)
+                        }.getOrDefault(false)
+                        try{
+                            if(!current())return@launch
+                            val lease=screen.sourceCache.acquire(anchor.frame)?:return@launch
+                            val result=lease.use{
+                                withContext(dispatchers.default){
+                                    val cc=currentCoroutineContext()
+                                    solveRegisteredGrayPoint(it,anchor,nx,ny,{profile->FilmStockBalance.matrix(ctx,profile)}){cc.ensureActive()}
                                 }
                             }
-                            CreativeWhiteBalance.solveNeutral(
-                                avg.first, avg.second, avg.third,
-                                state.creativeWbTemp, state.creativeWbTint,
-                            )
-                        }.onSuccess { (t, ti) ->
-                            state.creativeWbTemp = t; state.creativeWbTint = ti
-                            status = ctx.getString(R.string.editor_status_wb_set)
-                        }.onFailure {
-                            Diag.w("white balance sample failed: ${it.message}")
-                            scope.showEditorMessage(
-                                snackbarHost,
-                                ctx.getString(R.string.editor_msg_wb_sample_failed),
-                            )
+                            currentCoroutineContext().ensureActive()
+                            if(!current())return@launch
+                            if(result==null){
+                                scope.showEditorMessage(snackbarHost,ctx.getString(R.string.editor_msg_wb_sample_unreliable))
+                            }else{
+                                Snapshot.withMutableSnapshot{
+                                    state.creativeWbTemp=result.temperature
+                                    state.creativeWbTint=result.tint
+                                }
+                                status=ctx.getString(R.string.editor_status_wb_set)
+                            }
+                        }catch(cancelled:CancellationException){throw cancelled}
+                        catch(failure:Throwable){
+                            if(current()){
+                                Diag.w("white balance sample failed: ${failure.javaClass.simpleName}")
+                                scope.showEditorMessage(snackbarHost,ctx.getString(R.string.editor_msg_wb_sample_failed))
+                            }
                         }
                     }
                 } else {
@@ -132,22 +180,10 @@ internal fun EditorToolOverlays(
                     previewTick++
                 }
             },
-            onCancel = { toolVm.onAction(EditorToolAction.CloseSample) },
+            onCancel = {
+                if(toolVm.current.sampleWb)screen.grayPointGate.invalidate()
+                toolVm.onAction(EditorToolAction.CloseSample)
+            },
         )
-    }
-}
-
-private fun avgRgb(img: com.argentroom.engine.LinearImage): Triple<Float, Float, Float> {
-    return img.acquireDataLease().use { lease ->
-        val data = lease.data
-        val f = data.asFloatBuffer()
-        val n = (img.width * img.height).coerceAtLeast(1)
-        var r = 0f; var g = 0f; var b = 0f
-        for (i in 0 until n) {
-            val k = i * 3
-            r += f.get(k); g += f.get(k + 1); b += f.get(k + 2)
-        }
-        val inv = 1f / n
-        Triple(r * inv, g * inv, b * inv)
     }
 }

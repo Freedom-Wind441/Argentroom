@@ -125,6 +125,10 @@
     <string name="editor_sample_title_wb">点按中性色（灰色或白色）</string>
     <string name="editor_sample_title_tone">点按以选取色调</string>
     <string name="editor_sample_title_color">点按以选取颜色</string>
+    <string name="editor_sample_wait_reference">对应的原片预览尚未准备好。可等待预览完成，或取消后手动调整白平衡。</string>
+    <string name="editor_sample_hint_wb_registered">在实际解码原片上选择未过曝、不过暗的中性灰或白色区域。胶片与相纸的色彩风格保持不变。</string>
+    <string name="editor_sample_hint_wb_adjusted">当前预览含创意白平衡。吸管会从实际线性输入还原调整前基准，并保留片基平衡。请选择不过曝、不过暗的灰色区域。</string>
+    <string name="editor_msg_wb_sample_unreliable">此点无法可靠校准为中性色。请选择没有过曝或暗部截断的中性灰中间调，当前白平衡未改变。</string>
     <string name="editor_sample_hint_wb">点按应为中性灰或白色的区域 — 将调整白平衡，使其呈中性色。</string>
     <string name="editor_sample_hint_tone">点按某个色调（高光或阴影）选中它，然后应用。</string>
     <string name="editor_sample_hint_color">点按希望蒙版作用的颜色（例如红色），然后应用。</string>

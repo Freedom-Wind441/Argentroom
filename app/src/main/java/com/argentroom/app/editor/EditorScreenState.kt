@@ -130,6 +130,7 @@ internal class EditorScreenState {
     val historySheetState: MutableState<Pair<List<EditSnapshot>, Int>?> = mutableStateOf(null)
     // Original-size and on-demand metadata belong to this source, not every use of its URI.
     val metadataEpoch: MutableLongState = mutableLongStateOf(0L)
+    val grayPointGate=GrayPointRequestGate()
     val pendingPresetExportState: MutableState<String?> = mutableStateOf(null)
     // What the running export rendered, so Share stays current until the next edit.
     val exportBaselineState: MutableState<Pair<EditSnapshot, Category?>?> = mutableStateOf(null)
@@ -146,6 +147,7 @@ internal class EditorScreenState {
     /** Retire every source-derived resource before committing a different source identity. */
     fun retireSourceResources(zoom: EditorZoomController) {
         metadataEpoch.longValue++
+        grayPointGate.invalidate()
         publicationGate.invalidate()
         sourceCache.invalidate()
         creativePreviewBasis.invalidate()
@@ -175,6 +177,7 @@ internal class EditorScreenState {
 
     /** Releases the caches and the GPU proxy lease when the editor leaves composition. */
     fun release() {
+        grayPointGate.invalidate()
         gpuProxyLeaseState.value?.close()
         gradeCache.close()
         zoomDecodeFlight.invalidate()

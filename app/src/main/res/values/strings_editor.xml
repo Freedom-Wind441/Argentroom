@@ -155,6 +155,10 @@
     <string name="editor_sample_title_wb">Tap a neutral (grey / white)</string>
     <string name="editor_sample_title_tone">Tap to pick a tone</string>
     <string name="editor_sample_title_color">Tap to pick a color</string>
+    <string name="editor_sample_wait_reference">The matching original is not ready yet. Wait for the preview, or cancel and adjust white balance manually.</string>
+    <string name="editor_sample_hint_wb_registered">Pick an unclipped neutral grey or white on the decoded source. Film and paper looks stay unchanged.</string>
+    <string name="editor_sample_hint_wb_adjusted">This preview includes artistic white balance. The picker recovers the original linear source, before creative and film-stock balance. Choose an unclipped grey.</string>
+    <string name="editor_msg_wb_sample_unreliable">This point cannot be reliably neutralized. Choose an unclipped grey midtone; your current white balance was kept.</string>
     <string name="editor_sample_hint_wb">Tap something that should be neutral grey or white — white balance is set to make it neutral.</string>
     <string name="editor_sample_hint_tone">Tap a tone (a highlight or a shadow) to target it, then apply.</string>
     <string name="editor_sample_hint_color">Tap the color you want the mask to target (e.g. a red), then apply.</string>

@@ -76,8 +76,8 @@ fun PixelSampleOverlay(
     val imageAspect = bitmap.width.toFloat().coerceAtLeast(1f) / bitmap.height.toFloat().coerceAtLeast(1f)
     val image: ImageBitmap = rememberLeasedImage(bitmap) ?: return
 
-    var point by remember { mutableStateOf<Offset?>(null) }     // normalized 0..1 sample location
-    var sampled by remember { mutableStateOf<Triple<Float, Float, Float>?>(null) }
+    var point by remember(bitmap) { mutableStateOf<Offset?>(null) }     // normalized 0..1 sample location
+    var sampled by remember(bitmap) { mutableStateOf<Triple<Float, Float, Float>?>(null) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     fun sampleAt(nx: Float, ny: Float) {
         point = Offset(nx, ny)
@@ -148,7 +148,7 @@ fun PixelSampleOverlay(
                         .aspectRatio(imageAspect)
                         .fillMaxWidth()
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(canvasSize) {
+                        .pointerInput(canvasSize,bitmap) {
                             detectTapGestures { pos ->
                                 val w = canvasSize.width.toFloat().coerceAtLeast(1f)
                                 val h = canvasSize.height.toFloat().coerceAtLeast(1f)

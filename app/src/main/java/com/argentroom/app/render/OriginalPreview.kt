@@ -33,6 +33,16 @@ internal class OriginalPreview private constructor(
                 !it.retired && !bitmap.isRecycled
         }
 
+    /** Registered linear source rectangle shown by the exact before image.
+     * Only a fully settled generation can authorize a new gray-point pick.
+     * No Bitmap or decoded buffer is pinned by this metadata. */
+    fun graySamplingAnchor(uri:String?,kind:String,revision:Long):GraySamplingAnchor?=
+        GraySamplingAnchor(identity,region,key.decode,revision,key.engineParams.io.crop,
+            key.engineParams.io.cropCenter,key.engineParams.io.cropSize).takeIf{
+            revision>0&&settledRevision==revision&&key.decode.uri==uri&&key.decode.kind==kind&&
+                !identity.retired&&!bitmap.isRecycled
+        }
+
     companion object {
         fun prepare(
             source: DecodedSourceCache.Lease,
@@ -74,6 +84,11 @@ internal class OriginalPreview private constructor(
         }
     }
 }
+
+internal data class GraySamplingAnchor(
+    val frame:DecodedSourceCache.FrameIdentity,val region:CropBox,val decode:GradeCache.DecodeKey,val revision:Long,
+    val crop:Boolean,val cropCenter:Pair<Float,Float>,val cropSize:Pair<Float,Float>,
+)
 
 /** Only a newly minted original belongs to a pending render; the visible one is borrowed. */
 internal class SettledPreview(

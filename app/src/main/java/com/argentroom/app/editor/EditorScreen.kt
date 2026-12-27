@@ -1347,14 +1347,18 @@ internal fun EditorScreen(
     val cropBmp = preview
     val sampleMask = state.localAdjustments.getOrNull(toolUi.maskIndex)?.mask
     val maskGeometryShown = toolUi.maskGeometryOpen && cropBmp != null && sampleMask?.hasSemantic == false
+    val wbReference=screen.beforePreviewState.value.takeIf{sourceRenderAllowed&&toolUi.sampleOpen&&toolUi.sampleWb}
+    val wbAnchor=wbReference?.graySamplingAnchor(sourceUri?.toString(),sourceKind.name,previewRevision)
+        ?.takeIf{it.matchesCurrent(session,ctx,toolUi.cropOpen)}
     val sampleReady = sourceRenderAllowed && toolUi.sampleOpen && cropBmp != null && (
-        toolUi.sampleWb ||
-            (sampleMask != null && !sampleMask.hasSemantic &&
+        (toolUi.sampleWb&&wbAnchor!=null) ||
+            (!toolUi.sampleWb&&sampleMask != null && !sampleMask.hasSemantic &&
                 (if (toolUi.sampleLuminance) sampleMask.luminanceRange != null else sampleMask.colorRange != null))
         )
+    val grayWaiting=sourceRenderAllowed&&toolUi.sampleOpen&&toolUi.sampleWb&&!sampleReady
     // #181: a full-screen tool overlay is modal. Compose overlays share the window, so the
     // chrome beneath would otherwise stay reachable by TalkBack explore-by-touch.
-    val modalOverlayShown = magnifierOpen || maskGeometryShown || sampleReady
+    val modalOverlayShown = magnifierOpen || maskGeometryShown || sampleReady || grayWaiting
 
     // --- drag and drop a photo in (ImageDrop.kt) ---
     // Same adoption path as a shared/opened photo. Refused while a modal tool overlay or
@@ -2041,7 +2045,10 @@ internal fun EditorScreen(
                     cropBmp = cropBmp,
                     maskGeometryShown = maskGeometryShown,
                     sampleReady = sampleReady,
-                    loadSourceCachedForZoom = { loadSourceCachedForZoom(it) },
+                    grayAnchor=wbAnchor,
+                    grayWaiting=grayWaiting,
+                    grayBitmap=wbReference?.bitmap,
+                    grayDisplayAdjusted=wbReference?.includesArtisticBalance==true,
                     statusState = statusState,
                 )
             }

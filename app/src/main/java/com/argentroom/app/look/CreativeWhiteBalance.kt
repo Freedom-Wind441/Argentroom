@@ -217,6 +217,19 @@ object CreativeWhiteBalance {
         return t.coerceIn(-100f, 100f) to ti.coerceIn(-100f, 100f)
     }
 
+    /** Sampling-only strict inverse. Keep old render/solver arithmetic
+     * untouched. A singular/nonfinite transform never becomes a fake zero
+     * reference; check the inverse against the actual stored float matrix. */
+    internal fun inverseForSampling(m:FloatArray):DoubleArray?{
+        if(m.size!=9||m.any{!it.isFinite()})return null
+        val inv=inv3(m)
+        if(inv.any{!it.isFinite()})return null
+        val identity=mul3(DoubleArray(9){m[it].toDouble()},inv)
+        return inv.takeIf{identity.indices.all{i->
+            abs(identity[i]-(if(i%4==0)1.0 else 0.0))<1e-8
+        }}
+    }
+
     /** Scale-invariant chroma² of matrix([temp],[tint]) applied to linear pixel [q]; 0 = neutral. */
     private fun chromaAfterWb(temp: Float, tint: Float, q: DoubleArray): Double {
         val m = matrix(temp, tint)

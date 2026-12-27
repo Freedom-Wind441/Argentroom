@@ -182,6 +182,16 @@ fun linearToDisplayBitmap(img: LinearImage): Bitmap =
 fun linearToDisplayArgb(img: LinearImage): IntArray =
     displayRegionArgb(img, CropBox(0, 0, img.width, img.height))
 
+/** The displayed source uses this same ProPhoto-to-display transform.
+ * An eyedropper on a clipped swatch is not a reliable calibration target.
+ * This is a conservative display-domain test, not a sensor saturation claim. */
+internal fun grayPointDisplayClipped(r:Double,g:Double,b:Double):Boolean{
+    val m=PROPHOTO_TO_SRGB
+    val rgb=doubleArrayOf(m[0]*r+m[1]*g+m[2]*b,
+        m[3]*r+m[4]*g+m[5]*b,m[6]*r+m[7]*g+m[8]*b)
+    return rgb.any{!it.isFinite()||it<=.0001||it>=.995}
+}
+
 /** Read only the visible rectangle. No duplicate RGB32F image is needed for a crop. */
 internal fun displayRegionArgb(img: LinearImage, box: CropBox, checkpoint: () -> Unit = {}): IntArray {
     require(box.x0 >= 0 && box.y0 >= 0 && box.width >= 1 && box.height >= 1 &&
