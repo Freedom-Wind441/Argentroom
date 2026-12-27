@@ -24,6 +24,7 @@ internal data class CameraPrintVersion(
     val printBytes: Long, val printDigest: String, val binding: String,
 )
 internal data class CameraPrintMatch(val original: Uri?, val version: CameraPrintVersion? = null)
+internal data class CameraSavedPrint(val row: Uri, val original: Uri?, val name: String)
 
 /**
  * Private, content-verified camera receipts. V1 sealed receipts remain readable.
@@ -62,7 +63,8 @@ internal class CameraPrintLedger(context: Context) {
      * the gallery photo. Recipe version bytes are separate from mutable edits. */
     fun prepare(
         original: Uri, recipeJson: String, printBytes: Long, printDigest: String,
-        cameraCapture: Boolean = false, manualRotationDeg: Int = 0, isCurrent: () -> Boolean = { true },
+        cameraCapture: Boolean = false, manualRotationDeg: Int = 0,
+        expectedOriginal: Pair<String,Long>? = null, isCurrent: () -> Boolean = { true },
     ): Pending? = runCatching {
         require(isCurrent() && SpCameraStorage.isRetainedOriginal(app, original))
         require(printBytes > 0 && SHA.matches(printDigest) && manualRotationDeg in listOf(0, 90, 180, 270))
@@ -74,6 +76,10 @@ internal class CameraPrintLedger(context: Context) {
         val negative = File(SpCameraStorage.directory(app), name)
         val bytes = negative.length()
         val sha = negative.inputStream().use { checkNotNull(cameraPayloadSha256(it, bytes, isCurrent)) }
+        // Editor exports already obtained an exact source digest around their
+        // render. If that source changed before final publication, do not
+        // bind the old rendered pixels to a new negative at the same path.
+        check(expectedOriginal == null || expectedOriginal == (sha to bytes))
         check(isCurrent())
         val entry = entry(printBytes, printDigest, binding(source, recipe, manualRotationDeg))
         val ready = File(entry, READY)
@@ -113,7 +119,10 @@ internal class CameraPrintLedger(context: Context) {
             .put("row", row.toString()).put("printDigest", pending.printDigest)
             .put("printBytes", pending.printBytes).put("binding", pending.directory.name).toString(), MAX_BYTES)
         writeHint(pending, row)
-        if (pending.cameraCapture) rememberCameraRow(pending, row)
+        if (pending.cameraCapture) {
+            rememberCameraRow(pending, row)
+            rememberLatestCameraRow(pending,row)
+        }
     }
 
     /** Synchronous after provider-confirmed unpending. Ready data is already
@@ -131,7 +140,10 @@ internal class CameraPrintLedger(context: Context) {
         if (!isMediaRow(published)) return
         runCatching {
             writeHint(pending, published)
-            if (pending.cameraCapture) rememberCameraRow(pending, published)
+            if (pending.cameraCapture) {
+                rememberCameraRow(pending, published)
+                rememberLatestCameraRow(pending,published)
+            }
         }.onFailure { Diag.w("camera publication index unavailable: ${it.javaClass.simpleName}") }
     }
 
@@ -192,7 +204,14 @@ internal class CameraPrintLedger(context: Context) {
     }
 
     private fun rowIsPublished(row: Uri): Boolean {
-        if (!isMediaRow(row) || Build.VERSION.SDK_INT < 29) return false
+        if (!isMediaRow(row)) return false
+        if (Build.VERSION.SDK_INT < 29) return runCatching {
+            // Legacy media scanner only creates the row after the committed
+            // file rename. No IS_PENDING column exists on these versions.
+            app.contentResolver.query(row,arrayOf(android.provider.BaseColumns._ID),null,null,null)?.use {
+                it.moveToFirst() && !it.isNull(0) && !it.moveToNext()
+            } == true
+        }.getOrDefault(false)
         return runCatching {
             app.contentResolver.query(row, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use {
                 val col = it.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
@@ -305,6 +324,41 @@ internal class CameraPrintLedger(context: Context) {
             AtomicJsonStore.writeUtf8(file, JSONObject().put("rows", next).toString(), MAX_BYTES)
         }
     }
+
+    /** Global, bounded camera-only contact index. An interrupted or failed new
+     * capture must not force the normal gallery button into the raw editor,
+     * nor erase the last genuinely published camera print. This small viewer
+     * convenience index is not an association or publication authority. */
+    private fun rememberLatestCameraRow(pending: Pending, row: Uri) = runCatching {
+        val file=File(root,"camera-recent-prints.json")
+        AtomicJsonStore.withPathLock(file) {
+            val old=runCatching { AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(file,MAX_BYTES)).getJSONArray("rows") }
+                .getOrDefault(JSONArray())
+            val rows=JSONArray().put(JSONObject().put("row",row.toString()).put("original",pending.original.toString())
+                .put("printBytes",pending.printBytes).put("printDigest",pending.printDigest))
+            for(i in 0 until minOf(old.length(),7)) {
+                val entry=old.optJSONObject(i) ?: continue
+                if(entry.optString("row")!=row.toString()) rows.put(entry)
+            }
+            AtomicJsonStore.writeUtf8(file,JSONObject().put("rows",rows).toString(),MAX_BYTES)
+        }
+    }.onFailure { Diag.w("camera latest print index unavailable: ${it.javaClass.simpleName}") }
+
+    fun latestCameraPrint(isCurrent: () -> Boolean = { true }): CameraSavedPrint? = runCatching {
+        val rows=AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(File(root,"camera-recent-prints.json"),MAX_BYTES))
+            .getJSONArray("rows")
+        for (i in 0 until minOf(rows.length(),8)) {
+            if(!isCurrent()) return@runCatching null
+            val item=rows.getJSONObject(i)
+            val row=Uri.parse(item.getString("row")); val bytes=item.getLong("printBytes"); val hash=item.getString("printDigest")
+            if(bytes>0L && SHA.matches(hash) && isActualPrint(row,bytes,hash,isCurrent)) {
+                val original=Uri.parse(item.getString("original")).takeIf { SpCameraStorage.isRetainedReference(app,it) }
+                return@runCatching CameraSavedPrint(row,original?.takeIf { SpCameraStorage.isRetainedOriginal(app,it) },
+                    original?.lastPathSegment.orEmpty())
+            }
+        }
+        null
+    }.getOrNull()
 
     fun verifyPublicPrint(row: Uri, identity: CameraPrintIdentity, isCurrent: () -> Boolean): Boolean =
         isActualPrint(row, identity.bytes, identity.digest, isCurrent)

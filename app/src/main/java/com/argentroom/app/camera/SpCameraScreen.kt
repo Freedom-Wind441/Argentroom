@@ -565,7 +565,7 @@ private fun SpCameraContent(
     val currentOpen by rememberUpdatedState(onOpenInEditor)
     var checking by remember { mutableStateOf(false) }
     var galleryReview by remember { mutableStateOf<CameraGalleryReview?>(null) }
-    var archiveOpen by remember { mutableStateOf(false) }
+    var archiveOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     fun explicitEditOriginal(original: Uri) {
         if (checking) return
         checking = true
@@ -722,21 +722,32 @@ private fun SpCameraContent(
         navigation.launch {
             try {
                 fun current() = attached.get() && SpCameraDevelop.shots.value.lastOrNull()?.id == shot?.id
-                val row = withContext(ProcessDispatchers.io) {
+                val print = withContext(ProcessDispatchers.io) {
                     val ledger = CameraPrintLedger(app)
                     val saved = shot?.resultUri
                     val identity = shot?.printIdentity
-                    if (saved != null && identity != null && ledger.verifyPublicPrint(saved, identity, ::current)) saved
-                    else if (shot == null) ledger.latestPublishedForOriginal(source, ::current)
-                    else null
+                    if (saved != null && identity != null && ledger.verifyPublicPrint(saved, identity, ::current)) {
+                        CameraSavedPrint(saved,source,name)
+                    } else if (shot == null || saved == null) {
+                        // Opening the last *finished print* after restart or a
+                        // failed capture, never pretending a pending negative
+                        // has been developed. A changed/deleted known row is not
+                        // silently substituted by another photograph.
+                        ledger.latestPublishedForOriginal(source, ::current)?.let { CameraSavedPrint(it,source,name) }
+                            ?: ledger.latestCameraPrint(::current)
+                    } else null
                 }
                 if (!resumed || !current()) return@launch
+                val row=print?.row
                 if (row != null && openCameraGalleryPreview(ctx, row)) return@launch
-                val photo = shot?.developed ?: row?.let {
+                val photo = if(print != null && print.original != source) {
+                    withContext(ProcessDispatchers.io) { SpCameraDevelop.decodeThumb(app,print.row,1440) }
+                } else shot?.developed ?: row?.let {
                     withContext(ProcessDispatchers.io) { SpCameraDevelop.decodeThumb(app, it, 1440) }
                 } ?: if (row == null) shot?.captureProof ?: shot?.latent else null
                 if (resumed && current()) {
-                    galleryReview = CameraGalleryReview(source, name, photo,
+                    galleryReview = CameraGalleryReview(if(print!=null) print.original else source,
+                        print?.name ?: name, photo,
                         if (row != null) R.string.camera_gallery_no_viewer else R.string.camera_gallery_no_print)
                 }
             } finally { checking = false }
@@ -1203,6 +1214,7 @@ private fun SpCameraContent(
                 },
                 maxRawChoices = maxCatalog?.choices.orEmpty(),
                 maxRawUnavailableReason = maxCatalog?.reason,
+                maxRawMixedChoices = maxCatalog?.mixed?.keys.orEmpty(),
                 selectedMaxRaw = selectedMaxRaw,
                 rawCropFactor = if (currentOptics?.id == mainHardware?.id) (actualZoom ?: 1f).coerceIn(1f,100f) else 1f,
                 squareCapture = square,

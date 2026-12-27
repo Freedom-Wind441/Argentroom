@@ -24,6 +24,17 @@ class MaxRawPolicyTest {
         assertFalse(rawMatches(22L,22L,false,true))
         assertFalse(rawMatches(22L,22L,true,false))
     }
+    @Test fun groupedSensorRequiresMixedMaximumRequestAndExplicitRegularBayerResult() {
+        for (reported in listOf(null,true,false)) for (mixed in listOf(false,true)) {
+            assertEquals(mixed && reported == false,regularMaximumBayer(true,mixed,reported))
+            assertEquals(reported != true,regularMaximumBayer(false,mixed,reported))
+        }
+        val small=MaxRawAuxiliary(35,RawSize(640,480))
+        val large=MaxRawAuxiliary(256,RawSize(8000,6000))
+        assertEquals(small,chooseMaxRawAuxiliary(listOf(large,small)))
+        assertNull(chooseMaxRawAuxiliary(listOf(MaxRawAuxiliary(35,RawSize(0,12)))))
+        assertTrue(large.reserveBytes>small.reserveBytes)
+    }
     @Test fun cancelledCameraNeverHandoffsUntilBothActualOwnersRelease() {
         for (closeFirst in listOf(true,false)) {
             val g=RawBarrier()

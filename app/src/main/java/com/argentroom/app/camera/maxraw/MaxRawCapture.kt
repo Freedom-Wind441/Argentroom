@@ -34,7 +34,11 @@ internal object MaxRawCapture {
         val maximum: List<RawSize>,
         val choices: List<RawSize>,
         val reason: String?,
-    )
+        val mixed: Map<RawSize, MaxRawAuxiliary> = emptyMap(),
+        val grouped: Boolean = false,
+    ) {
+        fun reserveBytes(size: RawSize): Long = size.reserveBytes + (mixed[size]?.reserveBytes ?: 0L)
+    }
     data class Request(
         val cameraId: String,
         val size: RawSize,
@@ -64,21 +68,53 @@ internal object MaxRawCapture {
             it.width in 320..1280 && it.height in 240..720
         }?.minByOrNull { abs(it.width * it.height - 640 * 480) }
 
+    /** Public mandatory combos are not a device test, but they are stronger
+     * than advertised independent sizes. A regular Bayer remosaic candidate
+     * must have a RAW + non-RAW pair in the SAME maximum-mode combination.
+     * Do not confuse normal preview stream sizes with maximum-mode sizes. */
+    private fun mixedOptions(c: C, mode: StreamConfigurationMap?, raws: List<RawSize>): Map<RawSize, MaxRawAuxiliary> {
+        val supported = setOf(ImageFormat.YUV_420_888, ImageFormat.JPEG)
+        val available = supported.associateWith { format ->
+            buildList {
+                addAll(runCatching { mode?.getOutputSizes(format)?.toList().orEmpty() }.getOrDefault(emptyList()))
+                addAll(runCatching { mode?.getHighResolutionOutputSizes(format)?.toList().orEmpty() }.getOrDefault(emptyList()))
+            }.map { RawSize(it.width,it.height) }.filter { it.valid }.toSet()
+        }
+        val combos = runCatching { c.get(C.SCALER_MANDATORY_MAXIMUM_RESOLUTION_STREAM_COMBINATIONS)?.toList().orEmpty() }
+            .getOrDefault(emptyList())
+        return raws.mapNotNull { raw ->
+            val partners = combos.filter { !it.isReprocessable }.flatMap { combination ->
+                val streams = combination.streamsInformation.filter { !it.isInput && it.isUltraHighResolution }
+                if (streams.none { it.format == RAW && it.availableSizes.any { z -> z.width == raw.width && z.height == raw.height } })
+                    emptyList()
+                else streams.filter { it.format in supported }.flatMap { stream ->
+                    stream.availableSizes.map { RawSize(it.width,it.height) }
+                        .filter { it in available[stream.format].orEmpty() }.map { MaxRawAuxiliary(stream.format,it) }
+                }
+            }
+            chooseMaxRawAuxiliary(partners)?.let { raw to it }
+        }.toMap()
+    }
+
     private fun inspect(c: C): Catalog {
         val normal = c.get(C.SCALER_STREAM_CONFIGURATION_MAP)
         val ordinary = sizes(normal)
-        val maximum = sizes(c.get(C.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION))
+        val maxMap = c.get(C.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+        val maximum = sizes(maxMap)
         val options = rawChoices(ordinary, maximum)
         val caps = c.get(C.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val group = c.get(C.SENSOR_INFO_BINNING_FACTOR)
+        val remosaic = M.REQUEST_AVAILABLE_CAPABILITIES_REMOSAIC_REPROCESSING in caps
+        val grouped = remosaic || (group != null && (group.width != 1 || group.height != 1))
+        val mixed = if (grouped && remosaic && R.SENSOR_RAW_BINNING_FACTOR_USED in c.availableCaptureResultKeys)
+            mixedOptions(c,maxMap,options) else emptyMap()
         val reason = when {
             c.get(C.LENS_FACING) != M.LENS_FACING_BACK -> "back_only"
             M.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps -> "no_raw"
             M.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR !in caps -> "no_uhr"
             maximum.isEmpty() -> "no_max_raw"
             options.isEmpty() -> "no_gain"
-            M.REQUEST_AVAILABLE_CAPABILITIES_REMOSAIC_REPROCESSING in caps ||
-                (group != null && (group.width != 1 || group.height != 1)) -> "grouped_cfa"
+            grouped && mixed.isEmpty() -> "grouped_cfa"
             c.get(C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) !in setOf(
                 M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB, M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG,
                 M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG, M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR
@@ -88,7 +124,8 @@ internal object MaxRawCapture {
             meterSize(normal) == null -> "no_meter"
             else -> null
         }
-        return Catalog(ordinary, maximum, if (reason == null) options else emptyList(), reason)
+        return Catalog(ordinary, maximum, if (reason == null) options.filter { !grouped || it in mixed } else emptyList(),
+            reason, mixed, grouped)
     }
 
     fun probe(manager: CameraManager, id: String): Catalog {
@@ -125,10 +162,14 @@ internal object MaxRawCapture {
         val gate = RawBarrier()
         val cancelled = AtomicBoolean()
         lateinit var chars: C
+        var physicalChars: C? = null
         var camera: CameraDevice? = null
         var session: CameraCaptureSession? = null
         var raw: ImageReader? = null
         var meter: ImageReader? = null
+        var auxiliary: ImageReader? = null
+        var mixed: MaxRawAuxiliary? = null
+        var grouped = false
         var image: Image? = null
         var result: TotalCaptureResult? = null
         var shooting = false
@@ -172,10 +213,20 @@ internal object MaxRawCapture {
             chars = manager.getCameraCharacteristics(spec.cameraId)
             val catalog = inspect(chars)
             if (spec.size !in catalog.choices) return stop(catalog.reason ?: "size")
+            mixed = catalog.mixed[spec.size]
+            grouped = catalog.grouped
             logical = M.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in
                 (chars.get(C.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf())
             if (logical && spec.expectedActiveId !in chars.physicalCameraIds) return stop("active_id")
-            if (spec.reservedBytes < spec.size.reserveBytes) return stop("budget")
+            if (logical && grouped) {
+                val active = spec.expectedActiveId ?: return stop("active_id")
+                val pc = runCatching { manager.getCameraCharacteristics(active) }.getOrNull()
+                    ?: return stop("physical_metadata")
+                if (spec.size !in sizes(pc.get(C.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)))
+                    return stop("physical_max_size")
+                physicalChars = pc
+            }
+            if (spec.reservedBytes < catalog.reserveBytes(spec.size)) return stop("budget")
             if (!spec.destination.isAbsolute || !spec.destination.name.endsWith(".dng", true)) return stop("path")
             val dir = spec.destination.parentFile
             if (dir == null || !dir.isDirectory || dir.usableSpace < spec.size.diskBytes ||
@@ -227,10 +278,18 @@ internal object MaxRawCapture {
                     pair()
                 }
             } }, lane)
-            val outputs = listOf(
+            val outputs = mutableListOf(
                 OutputConfiguration(a.surface).apply { addSensorPixelModeUsed(DEFAULT) },
                 OutputConfiguration(b.surface).apply { addSensorPixelModeUsed(MAX) },
             )
+            mixed?.let { companion ->
+                val reader = ImageReader.newInstance(companion.size.width,companion.size.height,companion.format,1)
+                auxiliary = reader
+                // No extra shutter, decoding, image storage, or advertising
+                // the auxiliary image as a RAW. Consume immediately to keep HAL free.
+                reader.setOnImageAvailableListener({ r -> guarded { r.acquireNextImage()?.close() } },lane)
+                outputs += OutputConfiguration(reader.surface).apply { addSensorPixelModeUsed(MAX) }
+            }
             val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
@@ -258,6 +317,12 @@ internal object MaxRawCapture {
                 if (trigger) set(Q.CONTROL_AF_TRIGGER, M.CONTROL_AF_TRIGGER_START)
                 if (Q.CONTROL_ZOOM_RATIO in chars.availableCaptureRequestKeys) set(Q.CONTROL_ZOOM_RATIO, 1f)
                 if (still) {
+                    auxiliary?.let { addTarget(it.surface) }
+                    // DngCreator uses the reported lens shading map for accurate
+                    // raw sensor calibration whenever the HAL offers it.
+                    if (Q.STATISTICS_LENS_SHADING_MAP_MODE in chars.availableCaptureRequestKeys &&
+                        M.STATISTICS_LENS_SHADING_MAP_MODE_ON in (chars.get(C.STATISTICS_INFO_AVAILABLE_LENS_SHADING_MAP_MODES) ?: intArrayOf()))
+                        set(Q.STATISTICS_LENS_SHADING_MAP_MODE,M.STATISTICS_LENS_SHADING_MAP_MODE_ON)
                     setTag(tag)
                     if (Q.CONTROL_ENABLE_ZSL in chars.availableCaptureRequestKeys) set(Q.CONTROL_ENABLE_ZSL, false)
                 }
@@ -268,11 +333,38 @@ internal object MaxRawCapture {
             s.setRepeatingRequest(request(false), captures, lane)
             if (afMode != M.CONTROL_AF_MODE_OFF) s.capture(request(false, true), captures, lane)
         }
-        private fun optics(r: R): Boolean {
-            val focal = r.get(R.LENS_FOCAL_LENGTH) ?: return false
-            return abs(focal - spec.expectedFocalMm) < 0.05f &&
-                (!logical || r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) == spec.expectedActiveId) &&
-                (r.get(R.CONTROL_ZOOM_RATIO) ?: 1f) == 1f
+        private fun optics(r: TotalCaptureResult): Boolean {
+            if (logical && r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) != spec.expectedActiveId) return false
+            val physical = spec.expectedActiveId?.let { r.physicalCameraTotalResults[it] }
+            val focal = (physical ?: r).get(R.LENS_FOCAL_LENGTH) ?: return false
+            return abs(focal - spec.expectedFocalMm) < 0.05f && (r.get(R.CONTROL_ZOOM_RATIO) ?: 1f) == 1f
+        }
+
+        /** A hidden physical RAW's calibration is not interchangeable with
+         * another camera. Prefer its same-frame result if available; otherwise
+         * permit the logical active-camera metadata only when the static raw
+         * calibration/geometry agree exactly. No guessing a colour matrix. */
+        private fun rawMetadata(r: TotalCaptureResult, timestamp:Long): Pair<C,R>? {
+            val pc=physicalChars ?: return chars to r
+            val pr=spec.expectedActiveId?.let { r.physicalCameraTotalResults[it] }
+            if(pr!=null && pr.get(R.SENSOR_TIMESTAMP)==timestamp && pr.get(R.SENSOR_PIXEL_MODE)==MAX &&
+                pr.get(R.SENSOR_RAW_BINNING_FACTOR_USED)==false &&
+                pr.get(R.LENS_FOCAL_LENGTH)?.let { abs(it-spec.expectedFocalMm)<.05f }==true) return pc to pr
+            val same = chars.get(C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)==pc.get(C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) &&
+                chars.get(C.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)==pc.get(C.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION) &&
+                chars.get(C.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)==pc.get(C.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION) &&
+                chars.get(C.SENSOR_INFO_WHITE_LEVEL)==pc.get(C.SENSOR_INFO_WHITE_LEVEL) &&
+                chars.get(C.SENSOR_BLACK_LEVEL_PATTERN)==pc.get(C.SENSOR_BLACK_LEVEL_PATTERN) &&
+                chars.get(C.SENSOR_REFERENCE_ILLUMINANT1)==pc.get(C.SENSOR_REFERENCE_ILLUMINANT1) &&
+                chars.get(C.SENSOR_REFERENCE_ILLUMINANT2)==pc.get(C.SENSOR_REFERENCE_ILLUMINANT2) &&
+                chars.get(C.SENSOR_COLOR_TRANSFORM1)==pc.get(C.SENSOR_COLOR_TRANSFORM1) &&
+                chars.get(C.SENSOR_COLOR_TRANSFORM2)==pc.get(C.SENSOR_COLOR_TRANSFORM2) &&
+                chars.get(C.SENSOR_CALIBRATION_TRANSFORM1)==pc.get(C.SENSOR_CALIBRATION_TRANSFORM1) &&
+                chars.get(C.SENSOR_CALIBRATION_TRANSFORM2)==pc.get(C.SENSOR_CALIBRATION_TRANSFORM2) &&
+                chars.get(C.SENSOR_FORWARD_MATRIX1)==pc.get(C.SENSOR_FORWARD_MATRIX1) &&
+                chars.get(C.SENSOR_FORWARD_MATRIX2)==pc.get(C.SENSOR_FORWARD_MATRIX2) &&
+                chars.get(C.SENSOR_COLOR_TRANSFORM1)!=null && chars.get(C.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)!=null
+            return if(same) chars to r else null
         }
         private val captures = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: Q, r: TotalCaptureResult) = guarded {
@@ -303,13 +395,16 @@ internal object MaxRawCapture {
         private fun pair() {
             val i = image ?: return
             val r = result ?: return
+            val used = runCatching { r.get(R.SENSOR_RAW_BINNING_FACTOR_USED) }.getOrNull()
+            if (!regularMaximumBayer(grouped,mixed != null,used)) return stop("grouped_raw_result")
             if (i.format != RAW || i.width != spec.size.width || i.height != spec.size.height ||
                 !rawMatches(i.timestamp, r.get(R.SENSOR_TIMESTAMP), r.get(R.SENSOR_PIXEL_MODE) == MAX, optics(r)))
                 return stop("frame_mismatch")
+            val metadata = rawMetadata(r,i.timestamp) ?: return stop("physical_calibration")
             val writer = Thread({
                 var out: File? = null
                 var error: String? = null
-                try { out = writeDng(i, r) }
+                try { out = writeDng(i, metadata.first, metadata.second) }
                 catch (e: Exception) { error = "write_" + e.javaClass.simpleName }
                 catch (_: OutOfMemoryError) { error = "write_memory" }
                 finally {
@@ -334,19 +429,32 @@ internal object MaxRawCapture {
             release()
         }
 
-        private fun writeDng(i: Image, r: TotalCaptureResult): File {
+        private fun writeDng(i: Image, calibration: C, r: R): File {
             val dst = spec.destination
             val tmp = File.createTempFile("maxraw-", ".part", requireNotNull(dst.parentFile))
             var completeFile = false
             try {
                 FileOutputStream(tmp).use { stream ->
-                    DngCreator(chars, r).use { creator ->
+                    DngCreator(calibration, r).use { creator ->
                         creator.setOrientation(spec.exifOrientation)
                         creator.writeImage(stream, i)
                     }
                     stream.fd.sync()
                 }
                 check(tmp.length() >= spec.size.pixels * 2)
+                if (grouped) {
+                    // Never seal or retain an invalid 2x2 CFA masquerade. The
+                    // real result already proved regular Bayer; independently
+                    // inspect the DNG writer's actual raw IFD, dimensions, pattern.
+                    val pattern = when(calibration.get(C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
+                        M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> listOf(0,1,1,2)
+                        M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> listOf(1,0,2,1)
+                        M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG -> listOf(1,2,0,1)
+                        M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> listOf(2,1,1,0)
+                        else -> error("CFA")
+                    }
+                    check(verifyMaximumBayerDng(tmp,spec.size,pattern)) { "max DNG CFA mismatch" }
+                }
                 completeFile = true
                 recoverable = tmp
                 Os.link(tmp.absolutePath, dst.absolutePath) // private filesystem, atomic no-replace
@@ -376,6 +484,8 @@ internal object MaxRawCapture {
             runCatching { camera?.close() }
             runCatching { meter?.close() }
             meter = null
+            runCatching { auxiliary?.close() }
+            auxiliary = null
             complete()
         }
         private fun complete() {

@@ -21,9 +21,9 @@ internal class CameraPrintPublication(
     private val ledger = CameraPrintLedger(context)
     private var pending: CameraPrintLedger.Pending? = null
 
-    fun prepared(bytes: Long, digest: String) {
+    fun prepared(bytes: Long, digest: String, sourceDigest: Pair<String,Long>? = null) {
         pending = checkNotNull(ledger.prepare(original, recipe, bytes, digest,
-            manualRotationDeg = rotation, isCurrent = isCurrent)) {
+            manualRotationDeg = rotation, expectedOriginal = sourceDigest, isCurrent = isCurrent)) {
             "retained camera original or version receipt unavailable"
         }
     }

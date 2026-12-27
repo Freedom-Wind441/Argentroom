@@ -54,4 +54,23 @@ class GalleryEntrySemanticsUiTest {
         compose.runOnIdle { assertEquals(1, open) }
         compose.onNodeWithTag("ar_library_open_photo").assertDoesNotExist()
     }
+    @Test fun privateOriginalArchiveOpensWithoutAnyPickerOrCameraPermission() {
+        var archive=0
+        compose.setContent {
+            SpektraTheme(dark=false,dynamicColor=false) {
+                Box(Modifier.fillMaxSize()) {
+                    LibraryFabMenu(
+                        onOpenPhoto={error("photo picker not requested")},onOpenRaw={error("document picker not requested")},
+                        onImportPhotos={error("import not requested")},onImportFiles={error("import not requested")},
+                        onChooseFolder={error("folder picker not requested")},changingFolder=false,
+                        onOpenArchive={archive++},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("ar_library_add").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("ar_library_original_archive").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1,archive) }
+        compose.onNodeWithTag("ar_library_original_archive").assertDoesNotExist()
+    }
 }

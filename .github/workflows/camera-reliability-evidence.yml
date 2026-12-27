@@ -79,7 +79,9 @@ jobs:
             --tests '*SpCameraCaptureFilesTest' --tests '*CameraOriginalContinuityTest' \
             --tests '*SpCameraInspectionUiTest' --tests '*SpCameraBenchUiTest' \
             --tests '*CameraGalleryPreviewTest' --tests '*CameraOriginalArchiveTest' --tests '*ExportTransactionTest' \
-            --tests '*ExportLocationHandoffTest' --tests '*ExportRuntimeCancellationTest' --stacktrace
+            --tests '*ExportLocationHandoffTest' --tests '*ExportRuntimeCancellationTest' \
+            --tests '*GalleryEntrySemanticsUiTest' --tests '*CameraOutputRecipesUiTest' \
+            --tests '*MaxRawPolicyTest' --tests '*MaximumDngContractTest' --tests '*SpCameraSessionPolicyTest' --stacktrace
       - name: Upload actual host results and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

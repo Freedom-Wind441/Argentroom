@@ -204,11 +204,22 @@ class CameraPrintLedgerTest {
         assertEquals(uri, CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
         assertTrue(File(record.directory, "receipt.json").isFile)
         assertEquals(row, CameraPrintLedger(app).latestPublishedForOriginal(uri))
+        assertEquals(CameraSavedPrint(row,uri,file.name),CameraPrintLedger(app).latestCameraPrint())
+        // A newer reservation is not a published photograph. Keep the actual
+        // previous viewer target across a failure/new process.
+        val newer=original(1725123456791)
+        val newerRow=Uri.parse("content://media/external/images/media/905")
+        val newerRecord=checkNotNull(ledger.prepare(SpCameraStorage.uriFor(app,newer),recipe,print.length(),
+            ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes())),cameraCapture=true))
+        media.rows[newerRow]=TestPrintRows.Row(print,pending=true)
+        org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(newerRow) { print.inputStream() }
+        ledger.reserve(newerRecord,newerRow)
+        assertEquals(row,CameraPrintLedger(app).latestCameraPrint()?.row)
         assertArrayEquals(originalBytes, file.readBytes())
         // The immutable version can recover a genuinely missing sidecar.
         val key = checkNotNull(Recipes.keyFor(uri))
         assertTrue(File(Recipes.directory(app), "$key.json").delete())
-        val recovered = checkNotNull(CameraPrintLedger(app).lookup(positive) { true })
+        val recovered = checkNotNull(CameraPrintLedger(app).lookupSelection(positive,row) { true })
         CameraPrintLedger(app).restoreMissingVersion(recovered)
         val restored = ParamsState()
         assertTrue(Recipes.load(app, key, restored))
@@ -217,6 +228,16 @@ class CameraPrintLedgerTest {
         print.writeBytes(print.readBytes().also { it[100] = 99 })
         assertNull(CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
         assertNull(CameraPrintLedger(app).latestPublishedForOriginal(uri))
+    }
+
+    @Test fun sourceChangedBetweenEditorRenderAndPublicationCannotBindNewNegative() {
+        val original=original(); val uri=SpCameraStorage.uriFor(app,original)
+        val sha=ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(original.readBytes()))
+        val printed=ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes()))
+        val expected=sha to original.length()
+        assertNotNull(CameraPrintLedger(app).prepare(uri,recipe,print.length(),printed,expectedOriginal=expected))
+        original.writeBytes(original.readBytes().also { it[12345]=77 })
+        assertNull(CameraPrintLedger(app).prepare(uri,recipe,print.length(),printed,expectedOriginal=expected))
     }
 
     @Test fun distinctRowsWithIdenticalBytesUseTheirOwnDurableBindingAndVersion() {

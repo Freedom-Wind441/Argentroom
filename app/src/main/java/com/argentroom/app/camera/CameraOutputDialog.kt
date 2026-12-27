@@ -69,6 +69,7 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
     boundResolution: android.util.Size? = null,
     maxRawChoices: List<RawSize> = emptyList(),
     maxRawUnavailableReason: String? = null,
+    maxRawMixedChoices: Set<RawSize> = emptySet(),
     selectedMaxRaw: RawSize? = null,
     rawCropFactor: Float = 1f,
     squareCapture: Boolean = false,
@@ -166,6 +167,8 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     Text(stringResource(R.string.camera_max_raw_title), style = MaterialTheme.typography.titleSmall)
                     Text(stringResource(R.string.camera_max_raw_note), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (maxRawMixedChoices.isNotEmpty()) Text(stringResource(R.string.camera_max_raw_remosaic_note),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = selectedReadout == null, onClick = { maxReadoutDraft = null },
                             label = { Text(stringResource(R.string.camera_max_raw_normal)) })

@@ -371,7 +371,7 @@ internal fun startEditorExport(
                                 outputDescriptor.format.mime,
                                 isCancelled = isCancelled,
                                 onCommitted = onCommitted,
-                                onPrepared = cameraPrint?.let { it::prepared },
+                                onPrepared = cameraPrint?.let { version -> { bytes, digest -> version.prepared(bytes,digest,sourceDigest) } },
                                 onReserved = { row -> cameraPrint?.reserved(row) },
                             )
                         }
@@ -695,7 +695,7 @@ internal fun startEditorExport(
                                         outputDescriptor,
                                         displayName = baseName,
                                         onCommitted = onCommitted,
-                                        onPrepared = cameraPrint?.let { it::prepared },
+                                        onPrepared = cameraPrint?.let { version -> { bytes, digest -> version.prepared(bytes,digest,sourceDigest) } },
                                         onReserved = { row -> cameraPrint?.reserved(row) },
                                         onStaged = { file, len, sha ->
                                             exportCacheKey?.let { k ->
@@ -710,7 +710,7 @@ internal fun startEditorExport(
                                         outputDescriptor,
                                         displayName = baseName,
                                         onCommitted = onCommitted,
-                                        onPrepared = cameraPrint?.let { it::prepared },
+                                        onPrepared = cameraPrint?.let { version -> { bytes, digest -> version.prepared(bytes,digest,sourceDigest) } },
                                         onReserved = { row -> cameraPrint?.reserved(row) },
                                         onStaged = { file, len, sha ->
                                             exportCacheKey?.let { k ->
@@ -730,7 +730,7 @@ internal fun startEditorExport(
                                         srcExif,
                                         displayName = baseName,
                                         onCommitted = onCommitted,
-                                        onPrepared = cameraPrint?.let { it::prepared },
+                                        onPrepared = cameraPrint?.let { version -> { bytes, digest -> version.prepared(bytes,digest,sourceDigest) } },
                                         onReserved = { row -> cameraPrint?.reserved(row) },
                                         onStaged = { file, len, sha ->
                                             exportCacheKey?.let { k ->

@@ -45,4 +45,7 @@
     <string name="camera_archive_copying">正在复制并校验原始字节…</string>
     <string name="camera_archive_copy_done">已复制原片，SHA-256 校验通过。</string>
     <string name="camera_archive_copy_failed">无法核实原片副本，原件未改变。</string>
+    <string name="camera_archive_all">全部</string>
+    <string name="camera_archive_raw">RAW</string>
+    <string name="camera_archive_jpeg">JPEG</string>
 </resources>

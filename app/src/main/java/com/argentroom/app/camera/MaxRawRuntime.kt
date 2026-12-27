@@ -83,17 +83,19 @@ internal object MaxRawRuntime {
                 }
                 if (owner.cancelled.get()) return@launch
                 val manager = app.getSystemService(CameraManager::class.java) ?: error("no_camera_manager")
-                if (size !in MaxRawCapture.probe(manager,logicalId).choices) error("max_mode_unavailable")
+                val catalog = MaxRawCapture.probe(manager,logicalId)
+                if (size !in catalog.choices) error("max_mode_unavailable")
+                val reserveBytes = catalog.reserveBytes(size)
                 val capture = withContext(ProcessDispatchers.io) {
                     val memory = app.getSystemService(ActivityManager::class.java) ?: error("memory_unknown")
                     val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
                     // The raw buffers are admitted in the same process budget;
                     // keep a separate system margin for HAL allocations and the
                     // eventual developer, rather than relying on free disk alone.
-                    if (info.lowMemory || info.availMem - info.threshold - 512L*1024*1024 < size.reserveBytes)
+                    if (info.lowMemory || info.availMem - info.threshold - 512L*1024*1024 < reserveBytes)
                         error("memory")
                     AppMemoryBudget.configure(app)
-                    reservation = JvmMemoryReservation.acquire(size.reserveBytes, MemoryBudgetStage.DECODE)
+                    reservation = JvmMemoryReservation.acquire(reserveBytes, MemoryBudgetStage.DECODE)
                     SpCameraStorage.newCapture(app).also {
                         if (it.dng.parentFile?.usableSpace?.let { free -> free >= size.diskBytes } != true)
                             error("storage")

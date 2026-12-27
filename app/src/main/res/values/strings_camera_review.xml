@@ -49,4 +49,7 @@
     <string name="camera_archive_copying">Copying and verifying exact original bytes…</string>
     <string name="camera_archive_copy_done">Original copied and SHA-256 verified.</string>
     <string name="camera_archive_copy_failed">Could not verify the copy. Your original is unchanged.</string>
+    <string name="camera_archive_all">All</string>
+    <string name="camera_archive_raw">RAW</string>
+    <string name="camera_archive_jpeg">JPEG</string>
 </resources>
