@@ -14,7 +14,6 @@
 package com.argentroom.app.look
 
 import android.content.Context
-import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -46,11 +45,7 @@ object FilmStockBalance {
     /** Reference-illuminant CCT (Kelvin) for engine profile [profileId]; read once from the asset, cached. */
     fun referenceCct(ctx: Context, profileId: String): Double =
         cctCache.getOrPut(profileId) {
-            val illum = runCatching {
-                ctx.assets.open("spektra/profiles/$profileId.json").use {
-                    JSONObject(it.readBytes().decodeToString())
-                }.optJSONObject("info")?.optString("reference_illuminant", "").orEmpty()
-            }.getOrNull().orEmpty()
+            val illum = runCatching { SharedFilmProfileMetadata.forProfile(ctx, profileId).referenceIlluminant }.getOrNull().orEmpty()
             ILLUMINANT_CCT[illum] ?: DEFAULT_CCT
         }
 
