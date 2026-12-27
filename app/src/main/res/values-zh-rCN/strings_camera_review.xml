@@ -57,4 +57,5 @@
     <string name="camera_project_export_failed">无法核实工程，原片及现有配方未改变。</string>
     <string name="camera_project_import_done">工程已校验并恢复为一张新原片，打开即可继续编辑。</string>
     <string name="camera_project_import_failed">无法恢复工程，现有照片和配方未改变。</string>
+    <string name="camera_project_open_restored">编辑已恢复的原片</string>
 </resources>

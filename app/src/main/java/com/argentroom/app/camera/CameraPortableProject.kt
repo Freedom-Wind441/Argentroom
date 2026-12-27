@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.system.Os
 import com.argentroom.app.AtomicJsonStore
+import com.argentroom.app.JsonStructureLimits
 import com.argentroom.app.export.EXPORT_BRAND
 import com.argentroom.app.export.ExportCache
 import com.argentroom.app.look.Presets
@@ -69,7 +70,7 @@ internal object CameraProjectCodec {
     }
 
     fun decode(text:String):Manifest {
-        val doc=AtomicJsonStore.parseObject(text)
+        val doc=AtomicJsonStore.parseObject(text,JsonStructureLimits(maxInputChars=HEADER_LIMIT))
         require(doc.get("schema")==SCHEMA && exactLong(doc,"version")==1L)
         val string={ key:String -> doc.get(key) as? String ?: throw IOException("invalid project string") }
         val rotation=exactLong(doc,"rotation").also { require(it in 0..270L) }.toInt()

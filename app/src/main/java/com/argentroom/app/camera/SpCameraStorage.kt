@@ -43,7 +43,7 @@ class SpCameraFileProvider : FileProvider() {
         val exact=SpCameraStorage.isRetainedReference(app,uri) ||
             runCatching { SpCameraStorage.uriFor(app,File(File(SpCameraStorage.directory(app),"staging"),name))==uri }.getOrDefault(false)
         if(!exact) throw java.io.FileNotFoundException("not a camera image path")
-        return super.openFile(uri,mode)
+        return super.openFile(uri,mode) ?: throw java.io.FileNotFoundException("camera source unavailable")
     }
 
     override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int =

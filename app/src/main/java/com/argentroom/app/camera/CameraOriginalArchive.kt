@@ -127,6 +127,7 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
     val busy=copying||projectBusy
     val awaiting=pendingCopy!=null||pendingProject!=null
     var status by remember { mutableStateOf<Int?>(null) }
+    var lastRestored by rememberSaveable { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
         val source = pendingCopy?.let(Uri::parse)
         pendingCopy = null
@@ -171,9 +172,10 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
             projectBusy=true;status=null
             worker.launch {
                 try {
-                    withContext(ProcessDispatchers.io) {
+                    val restored=withContext(ProcessDispatchers.io) {
                         CameraPortableProject.restore(app,document,isCurrent={isActive})
                     }
+                    lastRestored=restored.toString()
                     revision++;format="ALL"
                     status=R.string.camera_project_import_done
                 } catch(cancelled:CancellationException) { throw cancelled }
@@ -260,6 +262,11 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
             if(copying) Text(stringResource(R.string.camera_archive_copying),style=SpDesign.label,color=SpStyle.accent)
             if(projectBusy) Text(stringResource(R.string.camera_project_busy),style=SpDesign.label,color=SpStyle.accent)
             status?.let { Text(stringResource(it),style=SpDesign.label,color=SpStyle.primary) }
+            lastRestored?.let { restored ->
+                ArchiveAction(R.string.camera_project_open_restored,!busy,Modifier.fillMaxWidth()) {
+                    onOpenInEditor(Uri.parse(restored))
+                }
+            }
             ArchiveAction(R.string.spcam_back, !busy, Modifier.fillMaxWidth(), onClick=onClose)
         }
     }

@@ -61,4 +61,5 @@
     <string name="camera_project_export_failed">The project could not be verified. Your original and saved edit are unchanged.</string>
     <string name="camera_project_import_done">Project verified and restored as a new original. Open it to continue editing.</string>
     <string name="camera_project_import_failed">The project could not be restored. Existing photos and edits are unchanged.</string>
+    <string name="camera_project_open_restored">Open restored photo</string>
 </resources>
