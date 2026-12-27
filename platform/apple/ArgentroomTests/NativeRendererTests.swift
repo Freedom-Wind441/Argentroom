@@ -67,3 +67,34 @@ extension NativeRendererTests {
         print("RAW_ACCEPTANCE stage=encoded-jpeg-verified width=\(reopened.width) height=\(reopened.height)")
     }
 }
+
+
+extension NativeRendererTests {
+    func testGenuineProRAWCompandedLinearDevelopsWithHonestPrecision() async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"iphone12pro",withExtension:"dng",subdirectory:"Fixtures"))
+        let document=try RawDocument.importFile(fixture)
+        XCTAssertEqual(document.sha256,"e91e77a4533ed7cce551d83330676ea5c47dd5e55fb38adda7819366afdbdfc2")
+        let directory=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let engine=try NativeRenderer(directory:directory)
+        let proxy=try await engine.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
+        XCTAssertEqual(proxy.info.stored_bits,12)
+        XCTAssertEqual(proxy.info.linearization_distinct_values,1455)
+        XCTAssertEqual(proxy.info.linearized_maximum,65535)
+        XCTAssertEqual(proxy.info.effective_bits,11)
+        XCTAssertEqual(proxy.info.processed_bits,16)
+        XCTAssertEqual(proxy.info.packing,7)
+        XCTAssertEqual(proxy.info.pixel_layout,3)
+        XCTAssertEqual(proxy.info.decode_status,0)
+        let reference=try await engine.reference(proxy)
+        let developed=try await engine.renderRaw(proxy,recipe:Recipe())
+        XCTAssertNotEqual(reference.pixels,developed.pixels)
+        let full=try await engine.decodeRaw(document,preview:false,pixelCeiling:3_000_000)
+        XCTAssertEqual(full.info.width,3024);XCTAssertEqual(full.info.height,4032)
+        XCTAssertEqual(full.info.half_size_requested,0)
+        XCTAssertEqual(full.info.linearization_distinct_values,1455)
+        let result=try await engine.renderRaw(full,recipe:Recipe())
+        XCTAssertGreaterThan(result.height,developed.height)
+        XCTAssertLessThanOrEqual(result.width*result.height,3_000_000)
+        XCTAssertFalse(try result.jpeg().isEmpty)
+    }
+}

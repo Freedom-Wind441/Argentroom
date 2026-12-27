@@ -39,7 +39,9 @@ static int runMatrix(int argc,char**argv) {
             }
             bool ok=!rc && out.rgba && out.width>0 && out.height>0 && uint64_t(out.width)*out.height<=uint64_t(raw.pixel_ceiling) && info.processed_bits==16 && out.width<=info.width && out.height<=info.height && max>min;
             std::cout<<(ok?"PASS":"FAIL")<<" "<<argv[i]<<" preview="<<preview<<" decoded="<<info.width<<"x"<<info.height
-              <<" output="<<out.width<<"x"<<out.height<<" effective_bits="<<info.effective_bits<<" processed_bits="<<info.processed_bits
+              <<" output="<<out.width<<"x"<<out.height<<" stored_bits="<<info.stored_bits
+              <<" linear_domain_max="<<info.linearized_maximum<<" linear_distinct="<<info.linearization_distinct_values
+              <<" effective_bits="<<info.effective_bits<<" processed_bits="<<info.processed_bits
               <<" layout="<<info.pixel_layout<<" packing="<<info.packing<<" compression="<<info.compression<<" proxy="<<info.half_size_requested
               <<" step="<<info.subsample_step<<" decode_status="<<info.decode_status<<" libraw_code="<<info.libraw_code
               <<" ms="<<elapsed<<" range="<<min<<".."<<max<<" fnv="<<std::hex<<hash<<std::dec<<" rc="<<rc<<" "<<ar_last_error()<<std::endl;

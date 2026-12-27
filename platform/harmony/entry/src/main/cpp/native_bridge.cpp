@@ -163,6 +163,8 @@ void complete(napi_env e,napi_status status,void* data){
             setInt(e,result,"refWidth",t->reference.width);setInt(e,result,"refHeight",t->reference.height);
             setInt(e,result,"sourceWidth",t->info.width);setInt(e,result,"sourceHeight",t->info.height);
             setInt(e,result,"effectiveBits",t->info.effective_bits);setInt(e,result,"processedBits",t->info.processed_bits);
+            setInt(e,result,"storedBits",t->info.stored_bits);setInt(e,result,"linearizationValues",t->info.linearization_distinct_values);
+            setInt(e,result,"linearizedMaximum",t->info.linearized_maximum);
             setBool(e,result,"proxy",t->proxy);AR_NAPI(napi_resolve_deferred(e,t->deferred,result));
         }
     }catch(const std::exception& err){reject(e,t->deferred,err.what());}

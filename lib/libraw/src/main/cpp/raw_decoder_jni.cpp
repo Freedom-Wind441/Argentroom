@@ -214,6 +214,16 @@ DescriptorArrayResult createDescriptorArrays(
         argentroom::RawPrecisionDescriptor::kJniWordCount;
     constexpr std::size_t kRealCount =
         argentroom::RawPrecisionDescriptor::kJniRealCount;
+    constexpr std::size_t kCompandedWordCount =
+        argentroom::RawPrecisionDescriptor::kCompandedJniWordCount;
+    const bool companded = source.version == argentroom::RawPrecisionDescriptor::kCompandedVersion;
+    if ((!companded && source.version != argentroom::RawPrecisionDescriptor::kVersion) ||
+        (companded != (source.packing == argentroom::RawPacking::LinearizedLossless)) ||
+        (companded && (source.linearizationDistinctValues < 2U ||
+                       source.linearizationDistinctValues > 65536U ||
+                       source.linearizedMaximum == 0U || source.linearizedMaximum > 65535U)))
+        return DescriptorArrayResult::Invalid;
+    const std::size_t wordCount = companded ? kCompandedWordCount : kWordCount;
     constexpr std::size_t kBlackPatternAt = 24U;
     constexpr std::size_t kWhiteLevelsAt = 88U;
     constexpr std::size_t kCfaPatternCountAt = 92U;
@@ -261,7 +271,7 @@ DescriptorArrayResult createDescriptorArrays(
         return DescriptorArrayResult::Invalid;
     }
 
-    std::array<jint, kWordCount> words{};
+    std::array<jint, kCompandedWordCount> words{};
     words[0] = source.version;
     words[1] = static_cast<jint>(source.sampleFormat);
     words[2] = source.declaredBitsPerSample;
@@ -307,14 +317,18 @@ DescriptorArrayResult createDescriptorArrays(
     words[kOutputSubsampleStepAt] = source.outputSubsampleStep;
     words[kCfaPatternRowsAt] = source.cfaPatternRows;
     words[kCfaPatternColumnsAt] = source.cfaPatternColumns;
+    if (companded) {
+        words[kWordCount] = static_cast<jint>(source.linearizedMaximum);
+        words[kWordCount+1U] = static_cast<jint>(source.linearizationDistinctValues);
+    }
     const std::array<jfloat, kRealCount> reals{{
         source.baselineExposure,
         source.linearResponseLimit,
     }};
 
-    jintArray wordArray = env->NewIntArray(static_cast<jsize>(words.size()));
+    jintArray wordArray = env->NewIntArray(static_cast<jsize>(wordCount));
     if (wordArray == nullptr) return DescriptorArrayResult::AllocationFailure;
-    env->SetIntArrayRegion(wordArray, 0, static_cast<jsize>(words.size()),
+    env->SetIntArrayRegion(wordArray, 0, static_cast<jsize>(wordCount),
                            words.data());
     if (env->ExceptionCheck()) {
         env->DeleteLocalRef(wordArray);

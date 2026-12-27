@@ -57,6 +57,7 @@ typedef struct {
     int32_t compression;
     int32_t half_size_requested, subsample_step;
     int32_t decode_status, libraw_code;
+    int32_t stored_bits, linearized_maximum, linearization_distinct_values;
 } ARRawInfo;
 typedef struct {
     int32_t preview;            /* half-size proxy; never used for an export */

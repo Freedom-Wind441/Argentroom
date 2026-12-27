@@ -216,7 +216,9 @@ struct Index {
       this.developed = output; output = undefined;
       if (reference) { this.original = reference; reference = undefined; }
       if (doc.raw) {
-        this.receipt = 'RAW ' + r.effectiveBits + 'bit → ' + r.processedBits + 'bit · SHA-256 ' + doc.sha256.substring(0, 12);
+        this.receipt = (r.linearizationValues > 0 ?
+          'RAW ' + r.storedBits + 'bit 压扩码 / ' + r.linearizationValues + ' 种重建值' : 'RAW ' + r.effectiveBits + 'bit')
+          + ' → ' + r.processedBits + 'bit · SHA-256 ' + doc.sha256.substring(0, 12);
       }
       this.status = '显影完成 · ' + r.width + ' × ' + r.height + (doc.raw ? ' · RAW 代理' : ' · SDR');
       this.busy = false;

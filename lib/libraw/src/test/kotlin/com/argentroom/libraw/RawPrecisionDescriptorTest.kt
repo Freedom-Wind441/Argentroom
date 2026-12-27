@@ -260,6 +260,72 @@ class RawPrecisionDescriptorTest {
         this[135] = 0
     }
 
+    @Test
+    fun `qualified companded v2 separates 12-bit stored codes from reconstructed domain`() {
+        val decoded = RawPrecisionDescriptor.fromNative(compandedWords(), floatArrayOf(-0.5f, 0.75f))
+        assertEquals(RawPrecisionDescriptor.COMPANDED_VERSION, decoded.version)
+        assertEquals(RawPacking.LINEARIZED_LOSSLESS, decoded.packing)
+        assertEquals(12, decoded.declaredBitsPerSample)
+        assertEquals(11, decoded.effectiveBitsPerSample)
+        assertEquals(16, decoded.processedBitsPerSample)
+        assertEquals(1455, decoded.linearizationDistinctValues)
+        assertEquals(65535L, decoded.linearizedMaximum)
+        assertEquals(true, decoded.isCompanded)
+        assertEquals(false, decoded.isLossy)
+        // Existing v1 carrier remains exactly 136 words.
+        val legacy = RawPrecisionDescriptor.fromNative(validWords(), floatArrayOf(-0.5f, 0.75f))
+        assertEquals(1, legacy.version)
+        assertEquals(false, legacy.isCompanded)
+        assertNull(legacy.linearizedMaximum)
+    }
+
+    @Test
+    fun `companded metadata mismatches refuse publication`() {
+        val mutations: List<IntArray.() -> Unit> = listOf(
+            { this[0] = 1 }, // new packing must have v2 shape
+            { this[2] = 10 }, // distinct values exceed declared code width
+            { this[3] = 12 }, // distinct values have only an 11-bit code bound
+            { this[4] = 8 }, // linearized output must be 16-bit
+            { this[6] = RawPacking.LOSSLESS_COMPRESSED.code },
+            { this[7] = RawPixelLayout.BAYER_2X2.code },
+            { this[8] = 4 },
+            { this[16] = 1 },
+            { this[88] = 4095 },
+            { this[131] = 1 },
+            { this[136] = 4095 },
+            { this[136] = 65536 },
+            { this[137] = 1 },
+            { this[137] = 4097 },
+        )
+        for (mutation in mutations) {
+            assertThrows(IllegalArgumentException::class.java) {
+                RawPrecisionDescriptor.fromNative(compandedWords().apply(mutation), floatArrayOf(-0.5f, 0.75f))
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RawPrecisionDescriptor.fromNative(compandedWords().copyOf(136), floatArrayOf(-0.5f, 0.75f))
+        }
+    }
+
+    private fun compandedWords(): IntArray = validWords().copyOf(138).apply {
+        this[0] = RawPrecisionDescriptor.COMPANDED_VERSION
+        this[2] = 12
+        this[3] = 11
+        this[4] = 16
+        this[6] = RawPacking.LINEARIZED_LOSSLESS.code
+        this[7] = RawPixelLayout.LINEAR.code
+        this[8] = 3
+        this[9] = 0
+        this[16] = 0
+        repeat(4) { this[88+it] = 65535 }
+        this[92] = 0
+        this[131] = 7
+        this[134] = 0
+        this[135] = 0
+        this[136] = 65535
+        this[137] = 1455
+    }
+
     private fun validWords(): IntArray = IntArray(136).apply {
         this[0] = RawPrecisionDescriptor.CURRENT_VERSION
         this[1] = RawSampleFormat.UNSIGNED_INTEGER.code

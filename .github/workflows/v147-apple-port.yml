@@ -3,14 +3,14 @@
 name: v1.4.7 Apple native engineering
 on:
   push:
-    branches: ['platform/cross-platform-1.4.7']
+    branches: ['platform/cross-platform-1.4.7', 'research/147-companded-dng']
     paths: ['.github/workflows/v147-apple-port.yml', 'platform/apple/**', 'platform/common/**', 'lib/libraw/**']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   apple:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/platform/cross-platform-1.4.7'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/platform/cross-platform-1.4.7' || github.ref == 'refs/heads/research/147-companded-dng')
     runs-on: macos-15
     timeout-minutes: 75
     steps:

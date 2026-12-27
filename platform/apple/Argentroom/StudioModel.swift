@@ -191,7 +191,11 @@ final class StudioModel: ObservableObject {
         rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true;clearHistory()
         if let cg=ref.image{original=UIImage(cgImage:cg)}
         dimensions="RAW 代理 \(ref.width) × \(ref.height) · 线性 ProPhoto"
-        sourceReceipt="\(document.name) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
+        if linear.info.linearization_distinct_values > 0{
+            sourceReceipt="\(document.name) · \(linear.info.stored_bits)-bit 压扩码 / \(linear.info.linearization_distinct_values) 种重建值 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
+        }else{
+            sourceReceipt="\(document.name) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
+        }
         schedulePreview()
     }
 

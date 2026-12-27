@@ -122,3 +122,52 @@ to substitute for a RAW plane.
 
 The RAW files themselves are not part of the source/artifact bundle. These
 are host decoder/data-path results, not physical iPhone acquisition tests.
+
+## Isolated companded DNG research result (not in the established product branches)
+
+The narrowly scoped v2 qualifier is not a general safety exception: it validates
+a bounded single DNG SHORT table, exactly one entry per stored code, zero origin,
+monotonicity including saturation, distinct reconstructed values, RGB
+Compression 7 LinearRaw, explicit zero black/full table-domain white and no
+spatial black transform. Its full decoder curve must match the selected table
+before AND after unpack; malformed dependency tables stop before LibRaw open.
+Ordinary v1 136-word receipts remain byte-shape compatible. Only qualified
+expanded-domain LinearRaw carries 138-word v2 / `LinearizedLossless` with
+actual stored bit width, separately recorded table maximum and distinct value
+count, and processed precision. The resulting effective code-bit upper bound
+is derived from the distinct value count, not the dynamic range or sensor
+bit depth. Apple and Harmony UI labels keep those meanings explicit.
+This does not qualify modern JPEG XL ProRAW or arbitrary nonlinear sources.
+
+Actual isolated x86-64 host evidence, on the checksum-pinned specimen:
+
+- iPhone 12 Pro: full oriented 3024×4032 RGB, processed 16-bit, 12-bit stored
+  codes, 1455 distinct reconstructed values, linear-domain max 65535. Proxy
+  1008×1344. Spectral development output FNV-1a
+  `125ad4ce428994e` (proxy) and `4829322b269a68e3` (full→3 MP).
+- Real 512 KiB worker matrix: 22/22 accepted proxy/full routes across 11
+  camera/format cases. All 20 old development outputs (including Apple XS)
+  have exactly identical FNV-1a to the earlier pinned baseline; two newly
+  accepted routes are the ProRAW specimen. The unsupported OM-1/OM-1 II raw
+  EOF classes remain separate unresolved work.
+- Sanitizers ASan/UBSan/float-cast: actual fixture contract includes full and
+  proxy outputs, exact buffer/ordinary FD/mapped FD float parity, 14 hostile
+  or inconsistent metadata mutations, and original bytes preserved. Invalid
+  cases are checked against a real LibRaw-open observer. Existing native
+  precision suite retained 370 passing checks.
+- Pure Kotlin descriptor unit suite passes 10 tests, including invalid v2
+  shapes and contradictory declared/effective/processed/domain fields.
+- Actual host JVM JNI transfer using official OpenJDK 21.0.13.1+1 headers at
+  commit `6b1274a80f37287a3ab1b889641ddd83fd256cd7`: iPhone XS returned
+  v1 136 words, 1008×756, 16 stored / 12 effective / 16 processed. iPhone 12
+  Pro returned v2 138 words, 1008×1344, 12 stored / 11 effective code upper
+  bound / 16 processed. The real Kotlin parser ran in the JNI publication
+  constructor, direct buffers were valid, token release and duplicate-release
+  rejection passed. This is host JNI evidence, not a physical Android test.
+
+To reproduce, build `platform/common` with `AR_ENABLE_RAW=ON` and
+`AR_BUILD_TESTS=ON` using CMake, fetch the two specimens by IDs and SHA in
+`platform/common/tests/raw-specimens-cc0.json`, and run
+`ar_companded_dng_contract /path/to/iphone12pro.dng`. The explicit
+`platform/common/tests/run-companded-jni-host.sh` uses the genuine JNI bridge
+and a host Kotlin/JVM harness; no device API is mimicked as measured behavior.

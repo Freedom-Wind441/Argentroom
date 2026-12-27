@@ -216,7 +216,9 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
         if(info) *info=ARRawInfo{r.width,r.height,r.descriptor.effectiveBitsPerSample,
           r.descriptor.processedBitsPerSample,static_cast<int>(r.descriptor.pixelLayout),
           static_cast<int>(r.descriptor.packing),r.descriptor.containerCompression,
-          r.descriptor.halfSizeRequested?1:0,r.descriptor.outputSubsampleStep,r.status,r.librawCode};
+          r.descriptor.halfSizeRequested?1:0,r.descriptor.outputSubsampleStep,r.status,r.librawCode,
+          r.descriptor.declaredBitsPerSample,static_cast<int32_t>(r.descriptor.linearizedMaximum),
+          static_cast<int32_t>(r.descriptor.linearizationDistinctValues)};
         if(!r.ok){
             if(r.status==argentroom::SFRAW_ERR_CANCELLED)return fail(SPK_ERR_CANCELLED,r.error.c_str());
             if(r.status==argentroom::SFRAW_ERR_NO_MEMORY)return fail(SPK_ERR_OOM,r.error.c_str());

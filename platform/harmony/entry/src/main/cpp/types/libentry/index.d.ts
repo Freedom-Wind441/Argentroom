@@ -24,6 +24,9 @@ export interface RenderResult {
   sourceHeight: number;
   effectiveBits: number;
   processedBits: number;
+  storedBits: number;
+  linearizationValues: number;
+  linearizedMaximum: number;
   proxy: boolean;
 }
 export const configure: (assetDir: string) => boolean;
