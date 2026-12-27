@@ -426,11 +426,16 @@ internal fun LibraryFindBar(
 private const val MAX_SEARCH_CHARS = 80
 internal val CELL_CORNER = 4.dp
 
+/**
+ * Most-used first: on a 390dp phone the first chips are the only ones seen without a swipe,
+ * and "find what I just edited" / "my phone JPEGs" beat RAW for most people (design 1.4.6
+ * §图库). The persisted filter is stored by enum name, so reordering never changes a saved query.
+ */
 private val LIBRARY_FILTER_CHIPS: List<Pair<LibraryFilter?, Int>> = listOf(
     null to R.string.library_filter_all,
-    LibraryFilter.RAW to R.string.library_filter_raw,
-    LibraryFilter.PHOTO to R.string.library_filter_photo,
     LibraryFilter.EDITED to R.string.library_filter_edited,
+    LibraryFilter.PHOTO to R.string.library_filter_photo,
+    LibraryFilter.RAW to R.string.library_filter_raw,
     LibraryFilter.NOT_EDITED to R.string.library_filter_not_edited,
 )
 

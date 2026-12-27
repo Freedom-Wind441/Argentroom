@@ -150,6 +150,9 @@ internal fun <T> SpOptionRail(
         val useBackdrop = !homeNavigation && chrome.glass && floatingDock && hasBackdrop
         Box(
             Modifier.fillMaxWidth().height(railHeight)
+                // A plain chip row that overflows says so at its edges (design §图库: 首行只看见
+                // 「全部、RAW」). Never on the floating docks, whose glass owns its silhouette.
+                .then(if (overflow && !floatingDock && !homeNavigation) Modifier.spEdgeFade(scroll, rtl) else Modifier)
                 .then(if (!homeNavigation && (pageNavigation || overflow)) Modifier.pullReadout(spring, options.map { it.second }, reduce) else Modifier)
                 .then(input)
                 .then(if (homeNavigation) Modifier else Modifier.elasticShell(dock)),
