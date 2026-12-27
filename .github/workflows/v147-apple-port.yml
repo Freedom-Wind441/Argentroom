@@ -12,13 +12,14 @@ jobs:
   apple:
     if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/platform/cross-platform-1.4.7'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Prepare native Xcode project
+        id: prepare
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -33,6 +34,7 @@ jobs:
           xcodegen generate
           xcodebuild -list -project Argentroom.xcodeproj
       - name: Simulated iPhone real engine tests
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           cd platform/apple
@@ -49,6 +51,8 @@ jobs:
           sleep 2
           xcrun simctl io "$DEVICE" screenshot build/iphone-native.png
       - name: Real iPad simulator adaptive workspace and RAW tests
+        if: always() && steps.prepare.conclusion == 'success'
+        timeout-minutes: 24
         run: |
           set -euo pipefail
           cd platform/apple
@@ -56,11 +60,34 @@ jobs:
           DEVICE="$(python3 -c 'import json; d=json.load(open("build/ipads.json"))["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) for x in d[k] if "iOS" in k and "iPad" in x["name"] and x.get("isAvailable",False)))')"
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
+          # Seed a real Files entry using the matching verified test-only fixture.
+          # The shared build's simulator app has already been compiled for ARM64.
+          SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
+          test -n "$SIM_APP"
+          xcrun simctl install "$DEVICE" "$SIM_APP"
+          DATA="$(xcrun simctl get_app_container "$DEVICE" com.argentroom.app data)"
+          mkdir -p "$DATA/Documents"
+          FIXTURE="$(find ArgentroomTests/Fixtures -type f -iname '*.arw' | head -1)"
+          test -n "$FIXTURE"
+          cp "$FIXTURE" "$DATA/Documents/Argentroom-Test-Sony-A7III.ARW"
+          xcrun simctl privacy "$DEVICE" grant photos-add com.argentroom.app || echo "::warning::Simulator add-only pregrant unavailable; UI monitor will handle explicit permission"
           xcodebuild test -project Argentroom.xcodeproj -scheme Argentroom \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
             -resultBundlePath build/iPadTests.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO | tee build/ipad-test.log
           xcrun simctl io "$DEVICE" screenshot build/ipad-native.png
+      - name: Extract real simulator screenshots and test attachments
+        if: always() && steps.prepare.conclusion == 'success'
+        run: |
+          cd platform/apple
+          for BUNDLE in AppleTests iPadTests; do
+            if test -d "build/$BUNDLE.xcresult"; then
+              mkdir -p "build/attachments/$BUNDLE"
+              xcrun xcresulttool export attachments --path "build/$BUNDLE.xcresult" --output-path "build/attachments/$BUNDLE" || echo "::warning::Unable to export attachments; raw xcresult retained"
+            fi
+          done
       - name: Unsigned arm64 device archive (not directly installable)
+        if: always() && steps.prepare.conclusion == 'success'
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           cd platform/apple
@@ -83,6 +110,7 @@ jobs:
             platform/apple/build/*.txt
             platform/apple/build/*.png
             platform/apple/build/*.ipa
+            platform/apple/build/attachments/
             platform/apple/build/AppleTests.xcresult/
             platform/apple/build/iPadTests.xcresult/
           if-no-files-found: warn

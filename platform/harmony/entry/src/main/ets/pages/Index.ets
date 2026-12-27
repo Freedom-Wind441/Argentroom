@@ -21,10 +21,16 @@ struct Index {
   @State private receipt: string = '';
   @State private status: string = '正在核验本地光谱数据';
   @State private films: Film[] = [];
+  @State private papers: Film[] = [];
   @State private filtered: Film[] = [];
   @State private query: string = '';
   @State private film: string = 'fujifilm_velvia_100';
   @State private filmEV: number = 0;
+  @State private paperID: string = '';
+  @State private highlights: number = 0;
+  @State private shadows: number = 0;
+  @State private whites: number = 0;
+  @State private blacks: number = 0;
   @State private paperEV: number = 0;
   @State private halo: number = 1;
   @State private headroom: number = 4;
@@ -56,13 +62,16 @@ struct Index {
       let context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       this.studio = new NativeStudio(context);
       try { this.glass = !(await appManager.isRamConstrainedDevice()); } catch (_e) { this.glass = false; }
-      this.films = await this.studio.prepare();
+      const materials = await this.studio.prepare();
+      this.films = materials.films;
+      this.papers = materials.papers;
       this.filtered = this.films;
       this.ready = true; this.status = '导入一张照片开始';
     } catch (e) { this.status = '引擎初始化失败：' + String(e); }
   }
   private recipe(): Recipe {
-    return { film: this.film, filmEV: this.filmEV, paperEV: this.paperEV, halo: this.halo,
+    return { film: this.film, filmEV: this.filmEV, paperID: this.paperID, paperEV: this.paperEV,
+      highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
       headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure };
   }
   private async open(kind: number): Promise<void> {
@@ -94,6 +103,29 @@ struct Index {
     } catch (e) {
       this.busy = false; this.status = '读取失败：' + String(e);
     } finally { this.importing = false; }
+  }
+  private currentFilm(): Film | undefined {
+    return this.films.find((stock: Film) => stock.id === this.film);
+  }
+  private compatiblePapers(): Film[] {
+    const current = this.currentFilm();
+    if (!current || current.group === 'color_reversal') { return []; }
+    return this.papers.filter((paper: Film) => !current.monochrome || paper.monochrome);
+  }
+  private chooseFilm(stock: Film): void {
+    if (this.exporting) { return; }
+    this.film = stock.id;
+    if (stock.group === 'color_reversal' || (stock.monochrome && !this.papers.some((paper: Film) =>
+      paper.id === this.paperID && paper.monochrome))) { this.paperID = ''; }
+    this.schedule();
+  }
+  private paperOptions(): SelectOption[] {
+    let options: SelectOption[] = [{ value: '胶片原生匹配' }];
+    this.compatiblePapers().forEach((paper: Film) => options.push({ value: paper.name }));
+    return options;
+  }
+  private paperIndex(): number {
+    return this.compatiblePapers().findIndex((p: Film) => p.id === this.paperID) + 1;
   }
   private filter(value: string): void {
     this.query = value;
@@ -219,7 +251,7 @@ struct Index {
       .backgroundColor(this.film === stock.id ? '#483522' : '#2A2723')
       .border({ width: this.film === stock.id ? 1 : 0, color: this.accent })
       .borderRadius(15).accessibilityText(stock.name + (this.film === stock.id ? ' 已选择' : ''))
-      .onClick(() => { if (!this.exporting) { this.film = stock.id; this.schedule(); } })
+      .onClick(() => { this.chooseFilm(stock); })
   }
   @Builder
   private Shelf(vertical: boolean) {
@@ -251,12 +283,12 @@ struct Index {
         Blank()
         Text(value.toFixed(2)).fontSize(12).fontColor(this.accent)
       }.width('100%')
-      Slider({ value: value, min: min, max: max, step: 0.05, style: SliderStyle.OutSet })
+      Slider({ value: value, min: min, max: max, step: max - min > 50 ? 1 : 0.05, style: SliderStyle.OutSet })
         .selectedColor(this.accent).trackColor('#49413A')
         .accessibilityText(label).enabled(!this.exporting)
         .onChange((v: number, mode: SliderChangeMode) => {
           update(v);
-          if (mode !== SliderChangeMode.Moving) { this.schedule(); }
+          this.schedule();
         })
     }
   }
@@ -270,7 +302,17 @@ struct Index {
           Text('DEVELOP').fontSize(10).fontColor(this.accent).letterSpacing(2)
         }
         this.Dial('底片曝光 · EV', this.filmEV, -4, 4, (v: number) => { this.filmEV = v; })
-        this.Dial('相纸亮度 · EV', this.paperEV, -3, 3, (v: number) => { this.paperEV = v; })
+        if (this.currentFilm()?.group === 'color_reversal') {
+          Text('反转片 · 直接扫描，无相纸曝光').fontSize(12).fontColor('#AAA49B')
+        } else {
+          Select(this.paperOptions()).selected(this.paperIndex()).accessibilityText('相纸 / 印片')
+            .onSelect((index: number) => { this.paperID = index <= 0 ? '' : this.compatiblePapers()[index - 1].id; this.schedule(); })
+          this.Dial('相纸亮度 · EV', this.paperEV, -3, 3, (v: number) => { this.paperEV = v; })
+        }
+        this.Dial('高光', this.highlights, -100, 100, (v: number) => { this.highlights = v; })
+        this.Dial('阴影', this.shadows, -100, 100, (v: number) => { this.shadows = v; })
+        this.Dial('白场', this.whites, -100, 100, (v: number) => { this.whites = v; })
+        this.Dial('黑场', this.blacks, -100, 100, (v: number) => { this.blacks = v; })
         this.Dial('高光光晕', this.halo, 0, 4, (v: number) => { this.halo = v; })
         this.Dial('光晕余量 · EV', this.headroom, 0, 8, (v: number) => { this.headroom = v; })
         Row() {

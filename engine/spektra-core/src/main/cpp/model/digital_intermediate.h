@@ -94,7 +94,7 @@ struct DiInputs {
     const double* paper_lamp = nullptr;       // (81) the paper's reference (enlarger) illuminant
     const double* film_reference = nullptr;   // (81) the film eye's reference illuminant
     const std::vector<double>* weights = nullptr;  // (81,3) filming_sensitivity_weights
-    const NdArray* spectra_lut = nullptr;     // (L,L,81) the Hanatos upsampling spectra
+    const SpectraTable* spectra_lut = nullptr;     // (L,L,81) the Hanatos upsampling spectra
     // The film chain on flat fields: `rgb` linear ProPhoto patches (n*3) in,
     // their developed layer density (n*3, the scan's density_cmy) out.
     std::function<bool(const std::vector<double>& rgb, std::vector<float>* cmy)> wedge;

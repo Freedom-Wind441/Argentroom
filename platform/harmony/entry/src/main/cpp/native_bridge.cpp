@@ -8,6 +8,7 @@
 #endif
 #include "ARBridge.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -33,12 +34,13 @@ struct Session {
     int cachedCap=0;
     Raw preview;
     ARRawInfo previewInfo{};
+    std::atomic<bool> dropPreview{false};
 };
 Session state;
 struct Task {
     napi_deferred deferred=nullptr;
     napi_async_work work=nullptr;
-    std::string assets,film,path,scratch;
+    std::string assets,film,paper,path,scratch;
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0;
     uint64_t budget=0;
@@ -51,9 +53,9 @@ struct Task {
     ~Task(){ar_image_free(&output);ar_image_free(&reference);}
 };
 #define AR_NAPI(call) do{if((call)!=napi_ok)throw std::runtime_error("N-API argument or allocation failure");}while(false)
-std::string str(napi_env e,napi_value v){
+std::string str(napi_env e,napi_value v,bool allowEmpty=false){
     size_t n=0;AR_NAPI(napi_get_value_string_utf8(e,v,nullptr,0,&n));
-    if(n<1||n>4096)throw std::runtime_error("invalid string length");
+    if((n<1&&!allowEmpty)||n>4096)throw std::runtime_error("invalid string length");
     std::vector<char> b(n+1);size_t got=0;
     AR_NAPI(napi_get_value_string_utf8(e,v,b.data(),b.size(),&got));
     if(got!=n)throw std::runtime_error("incomplete string");
@@ -68,6 +70,12 @@ bool boolean(napi_env e,napi_value v){bool b;AR_NAPI(napi_get_value_bool(e,v,&b)
 void recipe(napi_env e,napi_value v,Task& t){
     ar_default_options(&t.options);
     t.film=str(e,prop(e,v,"film"));t.options.film_id=t.film.c_str();
+    t.paper=str(e,prop(e,v,"paperID"),true);
+    t.options.print_id=t.paper.empty()?nullptr:t.paper.c_str();
+    t.options.camera_highlights=float(num(e,prop(e,v,"highlights")));
+    t.options.camera_shadows=float(num(e,prop(e,v,"shadows")));
+    t.options.camera_whites=float(num(e,prop(e,v,"whites")));
+    t.options.camera_blacks=float(num(e,prop(e,v,"blacks")));
     t.options.film_ev=float(num(e,prop(e,v,"filmEV")));
     t.options.print_ev=float(num(e,prop(e,v,"paperEV")));
     t.options.halation_amount=float(num(e,prop(e,v,"halo")));
@@ -83,13 +91,17 @@ void execute(napi_env,void* data){
         // Never overlap full native decodes even if earlier UI requests were
         // superseded. Cancellation stays live while a job waits for this lock.
         std::lock_guard<std::mutex> lock(state.execution);
+        struct DropOnExit {
+            ~DropOnExit(){if(state.dropPreview.exchange(false)){state.preview.reset();state.cachedPath.clear();}}
+        } dropOnExit;
+        if(state.dropPreview.exchange(false)){state.preview.reset();state.cachedPath.clear();}
         if(state.loadedAssets!=t.assets||!state.engine){
             state.preview.reset();state.cachedPath.clear();state.engine.reset();
             auto* p=ar_create(t.assets.c_str());
             if(!p){t.error=ar_last_error();return;}
             state.engine=Engine(p,ar_destroy);state.loadedAssets=t.assets;
         }
-        t.options.film_id=t.film.c_str();
+        t.options.film_id=t.film.c_str();t.options.print_id=t.paper.empty()?nullptr:t.paper.c_str();
         int rc=0;
         if(!t.raw){
             state.preview.reset();state.cachedPath.clear();
@@ -193,6 +205,13 @@ napi_value cancel(napi_env e,napi_callback_info){
     std::lock_guard<std::mutex> lock(state.admission);if(state.active)ar_cancel_request(state.active.get());
     napi_value value;napi_get_undefined(e,&value);return value;
 }
+// Memory/lifecycle hook must never block the UI on a native decode.
+napi_value releasePreview(napi_env e,napi_callback_info){
+    state.dropPreview.store(true);
+    std::unique_lock<std::mutex> lock(state.execution,std::try_to_lock);
+    if(lock.owns_lock()&&state.dropPreview.exchange(false)){state.preview.reset();state.cachedPath.clear();}
+    napi_value result;napi_get_boolean(e,lock.owns_lock(),&result);return result;
+}
 napi_value rgba(napi_env e,napi_callback_info info){
     try{
         size_t n=4;napi_value a[4];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
@@ -218,6 +237,7 @@ napi_value registerModule(napi_env e,napi_value exports){
     napi_property_descriptor desc[]={
         {"configure",nullptr,configure,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cancel",nullptr,cancel,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"releasePreview",nullptr,releasePreview,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRgba",nullptr,rgba,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr}};
     napi_define_properties(e,exports,sizeof(desc)/sizeof(desc[0]),desc);return exports;

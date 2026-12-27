@@ -12,10 +12,19 @@ for dir in ('spektra','covers','licenses','legal'):
     dst=out/dir
     if dst.exists():shutil.rmtree(dst)
     shutil.copytree(source,dst)
+# Approved original front artwork is retained byte-for-byte; newer flat
+# package studies fill the missing cards, including Film Lab and papers.
+for art in (root/'app/src/main/assets/silverphase/package-studies').glob('*.webp'):
+    target=out/'covers'/art.name
+    if not target.exists():shutil.copyfile(art,target)
+aliases={'kodak_portra_800_push1':'kodak_portra_800','kodak_portra_800_push2':'kodak_portra_800'}
 stocks=json.loads((spektra/'catalog.json').read_text())['stocks']
-films=[{'id':k,'name':v['name'],'group':v['group'],'iso':v.get('iso') or 0,'experimental':bool(v.get('experimental')),'order':v.get('order',0),'cover':(covers/(k+'.webp')).is_file()} for k,v in stocks.items() if v.get('kind')=='film']
-films.sort(key=lambda f:(f['group'],f['order'],f['name']))
-(out/'films.json').write_text(json.dumps(films,ensure_ascii=False,separators=(',',':')))
+def material(k,v):
+    return {'id':k,'name':v['name'],'group':v['group'],'iso':v.get('iso') or 0,'experimental':bool(v.get('experimental')),'order':v.get('order',0),'cover':(out/'covers'/(aliases.get(k,k)+'.webp')).is_file(),'monochrome':bool(v.get('monochrome'))}
+films=[material(k,v) for k,v in stocks.items() if v.get('kind')=='film']
+papers=[material(k,v) for k,v in stocks.items() if v.get('kind') in ('print_paper','print_film')]
+for items in (films,papers):items.sort(key=lambda f:(f['group'],f['order'],f['name']))
+(out/'films.json').write_text(json.dumps({'films':films,'papers':papers},ensure_ascii=False,separators=(',',':')))
 assets=[]
 for p in sorted((out/'spektra').rglob('*')):
     if p.is_file():
@@ -25,5 +34,8 @@ manifest=json.dumps(assets,separators=(',',':'),sort_keys=True)
 for d in (harmony/'AppScope/resources/base/media',harmony/'entry/src/main/resources/base/media'):
     d.mkdir(parents=True,exist_ok=True);shutil.copyfile(root/'site/icon.png',d/'app_icon.png')
 source=harmony/'entry/src/main/ets/model/FilmCovers.ets'
-source.write_text('export function filmCover(id: string): Resource {\n  switch (id) {\n'+''.join('    case "'+k+'": return $rawfile("covers/'+k+'.webp");\n' for k in sorted(v.stem for v in covers.glob('*.webp')))+'    default: return $media:app_icon;\n  }\n}\n')
+artwork={v.stem:v.stem for v in (out/'covers').glob('*.webp')}
+artwork.update(aliases)
+assert all(material(k,v)['cover'] for k,v in stocks.items()),"Every current catalog entry must have real adopted art or documented reuse"
+source.write_text('export function filmCover(id: string): Resource {\n  switch (id) {\n'+''.join('    case "'+k+'": return $rawfile("covers/'+v+'.webp");\n' for k,v in sorted(artwork.items()))+'    default: return $media:app_icon;\n  }\n}\n')
 print(f"Prepared {len(assets)} canonical optical assets, {len(films)} film records; {sum(a['size'] for a in assets)} native asset bytes.")

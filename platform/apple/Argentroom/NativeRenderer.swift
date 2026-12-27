@@ -116,7 +116,12 @@ struct Raster: Sendable {
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
+    var paperID = ""
     var paperEV = 0.0
+    var highlights = 0.0
+    var shadows = 0.0
+    var whites = 0.0
+    var blacks = 0.0
     var halo = 1.0
     var headroom = 4.0
     var fast = true
@@ -175,12 +180,17 @@ actor NativeRenderer {
         opts.fast=recipe.fast ? 1:0
         opts.grain=recipe.grain ? 1:0
         opts.auto_exposure=recipe.autoExposure ? 1:0
+        opts.camera_highlights=Float(recipe.highlights);opts.camera_shadows=Float(recipe.shadows)
+        opts.camera_whites=Float(recipe.whites);opts.camera_blacks=Float(recipe.blacks)
         var image = ARImage()
         let result = recipe.film.withCString { film in
             opts.film_id=film
-            return input.pixels.withUnsafeBytes { raw in
-                ar_render(context,raw.bindMemory(to: UInt8.self).baseAddress,input.pixels.count,
-                          Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
+            return recipe.paperID.withCString{paper in
+                opts.print_id=paper
+                return input.pixels.withUnsafeBytes { raw in
+                    ar_render(context,raw.bindMemory(to: UInt8.self).baseAddress,input.pixels.count,
+                              Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
+                }
             }
         }
         defer { ar_image_free(&image) }
@@ -255,10 +265,15 @@ actor NativeRenderer {
         opts.film_ev=Float(recipe.filmEV);opts.print_ev=Float(recipe.paperEV)
         opts.halation_amount=Float(recipe.halo);opts.headroom_ev=Float(recipe.headroom)
         opts.fast=recipe.fast ? 1:0;opts.grain=recipe.grain ? 1:0;opts.auto_exposure=recipe.autoExposure ? 1:0
+        opts.camera_highlights=Float(recipe.highlights);opts.camera_shadows=Float(recipe.shadows)
+        opts.camera_whites=Float(recipe.whites);opts.camera_blacks=Float(recipe.blacks)
         var result=ARImage();defer{ar_image_free(&result)}
         let rc=recipe.film.withCString{film in
             opts.film_id=film
-            return ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
+            return recipe.paperID.withCString{paper in
+                opts.print_id=paper
+                return ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
+            }
         }
         if rc==7{throw CancellationError()}
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}

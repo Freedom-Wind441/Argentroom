@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -19,8 +20,12 @@
 #include <string>
 #include <vector>
 
+struct ARProfileMeta { bool positive,monochrome; std::string targetPrint; };
 struct ARContext {
     std::string assets;
+    // Only profile metadata, not another copy of the large spectral arrays.
+    // Accessed exclusively while the existing context render lock is held.
+    std::map<std::string,ARProfileMeta> profileMeta;
     spk_engine* engine = nullptr;
     std::mutex lock;
     ~ARContext() { if(engine) spk_engine_destroy(engine); }
@@ -61,6 +66,13 @@ uint8_t display_byte(float v) {
 }
 }
 namespace {
+const ARProfileMeta& profile_meta(ARContext* context,const std::string& id){
+    auto found=context->profileMeta.find(id);
+    if(found!=context->profileMeta.end())return found->second;
+    if(context->profileMeta.size()>=256)throw std::runtime_error("too many distinct profile identifiers");
+    const auto loaded=spk::load_profile_file(context->assets+"/profiles/"+id+".json");
+    return context->profileMeta.emplace(id,ARProfileMeta{loaded.is_positive(),loaded.is_monochrome(),loaded.target_print}).first->second;
+}
 // This operation uses the actual linear input; no gamma encoding, 8-bit
 // conversion, or thumbnail occurs before the spectral development.
 int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
@@ -69,19 +81,28 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         !std::isfinite(o.film_ev)||o.film_ev<-8.f||o.film_ev>8.f||
         !std::isfinite(o.print_ev)||o.print_ev<-8.f||o.print_ev>8.f||
         !std::isfinite(o.halation_amount)||o.halation_amount<0.f||o.halation_amount>4.f||
-        !std::isfinite(o.headroom_ev)||o.headroom_ev<0.f||o.headroom_ev>8.f)
+        !std::isfinite(o.headroom_ev)||o.headroom_ev<0.f||o.headroom_ev>8.f||
+        !std::isfinite(o.camera_highlights)||std::abs(o.camera_highlights)>100.f||
+        !std::isfinite(o.camera_shadows)||std::abs(o.camera_shadows)>100.f||
+        !std::isfinite(o.camera_whites)||std::abs(o.camera_whites)>100.f||
+        !std::isfinite(o.camera_blacks)||std::abs(o.camera_blacks)>100.f)
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
-    const auto film=spk::load_profile_file(context->assets+"/profiles/"+o.film_id+".json");
-    const std::string paper=o.print_id&&*o.print_id?o.print_id:film.target_print;
-    if(!film.is_positive()&&!id_ok(paper.c_str()))
+    const auto& film=profile_meta(context,o.film_id);
+    const std::string paper=o.print_id&&*o.print_id?o.print_id:film.targetPrint;
+    if(!film.positive&&!id_ok(paper.c_str()))
         return fail(SPK_ERR_PROFILE_INVALID,"negative film has no valid target print");
+    if(!film.positive&&film.monochrome){
+        const auto& target=profile_meta(context,paper);
+        if(!target.monochrome)
+            return fail(SPK_ERR_PROFILE_INVALID,"silver negative requires compatible monochrome printing stock");
+    }
     spk_params p{};
     spk_default_params(&p);
     p.film_profile=o.film_id;
     p.print_profile=paper.empty()?"kodak_2383":paper.c_str();
-    p.scan_film=film.is_positive()?1:0;
+    p.scan_film=film.positive?1:0;
     p.input_cctf_decoding=encoded_input?1:0;
     p.output_color_space=SPK_CS_SRGB;
     p.output_cctf_encoding=1;
@@ -92,6 +113,10 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
     p.auto_exposure=o.auto_exposure?1:0;
     p.halation_halation_amount=o.halation_amount;
     p.halation_headroom_ev=o.headroom_ev;
+    p.camera_tone_highlights=o.camera_highlights;
+    p.camera_tone_shadows=o.camera_shadows;
+    p.camera_tone_whites=o.camera_whites;
+    p.camera_tone_blacks=o.camera_blacks;
     p.gpu_export=SPK_GPU_EXPORT_OFF;
     ImageGuard rendered;
     auto rc=spk_simulate_cancellable(context->engine,&source,&p,&rendered.image,cancelled,cancel);
@@ -128,7 +153,7 @@ ARContext* ar_create(const char* dir) {
 }
 void ar_destroy(ARContext* c){delete c;}
 void ar_default_options(AROptions* o){
-    if(o)*o=AROptions{"fujifilm_velvia_100",nullptr,0.f,0.f,1.f,4.f,1,0,1};
+    if(o)*o=AROptions{"fujifilm_velvia_100",nullptr,0.f,0.f,1.f,4.f,1,0,1,0.f,0.f,0.f,0.f};
 }
 ARCancel* ar_cancel_create(){return new(std::nothrow) ARCancel;}
 void ar_cancel_request(ARCancel* c){if(c)c->cancelled.store(true,std::memory_order_relaxed);}

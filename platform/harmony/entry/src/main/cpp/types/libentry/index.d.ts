@@ -1,6 +1,11 @@
 export interface Recipe {
   film: string;
   filmEV: number;
+  paperID: string;
+  highlights: number;
+  shadows: number;
+  whites: number;
+  blacks: number;
   paperEV: number;
   halo: number;
   headroom: number;
@@ -23,6 +28,7 @@ export interface RenderResult {
 }
 export const configure: (assetDir: string) => boolean;
 export const cancel: () => void;
+export const releasePreview: () => boolean;
 export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
   admittedBytes: number, recipe: Recipe) => Promise<RenderResult>;

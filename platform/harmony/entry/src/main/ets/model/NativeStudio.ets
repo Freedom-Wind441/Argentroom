@@ -17,7 +17,9 @@ export interface Film {
   experimental: boolean;
   order: number;
   cover: boolean;
+  monochrome: boolean;
 }
+export interface Materials { films: Film[]; papers: Film[]; }
 interface Asset {
   path: string;
   size: number;
@@ -86,7 +88,7 @@ export class NativeStudio {
   private root = '';
   private prepared = false;
   constructor(context: common.UIAbilityContext) { this.context = context; }
-  async prepare(): Promise<Film[]> {
+  async prepare(): Promise<Materials> {
     const rm = this.context.resourceManager;
     let manifest = JSON.parse(buffer.from(await rm.getRawFileContent('asset-manifest.json')).toString('utf8')) as AssetManifest;
     if (!/^[0-9a-f]{64}$/.test(manifest.identity)) { throw new Error('资产清单不合法'); }
@@ -112,7 +114,7 @@ export class NativeStudio {
     }
     native.configure(this.root);
     this.prepared = true;
-    return JSON.parse(buffer.from(await rm.getRawFileContent('films.json')).toString('utf8')) as Film[];
+    return JSON.parse(buffer.from(await rm.getRawFileContent('films.json')).toString('utf8')) as Materials;
   }
   async pickFile(): Promise<Document | undefined> {
     let options = new picker.DocumentSelectOptions();
@@ -132,11 +134,19 @@ export class NativeStudio {
     return await this.copyOriginal(selected.photoUris[0]);
   }
   async capture(): Promise<Document | undefined> {
-    // System-owned camera UI: no permanent camera permission requested.
-    let result = await cameraPicker.pick(this.context, [cameraPicker.PickerMediaType.PHOTO],
-      { cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK });
-    if (result.resultCode !== 0 || result.resultUri.length === 0) { return undefined; }
-    return await this.copyOriginal(result.resultUri);
+    // System-owned camera UI: no permanent camera permission and no
+    // premature publication of its unprocessed JPEG in the public album.
+    const path = this.context.tempDir + '/capture-' + util.generateRandomUUID() + '.jpg';
+    let blank = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    fileIo.closeSync(blank);
+    try {
+      let result = await cameraPicker.pick(this.context, [cameraPicker.PickerMediaType.PHOTO],
+        { cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK, saveUri: fileUri.getUriFromPath(path) });
+      if (result.resultCode !== 0 || result.resultUri.length === 0) { return undefined; }
+      return await this.copyOriginal(result.resultUri);
+    } finally {
+      if (fileIo.accessSync(path)) { fileIo.unlinkSync(path); }
+    }
   }
   private async copyOriginal(uri: string): Promise<Document> {
     let name = new fileUri.FileUri(uri).name;
@@ -173,12 +183,14 @@ export class NativeStudio {
   discard(document: Document | undefined): void {
     if (document && document.path.startsWith(this.context.filesDir + '/originals/') && fileIo.accessSync(document.path)) {
       fileIo.unlinkSync(document.path);
+      native.releasePreview();
     }
   }
   async decodeSDR(document: Document, cap: number, edge: number): Promise<Raster> {
     if (document.raw) { throw new Error('RAW 必须进原始传感器解码路径'); }
     const src = fileIo.openSync(document.path, fileIo.OpenMode.READ_ONLY);
     const decoder = image.createImageSource(src.fd);
+    if (!decoder) { fileIo.closeSync(src); throw new Error('无法创建系统图片解码器'); }
     try {
       let info = await decoder.getImageInfo();
       // A DNG/RAW asset with an opaque URI must never be mislabelled SDR.
@@ -195,9 +207,23 @@ export class NativeStudio {
         await pixel.applyColorSpace(colorSpaceManager.create(colorSpaceManager.ColorSpace.SRGB));
         const meta = await pixel.getImageInfo();
         width = meta.size.width; height = meta.size.height;
-        if (width * height > cap || pixel.getPixelBytesNumber() !== width * height * 4) { throw new Error('输入像素格式或尺寸不受支持'); }
-        const rgba = new ArrayBuffer(width * height * 4);
-        await pixel.readPixelsToBuffer(rgba);
+        const compactBytes = width * height * 4;
+        const storedBytes = pixel.getPixelBytesNumber();
+        const stride = pixel.getBytesNumberPerRow();
+        if (width <= 0 || height <= 0 || width * height > cap || storedBytes > compactBytes + height * 4096 ||
+          (storedBytes !== compactBytes && (stride < width * 4 || stride * height !== storedBytes))) {
+          throw new Error('输入像素格式或尺寸不受支持');
+        }
+        const stored = new ArrayBuffer(storedBytes);
+        await pixel.readPixelsToBuffer(stored);
+        let rgba: ArrayBuffer = stored;
+        if (storedBytes !== compactBytes) {
+          rgba = new ArrayBuffer(compactBytes);
+          const srcBytes = new Uint8Array(stored), dstBytes = new Uint8Array(rgba);
+          for (let row = 0; row < height; row++) {
+            dstBytes.set(srcBytes.subarray(row * stride, row * stride + width * 4), row * width * 4);
+          }
+        }
         // The premultiplied image is already flattened on black. Straight
         // alpha needs multiplication; the engine always receives opaque RGB.
         const data = new Uint8Array(rgba);
@@ -230,7 +256,7 @@ export class NativeStudio {
     // unavailable. Real phone thermal/memory qualification is still required.
     try {
       let maxMiB = await appManager.getAppMemorySize();
-      if (maxMiB > 0) { return Math.min(1400, Math.floor(maxMiB / 2)) * 1024 * 1024; }
+      if (maxMiB > 0) { return Math.min(1400, Math.floor(maxMiB / 2)) * 1_000_000; }
     } catch (_e) {}
     return 0;
   }
@@ -250,9 +276,11 @@ export class NativeStudio {
     const packer = image.createImagePacker();
     let path = this.context.tempDir + '/Argentroom-' + util.generateRandomUUID() + '.jpg';
     try {
-      const jpeg = await packer.packToData(pixel, { format: 'image/jpeg', quality: 96 });
       const f = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      try { writeAll(f.fd, new Uint8Array(jpeg)); } finally { fileIo.closeSync(f); }
+      try { await packer.packToFile(pixel, f.fd, { format: 'image/jpeg', quality: 96 }); }
+      finally { fileIo.closeSync(f); }
+      const encodedLength = fileIo.statSync(path).size;
+      if (encodedLength <= 0) { throw new Error('系统 JPEG 编码未生成数据'); }
       const srcUri = fileUri.getUriFromPath(path);
       const helper = photoAccessHelper.getPhotoAccessHelper(this.context);
       let destination = await helper.showAssetsCreationDialog([srcUri], [{
@@ -260,8 +288,14 @@ export class NativeStudio {
         photoType: photoAccessHelper.PhotoType.IMAGE, subtype: photoAccessHelper.PhotoSubtype.DEFAULT
       }]);
       if (destination.length !== 1) { throw new Error('未授权保存到相册'); }
-      const out = fileIo.openSync(destination[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
-      try { writeAll(out.fd, new Uint8Array(jpeg)); } finally { fileIo.closeSync(out); }
+      const encoded = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+      try {
+        const out = fileIo.openSync(destination[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        try {
+          await fileIo.copyFile(encoded.fd, out.fd);
+          if (fileIo.statSync(out.fd).size !== encodedLength) { throw new Error('相册写入不完整'); }
+        } finally { fileIo.closeSync(out); }
+      } finally { fileIo.closeSync(encoded); }
     } finally {
       await packer.release(); await pixel.release();
       if (fileIo.accessSync(path)) { fileIo.unlinkSync(path); }

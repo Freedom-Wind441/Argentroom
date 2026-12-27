@@ -536,12 +536,12 @@ class ReleaseWorkflowContractTest(unittest.TestCase):
         )
         validation = (
             "eng->spectra_lut.shape != std::vector<int>({192, 192, 81}) ||\n"
-            "            eng->spectra_lut.data.size() != 2'985'984u"
+            "            eng->spectra_lut.size() != 2'985'984u"
         )
         self.assertIn(bounded_read, SPEKTRA_CPP)
         self.assertIn(validation, SPEKTRA_CPP)
         self.assertIn("spektra: spectra LUT shape must be 192x192x81", SPEKTRA_CPP)
-        self.assertLess(SPEKTRA_CPP.index(bounded_read), SPEKTRA_CPP.index("spk::parse_npy"))
+        self.assertLess(SPEKTRA_CPP.index(bounded_read), SPEKTRA_CPP.index("spk::parse_spectra_npy"))
         self.assertLess(SPEKTRA_CPP.index(validation), SPEKTRA_CPP.index("eng->lut_loaded = true;"))
 
     def test_ci_and_release_delegate_native_safety_to_the_same_runner(self) -> None:

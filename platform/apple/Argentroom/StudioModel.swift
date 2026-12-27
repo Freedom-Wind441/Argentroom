@@ -11,6 +11,8 @@ struct FilmStock: Identifiable, Hashable {
     let iso: Int?
     let order: Int
     let experimental: Bool
+    let monochrome: Bool
+    var positive:Bool{group=="color_reversal"}
 }
 struct CatalogDocument: Decodable {
     struct Entry: Decodable {
@@ -20,6 +22,7 @@ struct CatalogDocument: Decodable {
         let iso: Int?
         let order: Int?
         let experimental: Bool?
+        let monochrome: Bool?
     }
     let stocks: [String: Entry]
 }
@@ -29,8 +32,20 @@ private func cancellableWork<T: Sendable>(_ work:@escaping @Sendable () throws -
 }
 @MainActor
 final class StudioModel: ObservableObject {
-    @Published var recipe = Recipe() { didSet { if recipe != oldValue { schedulePreview() } } }
+    @Published var recipe = Recipe() { didSet {
+        if recipe != oldValue {
+            if !historyRestoring && gestureStart == nil {pushHistory(oldValue)}
+            schedulePreview()
+        }
+    }}
     @Published private(set) var films:[FilmStock] = []
+    @Published private(set) var papers:[FilmStock] = []
+    @Published private(set) var canUndo=false
+    @Published private(set) var canRedo=false
+    private var undoStack:[Recipe]=[]
+    private var redoStack:[Recipe]=[]
+    private var gestureStart:Recipe?
+    private var historyRestoring=false
     @Published private(set) var original: UIImage?
     @Published private(set) var developed: UIImage?
     @Published private(set) var dimensions=""
@@ -60,15 +75,57 @@ final class StudioModel: ObservableObject {
             guard let assets=bundle.resourceURL?.appendingPathComponent("spektra",isDirectory:true),
                   FileManager.default.fileExists(atPath:assets.path) else { throw StudioError.missingAssets }
             let doc=try JSONDecoder().decode(CatalogDocument.self,from:Data(contentsOf:assets.appendingPathComponent("catalog.json")))
-            films=doc.stocks.compactMap { id, entry in
-                guard entry.kind=="film" else{return nil}
-                return FilmStock(id:id,name:entry.name,group:entry.group,iso:entry.iso,order:entry.order ?? 0,experimental:entry.experimental ?? false)
-            }.sorted{($0.group,$0.order,$0.name)<($1.group,$1.order,$1.name)}
+            func material(_ kind:(String)->Bool)->[FilmStock] {
+                doc.stocks.compactMap { id, entry in
+                    guard kind(entry.kind) else{return nil}
+                    return FilmStock(id:id,name:entry.name,group:entry.group,iso:entry.iso,order:entry.order ?? 0,
+                                     experimental:entry.experimental ?? false,monochrome:entry.monochrome ?? false)
+                }.sorted{($0.group,$0.order,$0.name)<($1.group,$1.order,$1.name)}
+            }
+            films=material{$0=="film"}
+            papers=material{$0=="print_paper" || $0=="print_film"}
             renderer=try NativeRenderer(directory:assets)
             status="选择照片开始"
         } catch { self.error=error.localizedDescription;status="引擎不可用" }
     }
 
+    var currentFilm:FilmStock?{films.first{$0.id==recipe.film}}
+    var compatiblePapers:[FilmStock]{
+        guard let film=currentFilm,!film.positive else{return []}
+        return papers.filter{!film.monochrome || $0.monochrome}
+    }
+    func selectFilm(_ stock:FilmStock){
+        endAdjustment()
+        var next=recipe;next.film=stock.id
+        if stock.positive || (stock.monochrome && !papers.contains(where:{$0.id==next.paperID && $0.monochrome})){
+            next.paperID=""
+        }
+        recipe=next
+    }
+    private func refreshHistory(){canUndo = !undoStack.isEmpty;canRedo = !redoStack.isEmpty}
+    private func pushHistory(_ prior:Recipe){
+        if undoStack.last != prior {undoStack.append(prior)}
+        if undoStack.count>36{undoStack.removeFirst(undoStack.count-36)}
+        redoStack.removeAll();refreshHistory()
+    }
+    private func clearHistory(){undoStack.removeAll();redoStack.removeAll();gestureStart=nil;refreshHistory()}
+    func beginAdjustment(){if gestureStart==nil{gestureStart=recipe}}
+    func endAdjustment(){
+        if let start=gestureStart{gestureStart=nil;if start != recipe{pushHistory(start)}}
+    }
+    func undo(){
+        endAdjustment();guard let prior=undoStack.popLast() else{return}
+        redoStack.append(recipe);historyRestoring=true;recipe=prior;historyRestoring=false;refreshHistory()
+    }
+    func redo(){
+        endAdjustment();guard let next=redoStack.popLast() else{return}
+        undoStack.append(recipe);historyRestoring=true;recipe=next;historyRestoring=false;refreshHistory()
+    }
+    func resetAdjustments(){
+        endAdjustment()
+        var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
+        recipe=next
+    }
     func open(_ data:Data) {
         guard !exporting else{return}
         guard !Raster.isRawData(data) else{
@@ -85,7 +142,7 @@ final class StudioModel: ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard revision==token else{return}
-                sourceData=data;proxy=r
+                sourceData=data;proxy=r;clearHistory()
                 if let cg=r.image{original=UIImage(cgImage:cg)}
                 dimensions="预览 \(r.width) × \(r.height) · SDR"
                 schedulePreview()
@@ -131,7 +188,7 @@ final class StudioModel: ObservableObject {
         let linear=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
         let ref=try await renderer.reference(linear)
         try Task.checkCancellation();guard token==revision else{return}
-        rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true
+        rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true;clearHistory()
         if let cg=ref.image{original=UIImage(cgImage:cg)}
         dimensions="RAW 代理 \(ref.width) × \(ref.height) · 线性 ProPhoto"
         sourceReceipt="\(document.name) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
@@ -161,6 +218,7 @@ final class StudioModel: ObservableObject {
     func openSample() {
         guard !exporting else{return}
         loadTask?.cancel();previewTask?.cancel();importingRaw=false;revision=UUID();photoIdentity=revision
+        clearHistory()
         let r=Raster.sampleChart()
         sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil
         if let cg=r.image{original=UIImage(cgImage:cg)}
@@ -170,14 +228,22 @@ final class StudioModel: ObservableObject {
     func schedulePreview() {
         guard let proxy,let renderer,!exporting,!importingRaw else{return}
         previewTask?.cancel()
-        let token=revision;let target=recipe;let linear=rawProxy
+        let token=revision;let target=recipe;let linear=rawProxy;let document=rawDocument;let sourceIsRaw=isRaw
         busy=true;status="光谱显影 · \(target.fast ? "Fast":"Exact") · CPU"
         previewTask=Task {
             do {
                 try await Task.sleep(nanoseconds:160_000_000)
                 let r:Raster
-                if let linear {r=try await renderer.renderRaw(linear,recipe:target)}
-                else{r=try await renderer.render(proxy,recipe:target)}
+                if sourceIsRaw {
+                    let raw:NativeRaw
+                    if let linear{raw=linear}
+                    else if let document{
+                        raw=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
+                        try Task.checkCancellation();guard token==revision,target==recipe else{return}
+                        rawProxy=raw
+                    }else{throw StudioError.native("原始 RAW 已不可用，不能替换成 SDR 预览。")}
+                    r=try await renderer.renderRaw(raw,recipe:target)
+                }else{r=try await renderer.render(proxy,recipe:target)}
                 try Task.checkCancellation()
                 guard token==revision,target==recipe else{return}
                 if let cg=r.image{developed=UIImage(cgImage:cg)}
@@ -229,6 +295,12 @@ final class StudioModel: ObservableObject {
                 exporting=false;busy=false;status="出片失败";self.error=error.localizedDescription
             }
         }
+    }
+    // Pressure never discards the private original or recipe. A later edit
+    // must re-decode actual RAW; never use its displayed SDR reference.
+    func releaseIdleRawProxy() {
+        guard !busy,!exporting,isRaw else{return}
+        rawProxy=nil
     }
     func cancel() {
         if exporting { exportTask?.cancel() } else { loadTask?.cancel(); previewTask?.cancel();importingRaw=false;revision=UUID();busy=false;status="已暂停显影" }

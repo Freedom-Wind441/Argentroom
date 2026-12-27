@@ -1,5 +1,6 @@
 // Argentroom — native adaptive iPhone/iPad darkroom. GPL-3.0-or-later.
 import SwiftUI
+import Combine
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -132,6 +133,9 @@ struct StudioView:View {
             }message:{Text(studio.error ?? "")}
         }.tint(accent).preferredColorScheme(.dark)
             .sensoryFeedback(.selection,trigger:studio.recipe.film)
+            .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)){_ in
+                studio.releaseIdleRawProxy()
+            }
     }
     private func handle(_ label:String,value:Binding<Double>,low:Double,high:Double,sign:Double)->some View{
         Capsule().fill(.secondary.opacity(0.42)).frame(width:3,height:42).frame(width:18,height:76)
@@ -158,6 +162,19 @@ struct StudioView:View {
                 }
                 Spacer()
                 if studio.hasPhoto {
+                    ViewThatFits(in:.horizontal){
+                        HStack(spacing:3){
+                            Button{studio.undo()}label:{Image(systemName:"arrow.uturn.backward").frame(minWidth:44,minHeight:44)}
+                                .accessibilityLabel("撤销显影调整").keyboardShortcut("z",modifiers:.command).disabled(!studio.canUndo || studio.exporting)
+                            Button{studio.redo()}label:{Image(systemName:"arrow.uturn.forward").frame(minWidth:44,minHeight:44)}
+                                .accessibilityLabel("重做显影调整").keyboardShortcut("z",modifiers:[.command,.shift]).disabled(!studio.canRedo || studio.exporting)
+                        }.fixedSize()
+                        Menu{
+                            Button("撤销",systemImage:"arrow.uturn.backward"){studio.undo()}.disabled(!studio.canUndo)
+                            Button("重做",systemImage:"arrow.uturn.forward"){studio.redo()}.disabled(!studio.canRedo)
+                        }label:{Image(systemName:"clock.arrow.circlepath").frame(minWidth:44,minHeight:44)}
+                            .accessibilityLabel("显影历史").disabled(studio.exporting)
+                    }
                     Button{comparing.toggle()}label:{
                         Label(comparing ? (studio.isRaw ? "线性参考":"原片"):"显影",systemImage:comparing ? "photo":"circle.lefthalf.filled")
                             .font(.caption.weight(.medium))
@@ -227,11 +244,10 @@ struct StudioView:View {
         }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
     }
     private func stockCard(_ stock:FilmStock,vertical:Bool)->some View {
-        Button{searchingFilm=false;studio.recipe.film=stock.id}label:{
+        Button{searchingFilm=false;studio.selectFilm(stock)}label:{
             let selected=studio.recipe.film==stock.id
             VStack(alignment:.leading,spacing:5){
-                if let url=Bundle.main.url(forResource:stock.id,withExtension:"webp",subdirectory:"covers"),
-                   let image=UIImage(contentsOfFile:url.path){
+                if let image=StockArtwork.image(stock.id){
                     Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)
                         .frame(maxWidth:.infinity,maxHeight:vertical ? 42:50)
                         .accessibilityHidden(true)
@@ -295,11 +311,33 @@ struct StudioView:View {
         VStack(alignment:.leading,spacing:12){
             HStack{Text("光与影").font(.headline);Spacer();Text("DEVELOP").font(.caption2.monospaced()).foregroundStyle(accent)}
             dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
-            dial("相纸亮度",value:$studio.recipe.paperEV,range:-3...3,suffix:" EV")
+            if studio.currentFilm?.positive == true {
+                Text("反转片 · 直接扫描，无相纸曝光").font(.caption).foregroundStyle(.secondary)
+            }else{
+                if let chosen=studio.compatiblePapers.first(where:{$0.id==studio.recipe.paperID}),
+                   let image=StockArtwork.image(chosen.id){
+                    HStack(spacing:10){
+                        Image(uiImage:image).resizable().aspectRatio(contentMode:.fit).frame(width:76,height:42)
+                            .accessibilityHidden(true)
+                        Text(chosen.name).font(.subheadline.weight(.medium))
+                    }
+                }
+                Picker("相纸 / 印片",selection:$studio.recipe.paperID){
+                    Text("胶片原生匹配").tag("")
+                    ForEach(studio.compatiblePapers){paper in Text(paper.name).tag(paper.id)}
+                }.pickerStyle(.menu)
+                dial("相纸亮度",value:$studio.recipe.paperEV,range:-3...3,suffix:" EV")
+            }
+            dial("高光",value:$studio.recipe.highlights,range:-100...100,suffix:"")
+            dial("阴影",value:$studio.recipe.shadows,range:-100...100,suffix:"")
+            dial("白场",value:$studio.recipe.whites,range:-100...100,suffix:"")
+            dial("黑场",value:$studio.recipe.blacks,range:-100...100,suffix:"")
             dial("高光光晕",value:$studio.recipe.halo,range:0...4,suffix:"")
             dial("光晕余量",value:$studio.recipe.headroom,range:0...8,suffix:" EV")
             Toggle("自动测光",isOn:$studio.recipe.autoExposure)
             Toggle("胶片颗粒",isOn:$studio.recipe.grain)
+            Button("重置调整（保留胶片与相纸）"){studio.resetAdjustments()}
+                .font(.caption).buttonStyle(.bordered)
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17)).disabled(studio.exporting)
     }
     private var exportPanel:some View{
@@ -323,7 +361,9 @@ struct StudioView:View {
     private func dial(_ title:String,value:Binding<Double>,range:ClosedRange<Double>,suffix:String)->some View{
         VStack(spacing:4){
             HStack{Text(title).font(.subheadline);Spacer();Text(String(format:"%+.2f",value.wrappedValue)+suffix).font(.caption.monospacedDigit()).foregroundStyle(accent)}
-            Slider(value:value,in:range).accessibilityLabel(title)
+            Slider(value:value,in:range,onEditingChanged:{editing in
+                if editing{studio.beginAdjustment()}else{studio.endAdjustment()}
+            }).accessibilityLabel(title)
         }
     }
 }

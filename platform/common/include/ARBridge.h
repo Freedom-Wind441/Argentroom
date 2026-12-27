@@ -21,6 +21,10 @@ typedef struct {
     int32_t fast;               /* 1 Fast / 0 Exact, CPU */
     int32_t grain;
     int32_t auto_exposure;
+    float camera_highlights;     /* scene-linear gain, neutral 0, -100..100 */
+    float camera_shadows;
+    float camera_whites;
+    float camera_blacks;
 } AROptions;
 
 typedef struct {
