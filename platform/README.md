@@ -75,3 +75,30 @@ slider values retained existing bytes; out-of-range input was rejected,
 full RAW development still worked, original SHA unchanged. These are not
 iPhone/iPad/Harmony device measurements or colour-validation on the user's
 phone.
+
+### Native Apple contact proof workbench
+
+The contact sheet develops up to six chosen stocks from one independently
+bounded real RAW or colour-managed SDR source proxy using the shared engine,
+current input calibration, crop, tone, exposure and compatible print profile.
+The same stock-pair selection rule is used by the normal editor and explicit
+confirmation; browsing proofs alone changes neither recipe nor project.
+Proofs are in-memory only, omit the physical frame (stated in the workbench)
+and are not final-size grain or exact export claims. A changed source or
+recipe invalidates all earlier proof results; cancellation stops further
+native rendering, and changing the selection is batched until confirmation.
+
+### Apple camera original archive experiment
+
+The capture delegate must preserve the actual returned bytes, even when an
+explicit RAW request returns JPEG or an unrecognized container. A Files-visible
+original and a separate private receipt record the requested mode, actual
+container and original SHA-256; only real LibRaw decoding establishes RAW
+support. The darkroom archive reopens an independently copied source only after
+verifying its receipt and decoding a real preview; failure leaves the current
+photo/recipe intact. Old or interrupted source files without a receipt are
+explicitly unsealed, not reclassified as previously verified. An unknown or
+unreadable original remains recoverable in Files, never a fake RAW preview.
+The camera focus workflow runs only affected native tests, genuine pinned DNG
+and JPEG fixtures, and a Files-visible old capture on the real iPhone simulator.
+This remains independent of physical AVFoundation capture qualification.

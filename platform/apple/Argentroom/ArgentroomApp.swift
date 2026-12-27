@@ -15,6 +15,7 @@ struct StudioView:View {
     @State private var importing=false
     @State private var camera=false
     @State private var showLooks=false
+    @State private var showContactSheet=false
     @State private var showProjects=false
     @State private var stockNotes:FilmStock?
     @State private var comparing=false
@@ -147,11 +148,14 @@ struct StudioView:View {
                     request=UUID();resetComparison();studio.openFile(url)
                 }
             }
-            .fullScreenCover(isPresented:$camera){NativeCamera{url in resetComparison();studio.openFile(url)}}
+            .fullScreenCover(isPresented:$camera){NativeCamera{entry in
+                Task{if await studio.openCameraOriginal(entry){resetComparison()}}
+            }}
             .sheet(item:$stockNotes){stock in
                 StockNotesSheet(stock:stock,note:studio.fieldNote(for:stock.id)).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
             }
             .sheet(isPresented:$showLooks){StudioLooksSheet(studio:studio).presentationDetents([.large]).presentationDragIndicator(.visible)}
+            .fullScreenCover(isPresented:$showContactSheet){StudioContactSheet(studio:studio)}
             .sheet(isPresented:$showProjects){
                 StudioProjectsSheet(studio:studio,pixelCeiling:maxPixels,onOpened:{
                     resetComparison()
@@ -342,7 +346,13 @@ struct StudioView:View {
         HStack{
             Text("胶片库").font(.headline)
             Spacer()
-            Text("\(stocks.count) STOCKS").font(.caption2.monospaced()).foregroundStyle(accent)
+            if !layoutMode.threeColumn && !dynamicType.isAccessibilitySize{
+                Text("\(stocks.count) STOCKS").font(.caption2.monospaced()).foregroundStyle(accent)
+            }
+            Button{searchingFilm=false;showContactSheet=true}label:{
+                Image(systemName:"square.grid.2x2").font(.system(size:19,weight:.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(DarkroomPressStyle()).accessibilityLabel("胶片试片对比")
+                .accessibilityIdentifier("open-contact-sheet").disabled(!studio.canBuildContactSheet)
             Button{searchingFilm=false;showLooks=true}label:{
                 Image(systemName:"bookmark").font(.system(size:19,weight:.medium)).frame(minWidth:44,minHeight:44)
             }.buttonStyle(DarkroomPressStyle()).accessibilityLabel("我的配方")

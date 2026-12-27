@@ -46,7 +46,11 @@ final class StudioModel: ObservableObject {
     private let lookStore:StudioLookStore
     private let stockFieldNotes:StockFieldNotes?
     private let projectStore:StudioProjectStore
+    private let cameraDirectory:URL?
+    private let cameraReceiptDirectory:URL?
     @Published private(set) var projects:[StudioProject]=[]
+    @Published private(set) var cameraOriginals:[CameraArchiveEntry]=[]
+    @Published private(set) var cameraArchiveError:String?
     @Published private(set) var activeProject:StudioProject?
     @Published private(set) var projectBusy=false
     @Published private(set) var projectError:String?
@@ -90,10 +94,12 @@ final class StudioModel: ObservableObject {
     var canExport:Bool{proxy != nil && !exporting && !importingRaw && !projectBusy}
     var hasPhoto:Bool{proxy != nil}
 
-    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore()) {
+    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore(),
+         cameraDirectory:URL?=nil,cameraReceiptDirectory:URL?=nil) {
         self.lookStore=lookStore
         self.stockFieldNotes=StockFieldNotes.load(bundle:bundle)
         self.projectStore=projectStore
+        self.cameraDirectory=cameraDirectory;self.cameraReceiptDirectory=cameraReceiptDirectory
         do{looks=try lookStore.load()}
         catch{lookError=error.localizedDescription;lookStoreWritable=false}
         do {
@@ -123,13 +129,81 @@ final class StudioModel: ObservableObject {
         guard let film=currentFilm,!film.positive else{return []}
         return papers.filter{!film.monochrome || $0.monochrome}
     }
-    func selectFilm(_ stock:FilmStock){
-        endAdjustment()
-        var next=recipe;next.film=stock.id
+    private func selectingFilm(_ stock:FilmStock,from base:Recipe)->Recipe{
+        var next=base;next.film=stock.id
         if stock.positive || (stock.monochrome && !papers.contains(where:{$0.id==next.paperID && $0.monochrome})){
             next.paperID=""
         }
-        recipe=next
+        return next
+    }
+    func selectFilm(_ stock:FilmStock){
+        endAdjustment();recipe=selectingFilm(stock,from:recipe)
+    }
+    var canBuildContactSheet:Bool{
+        !exporting && !importingRaw && !projectBusy && proxy != nil && (rawDocument != nil || sourceData != nil || sample != nil)
+    }
+    var contactSourceLabel:String{rawDocument != nil ? "RAW · 原片":(sourceData != nil ? "SDR · 照片":"测试图 · 非实拍")}
+    var contactSheetDefaults:[String]{
+        var picked:[String]=[]
+        for id in [recipe.film,"fujifilm_velvia_100","kodak_portra_400","fujifilm_provia_100f","kodak_vision3_500t","kodak_tri_x_400"]{
+            if !picked.contains(id),films.contains(where:{$0.id==id}),picked.count<6{picked.append(id)}
+        }
+        return picked
+    }
+    private func currentContactRequest(_ request:StudioContactRequest)->Bool{
+        canBuildContactSheet && request.source==photoIdentity && request.recipe==recipe
+    }
+    @discardableResult func applyContactStock(_ id:String,request:StudioContactRequest)->Bool{
+        guard currentContactRequest(request),request.stocks.contains(id),let stock=films.first(where:{$0.id==id}) else{return false}
+        selectFilm(stock);return true
+    }
+    /// Develop each proof from one small, immutable source snapshot. Do not
+    /// call the normal preview scheduler or mutate the active film/recipe.
+    func buildContactProofs(_ request:StudioContactRequest,deliver:(StudioContactProof)->Void)async{
+        guard currentContactRequest(request),let renderer,request.stocks.count<=6,!request.stocks.isEmpty,
+              Set(request.stocks).count==request.stocks.count else{return}
+        let stocks=request.stocks.compactMap{id in films.first{$0.id==id}}
+        guard stocks.count==request.stocks.count else{return}
+        let data=sourceData,raw=rawDocument,demo=sample,base=request.recipe
+        let smallRaw:NativeRaw?,smallRaster:Raster?
+        do{
+            if let raw{
+                smallRaw=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:300_000,settings:base.rawSettings,crop:base.crop)
+                smallRaster=nil
+            }else if let data{
+                smallRaster=try await cancellableWork{try Raster.decode(data,pixelCeiling:300_000,edgeCeiling:760,crop:base.crop,preview:true)}
+                smallRaw=nil
+            }else if let demo{smallRaster=demo;smallRaw=nil}
+            else{return}
+        }catch is CancellationError{return}
+        catch{
+            guard currentContactRequest(request),!Task.isCancelled else{return}
+            for stock in stocks{deliver(StudioContactProof(stock:stock,image:nil,width:0,height:0,paper:"",failure:error.localizedDescription))}
+            return
+        }
+        for stock in stocks{
+            guard currentContactRequest(request),!Task.isCancelled else{return}
+            var variant=selectingFilm(stock,from:base)
+            // Deliberately compare film/print colour without an oversized
+            // physical edge. This exclusion is explicit in the proof UI;
+            // applying a film preserves the user's original frame recipe.
+            variant.frame=nil
+            let paper=stock.positive ? "反转片 · 直接扫描":(papers.first(where:{$0.id==variant.paperID})?.name ?? "默认匹配相纸")
+            do{
+                let output:Raster
+                if let smallRaw{output=try await renderer.renderRaw(smallRaw,recipe:variant)}
+                else if let smallRaster{output=try await renderer.render(smallRaster,recipe:variant)}
+                else{return}
+                try Task.checkCancellation();guard currentContactRequest(request) else{return}
+                guard output.width>0,output.height>0,Int64(output.width)*Int64(output.height)<=650_000,
+                      let cg=output.image else{throw StudioError.invalidImage}
+                deliver(StudioContactProof(stock:stock,image:UIImage(cgImage:cg),width:output.width,height:output.height,paper:paper,failure:nil))
+            }catch is CancellationError{return}
+            catch{
+                guard currentContactRequest(request),!Task.isCancelled else{return}
+                deliver(StudioContactProof(stock:stock,image:nil,width:0,height:0,paper:paper,failure:error.localizedDescription))
+            }
+        }
     }
     private func validateLookRecipe(_ candidate:Recipe)throws{
         try StudioLookStore.validate(candidate)
@@ -180,6 +254,57 @@ final class StudioModel: ObservableObject {
         let store=projectStore
         do{projects=try await cancellableWork{try store.list()};projectError=nil}
         catch is CancellationError{}catch{projectError=error.localizedDescription}
+    }
+    func refreshCameraOriginals() async {
+        let directory=cameraDirectory,receipts=cameraReceiptDirectory
+        do{cameraOriginals=try await cancellableWork{try CameraOriginalStore.list(directory:directory,receiptDirectory:receipts)};cameraArchiveError=nil}
+        catch is CancellationError{}catch{cameraArchiveError=error.localizedDescription}
+    }
+    /// Open the exact camera archive snapshot. Keep the current photo and
+    /// recipe until the expected source hash and a real decoded proxy are
+    /// available; a changed/missing original cannot replace current work.
+    @discardableResult func openCameraOriginal(_ entry:CameraArchiveEntry)async->Bool{
+        guard !exporting,!projectBusy,!importingRaw,entry.canOpen,let renderer else{return false}
+        loadTask?.cancel();previewTask?.cancel()
+        let token=UUID();revision=token
+        importingRaw=true;projectBusy=true;busy=true;status="核对相机档案 · 原始字节"
+        defer{projectBusy=false;if revision==token{importingRaw=false}}
+        let receipts=cameraReceiptDirectory
+        do{
+            let source=try await cancellableWork{try CameraOriginalStore.open(entry,receiptDirectory:receipts)}
+            let raw:RawDocument?,linear:NativeRaw?,raster:Raster,data:Data?
+            switch source{
+            case .raw(let doc):
+                status="LibRaw · 验证实际相机原片"
+                let decoded=try await renderer.decodeRaw(doc,preview:true,pixelCeiling:2_000_000)
+                raster=try await renderer.reference(decoded);raw=doc;linear=decoded;data=nil
+            case .jpeg(let original):
+                raster=try await cancellableWork{try Raster.decode(original,pixelCeiling:2_000_000,edgeCeiling:1400)}
+                raw=nil;linear=nil;data=original
+            }
+            try Task.checkCancellation();guard revision==token else{return false}
+            photoIdentity=token;activeProject=nil;sourceName=entry.url.lastPathComponent
+            sourceData=data;rawDocument=raw;rawProxy=linear;rawProxyBalance=linear==nil ? nil:.standard
+            rawProxyShape=nil;jpegProxyShape=nil;sample=nil;proxy=raster;isRaw=raw != nil
+            clearSourceCalibration();clearHistory()
+            original=raster.image.map{UIImage(cgImage:$0)};uncroppedReference=original;developed=nil;displayHistogram=nil
+            if let doc=raw,let linear{
+                dimensions="RAW 代理 \(raster.width) × \(raster.height) · 线性 ProPhoto"
+                sourceReceipt=rawReceipt(name:"相机原片",sha:doc.sha256,info:linear.info)
+            }else{
+                dimensions="预览 \(raster.width) × \(raster.height) · 系统色彩"
+                sourceReceipt=entry.receipt.map{"相机原片 · SHA-256 \($0.sha256.prefix(12))"} ?? "相机原片"
+            }
+            if let note=entry.receipt?.note {sourceReceipt += "\n"+note}
+            if entry.state == .unsealed{sourceReceipt += "\n旧原片 · 无首次封存凭证，已读取独立原始副本"}
+            cameraArchiveError=nil;importingRaw=false;schedulePreview();return true
+        }catch is CancellationError{
+            if revision==token{busy=false;status="已取消打开相机原片，原工作不变"}
+            return false
+        }catch{
+            if revision==token{busy=false;status="相机原片未被替换";cameraArchiveError=error.localizedDescription;self.error=error.localizedDescription}
+            return false
+        }
     }
     @discardableResult func saveProject(name:String,pixelCeiling:Int,update:Bool) async->Bool{
         guard canSaveProject else{return false}

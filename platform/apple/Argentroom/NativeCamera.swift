@@ -23,7 +23,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     @Published private(set) var proRAWAvailable=false
     @Published private(set) var jpegMegapixels:Int?
     // Main-thread only; cleared when the sheet disappears.
-    var onPhoto:((URL)->Void)?
+    var onPhoto:((CameraArchiveEntry)->Void)?
     private var devices:[AVCaptureDevice]=[]
     private var input:AVCaptureDeviceInput?
     private var rotation:AVCaptureDevice.RotationCoordinator?
@@ -35,7 +35,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     private var bayerSupportedByLens:[String:Bool]=[:]
     private var pendingID:Int64?
     private var pendingSource:CameraSource?
-    private var pendingFile:URL?
+    private var pendingFile:CameraArchiveEntry?
     private var pendingError:String?
 
     private static func label(_ device:AVCaptureDevice)->String{
@@ -254,27 +254,35 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         let id=photo.resolvedSettings.uniqueID
         let actualRaw=photo.isRawPhoto
         let data=error==nil ? photo.fileDataRepresentation():nil
-        queue.async{[weak self] in
-            guard let self,self.pendingID==id,let source=self.pendingSource else{return}
-            guard source.isRaw==actualRaw,let data else{
-                self.pendingError=error?.localizedDescription ?? "相机返回的格式不匹配";return
+        // The delivered file has its own lifetime independent of the
+        // SwiftUI camera sheet. Retain the controller through this queued
+        // write; a late callback must not discard actual bytes because the
+        // user navigated back or the camera is no longer wanted.
+        queue.async{[self] in
+            guard self.pendingID==id,let source=self.pendingSource,self.pendingFile==nil else{return}
+            guard let data else{
+                self.pendingError=error?.localizedDescription ?? "相机没有返回可保全的原片";return
             }
             do{
-                self.pendingFile=try CameraOriginalStore.preserve(data,source:source)
-            }catch{self.pendingError=error.localizedDescription}
+                self.pendingFile=try CameraOriginalStore.archive(data,requested:source,providerRaw:actualRaw)
+            }catch{self.pendingError=error.localizedDescription+" 已写入的原始文件仍可从原片档案恢复。"}
         }
     }
     func photoOutput(_ output:AVCapturePhotoOutput,didFinishCaptureFor resolvedSettings:AVCaptureResolvedPhotoSettings,error:Error?){
         let id=resolvedSettings.uniqueID
-        queue.async{[weak self] in
-            guard let self,self.pendingID==id else{return}
+        queue.async{[self] in
+            guard self.pendingID==id else{return}
             let file=self.pendingFile
             let failure=self.pendingError ?? error?.localizedDescription
             self.pendingID=nil;self.pendingSource=nil;self.pendingFile=nil;self.pendingError=nil
             guard self.wanted else{return} // originals still retained if dismissed mid-shutter
             if !self.session.isRunning && self.input != nil{self.session.startRunning()}
             if let file{
-                self.publishReady("原片已保全 · 正在打开暗房")
+                guard file.canOpen else{
+                    self.publishReady("设备返回未识别的容器；原始字节已保存在原片档案，不会伪装成 RAW。")
+                    return
+                }
+                self.publishReady(file.receipt?.note ?? "原片已保全 · 正在打开暗房")
                 DispatchQueue.main.async{[weak self] in self?.onPhoto?(file)}
             }else{
                 self.publishReady(failure ?? "未得到原片")
@@ -352,7 +360,7 @@ struct NativeCamera:View{
     @StateObject private var controller=CameraController()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
-    let onCapture:(URL)->Void
+    let onCapture:(CameraArchiveEntry)->Void
     var body:some View{
         ZStack{
             Color.black.ignoresSafeArea()
@@ -401,13 +409,13 @@ struct NativeCamera:View{
                         }
                     }.disabled(!controller.ready).accessibilityLabel("拍摄照片")
                 }
-                Text("原片保存在“文件”中的 Argentroom Originals；显影不覆盖原片。")
+                Text("原片已独立保存在“文件”中的 Argentroom Originals，可在暗房工程再次打开；显影不覆盖原片。")
                     .font(.caption2).multilineTextAlignment(.center).padding(8)
                     .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:12))
             }.padding().foregroundStyle(.white)
         }
         .onAppear{
-            controller.onPhoto={url in onCapture(url);dismiss()}
+            controller.onPhoto={entry in onCapture(entry);dismiss()}
             controller.start()
         }
         .onChange(of:scenePhase){_,phase in
