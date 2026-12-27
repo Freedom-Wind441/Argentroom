@@ -41,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <fstream>
@@ -51,6 +52,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -1013,6 +1015,62 @@ static uint64_t compute_print_density_key(const Buffer& film_density_cmy,
 }
 
 namespace {
+
+// Final RGB is the only float plane that crosses the public C ABI. Give it
+// malloc/free ownership from allocation onward, so the existing spk_image
+// contract can take that allocation directly. Do not change internal vector
+// allocators or the band frame's separate, already-adopted allocation.
+class FrameOutput final {
+public:
+    FrameOutput() = default;
+    ~FrameOutput() { std::free(data_); }
+    FrameOutput(const FrameOutput&) = delete;
+    FrameOutput& operator=(const FrameOutput&) = delete;
+    FrameOutput(FrameOutput&& other) noexcept
+        : data_(std::exchange(other.data_, nullptr)),
+          size_(std::exchange(other.size_, 0)),
+          capacity_(std::exchange(other.capacity_, 0)) {}
+    FrameOutput& operator=(FrameOutput&& other) noexcept {
+        if (this != &other) {
+            std::free(data_);
+            data_ = std::exchange(other.data_, nullptr);
+            size_ = std::exchange(other.size_, 0);
+            capacity_ = std::exchange(other.capacity_, 0);
+        }
+        return *this;
+    }
+    void resize(size_t count) {
+        if (count > std::numeric_limits<size_t>::max() / sizeof(float))
+            throw std::bad_alloc();
+        if (count > capacity_) {
+            // realloc failure retains the original allocation. No pointer
+            // escapes until complete output has passed the normal checks.
+            auto* next = static_cast<float*>(std::realloc(data_, count * sizeof(float)));
+            if (!next) throw std::bad_alloc();
+            data_ = next;
+            capacity_ = count;
+        }
+#if defined(SPK_POISON_UNINIT)
+        if (count > size_)
+            std::fill(data_ + size_, data_ + count, std::numeric_limits<float>::quiet_NaN());
+#endif
+        size_ = count;
+    }
+    void clear() noexcept { std::free(data_); data_ = nullptr; size_ = capacity_ = 0; }
+    float* data() noexcept { return data_; }
+    const float* data() const noexcept { return data_; }
+    size_t size() const noexcept { return size_; }
+    float& operator[](size_t i) noexcept { return data_[i]; }
+    const float& operator[](size_t i) const noexcept { return data_[i]; }
+    float* release() noexcept {
+        size_ = capacity_ = 0;
+        return std::exchange(data_, nullptr);
+    }
+private:
+    float* data_ = nullptr;
+    size_t size_ = 0;
+    size_t capacity_ = 0;
+};
 
 // Apply the user-controllable DIR-coupler params from spk_params onto the
 // digested struct. The per-channel gamma matrices stay film-specific (baked by
@@ -1994,7 +2052,7 @@ const char* pointwise_route_ineligibility(
     const spk::Profile& paper, const spk::NdArray& tc_lut,
     const spk::FilmingParams& fparams,
     const spk::PrintingParams& pparams,
-    const spk::ScanningParams& sparams, spk::FloatBuffer* final_rgb,
+    const spk::ScanningParams& sparams, FrameOutput* final_rgb,
     std::vector<float>* tap_log_raw,
     std::vector<float>* tap_film_density_cmy,
     std::vector<float>* tap_print_density_cmy, int npix) noexcept {
@@ -2308,7 +2366,7 @@ void note_pointwise_self_test(
 spk_status render_digital_intermediate(spk_engine* eng, const spk_params* p,
                                        const spk::Profile& film, const spk::NdArray& tc_lut,
                                        const float* density_cmy, int npix,
-                                       spk::FloatBuffer* final_rgb) {
+                                       FrameOutput* final_rgb) {
     // RFC-028: printing density is the film's own paper's; a film that names
     // none falls back to the session's paper (Silverphase params.cpp di_paper).
     const std::string paper_id = !film.target_print.empty()
@@ -2452,7 +2510,7 @@ spk_status setup_film_edge(const spk_params* p, const spk::Profile& film,
 // Run the scan_film pipeline, producing display RGB plus the intermediate taps.
 // `tap_*` pointers, when non-null, receive the corresponding intermediate.
 spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params* p,
-                         spk::FloatBuffer* final_rgb,
+                         FrameOutput* final_rgb,
                          std::vector<float>* tap_log_raw,
                          std::vector<float>* tap_density_cmy,
                          int* out_w = nullptr, int* out_h = nullptr,
@@ -2898,7 +2956,7 @@ bool band_window_enabled();  // r5 band window switch, defined with the band pla
 // intermediate taps. `tap_*` pointers, when non-null, receive the corresponding
 // intermediate. Mirrors pipeline._pipeline_print under the print_portra toggles.
 spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
-                     spk::FloatBuffer* final_rgb,
+                     FrameOutput* final_rgb,
                      std::vector<float>* tap_log_raw,
                      std::vector<float>* tap_film_density_cmy,
                      std::vector<float>* tap_print_density_cmy,
@@ -3524,7 +3582,7 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
             // Full-frame conversion/scratch are deferred until the tiny keyed
             // capability verdict passes. Cached device failures therefore do
             // not allocate or touch live image planes.
-            spk::FloatBuffer scratch;
+            FrameOutput scratch;
             bool capability_passed = false;
             if (!pointwise_failed) {
                 const double source_gain = pin.direct ? pin.gain : 1.0;
@@ -4084,7 +4142,23 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     return SPK_ERR_CANCELLED;
 }
 
-// Allocate an spk_image and copy `data` into it.
+// Transfer an already-complete final RGB allocation into the unchanged C ABI.
+// Earlier debug taps still use the generic copy below, since they are vectors.
+spk_status fill_out_image(spk_image* out, FrameOutput& data,
+                          int width, int height, int color_space) noexcept {
+    if (width <= 0 || height <= 0 ||
+        static_cast<size_t>(width) > std::numeric_limits<size_t>::max() / 3 /
+                                         static_cast<size_t>(height) ||
+        data.size() != static_cast<size_t>(width) * height * 3 || !data.data())
+        return SPK_ERR_INTERNAL;
+    out->data = data.release();
+    out->width = width;
+    out->height = height;
+    out->color_space = color_space;
+    return SPK_OK;
+}
+
+// Allocate an spk_image and copy a requested intermediate debug tap into it.
 template <typename Buffer>
 spk_status fill_out_image(spk_image* out, const Buffer& data,
                           int width, int height, int color_space) {
@@ -4569,7 +4643,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
     const double full_band_rows =
         std::max(1, std::min(plan.height, plan.core_rows + 2 * plan.margin_rows));
     double unit_fraction = 1.0;
-    auto render_rows = [&](int y0, int y1, spk::FloatBuffer* rgb, int* ow, int* oh) {
+    auto render_rows = [&](int y0, int y1, FrameOutput* rgb, int* ow, int* oh) {
         band.edge = {};
         int sx = plan.col0, sy = plan.row0, sw = plan.input_width;
         int source_y0 = y0, source_y1 = y1;
@@ -4606,7 +4680,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
                    : run_print(eng, &sub, &bp, rgb, nullptr, nullptr, nullptr, ow, oh,
                                cancel, cancel_user_data, &band);
     };
-    auto render = [&](int y0, int y1, spk::FloatBuffer* rgb, int* ow, int* oh) {
+    auto render = [&](int y0, int y1, FrameOutput* rgb, int* ow, int* oh) {
         const double scale = static_cast<double>(y1 - y0) / full_band_rows;
         spk::progress_begin_unit(unit_fraction * scale, scale);
         const spk_status st = render_rows(y0, y1, rgb, ow, oh);
@@ -4768,7 +4842,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
         // refusal, no row has escaped: retry with the original narrow passes.
         unit_fraction = kExposureShare;
         band.shared_log_out = frame.get();
-        spk::FloatBuffer unused;
+        FrameOutput unused;
         int ow = 0, oh = 0;
         const auto st = render(0, h, &unused, &ow, &oh);
         band.shared_log_out = nullptr;
@@ -4790,7 +4864,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             double band_max = 0.0;
             band.index = i;
             band.boost_max_out = &band_max;
-            spk::FloatBuffer unused;
+            FrameOutput unused;
             int ow = 0, oh = 0;
             const spk_status st = render(core0, core1, &unused, &ow, &oh);
             band.boost_max_out = nullptr;
@@ -4835,7 +4909,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
                 const int core0 = i * plan.core_rows;
                 const int core1 = std::min(h, core0 + plan.core_rows);
                 band.index = i;
-                spk::FloatBuffer unused;
+                FrameOutput unused;
                 int ow = 0, oh = 0;
                 const spk_status st = render(core0, core1, &unused, &ow, &oh);
                 if (st != SPK_OK) return st;
@@ -4909,7 +4983,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             band.index = i;
             band.core_begin = core0 - y0;
             band.core_end = core1 - y0;
-            spk::FloatBuffer unused;
+            FrameOutput unused;
             int ow = 0, oh = 0;
             const spk_status st = render(y0, y1, &unused, &ow, &oh);
             if (st != SPK_OK) return st;
@@ -5007,7 +5081,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
                 band.core_begin = core0 - y0;
                 band.core_end = core1 - y0;
                 if (reuse_film) read_stored_film(y0);
-                spk::FloatBuffer unused;
+                FrameOutput unused;
                 int ow = 0, oh = 0;
                 const spk_status st = render(y0, y1, &unused, &ow, &oh);
                 if (st != SPK_OK) return st;
@@ -5051,7 +5125,7 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             band.film_in_top_rows = top;
             band.film_in_rest = frame.get() + static_cast<size_t>(core0) * row_floats;
         }
-        spk::FloatBuffer rgb;
+        FrameOutput rgb;
         int ow = w, oh = y1 - y0;
         const spk_status st = render(y0, y1, &rgb, &ow, &oh);
         if (st != SPK_OK || ow != w || oh != y1 - y0 ||
@@ -5648,7 +5722,7 @@ spk_status spk_simulate_cancellable(spk_engine* eng, const spk_image* in,
             "frame-wide effects (engine rescale)");
         return timing.finish(SPK_ERR_OOM);
     }
-    spk::FloatBuffer rgb;
+    FrameOutput rgb;
     spk_status st;
     int ow = in->width, oh = in->height;
     if (p->scan_film) {
@@ -5767,7 +5841,7 @@ spk_status spk_simulate_tap(spk_engine* eng, const spk_image* in,
 
     std::string tap = tap_name;
     std::vector<float> log_raw, film_density_cmy, print_density_cmy;
-    spk::FloatBuffer final_rgb;
+    FrameOutput final_rgb;
     spk_status st;
     // Output geometry after the crop/resize preprocess (== input geometry under
     // default params); written by the run_* functions.
@@ -6002,7 +6076,7 @@ spk_status spk_bake_cube_lut_cancellable(
                      static_cast<int32_t>(SPK_CS_PROPHOTO)};
 
     // --- Run the pipeline (same route spk_simulate would take) ---------------
-    spk::FloatBuffer rgb;
+    FrameOutput rgb;
     spk_status st;
     // The Digital Intermediate is pointwise, so it bakes like any route.
     {
