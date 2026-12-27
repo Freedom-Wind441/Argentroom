@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Isolated public OpenHarmony SDK experiment. No credentials, no formal package.
+name: OpenHarmony 6 public ARM64 native compatibility
+on:
+  push:
+    branches: ['platform/cross-platform-1.4.7']
+    paths: ['.github/workflows/openharmony-public-native.yml', 'platform/harmony/compile-public-ndk.sh']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-native:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/platform/cross-platform-1.4.7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and public OpenHarmony SDK mirror
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # OpenHarmony release notes officially list this public API20 SDK.
+          # https://github.com/openharmony/docs/blob/master/en/release-notes/OpenHarmony-v6.0-release.md
+          # The public mirror's pinned v6.0 download_sdk.sh verifies the original
+          # official SHA before splitting the unchanged archive into GitHub assets.
+          # https://github.com/openharmony-rs/ohos-sdk/blob/f5c5917/download_sdk.sh
+          # https://github.com/openharmony-rs/ohos-sdk/releases/expanded_assets/v6.0
+          # Independently check every mirror asset, then the reassembled original.
+          SDK="$RUNNER_TEMP/ohos-public-6"; mkdir -p "$SDK"; cd "$SDK"
+          BASE=https://github.com/openharmony-rs/ohos-sdk/releases/download/v6.0
+          NAME=ohos-sdk-windows_linux-public.tar.gz
+          for suffix in sha256 aa ab; do
+            curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 900 "$BASE/$NAME.$suffix" -o "$NAME.$suffix"
+          done
+          echo "97837c3b229f08c4dc738858835f03f437a1074c99c93383f21778bb9e96d0b4  $NAME.sha256" | sha256sum -c -
+          echo "d2f69b809886e8b5c665aa340e4ad1cfcfe7f9928a3bd79b23089c37602fbe31  $NAME.aa" | sha256sum -c -
+          echo "6290e9fe916c9bf12c0438cb53cf5151f671cccbba97c19ba99f0703630567b5  $NAME.ab" | sha256sum -c -
+          test "$(stat -c %s "$NAME.aa")" = 2000000000
+          test "$(stat -c %s "$NAME.ab")" = 487576829
+          ORIGINAL="$(tr -d '\r\n' < "$NAME.sha256")"
+          [[ "$ORIGINAL" =~ ^[0-9a-f]{64}$ ]]
+          ACTUAL="$(cat "$NAME.aa" "$NAME.ab" | sha256sum | awk '{print $1}')"
+          test "$ACTUAL" = "$ORIGINAL"
+          echo "Original public SDK archive verified: $ACTUAL"
+          printf '%s\n' "$ACTUAL" > original-archive.sha256
+          # Extract only the Linux native component, not Windows, emulators,
+          # preview machinery or unrelated binaries; no third-party setup action.
+          cat "$NAME.aa" "$NAME.ab" | python3 -c '
+          import sys,tarfile,pathlib,shutil
+          found=False
+          with tarfile.open(fileobj=sys.stdin.buffer,mode="r|gz") as t:
+              for m in t:
+                  p=pathlib.PurePosixPath(m.name)
+                  if m.isfile() and "linux" in p.parts and p.name.startswith("native-linux-x64-") and p.name.endswith(".zip"):
+                      assert not found and 0<m.size<2_000_000_000,m
+                      with t.extractfile(m) as i,open("native.zip","xb") as o:
+                          shutil.copyfileobj(i,o,1024*1024)
+                      print("Verified SDK member:",m.name,m.size)
+                      found=True
+          assert found,"Linux native SDK missing"
+          '
+          # Validate archive paths before extracting the official component.
+          python3 - <<'PY'
+          import zipfile,pathlib,stat
+          with zipfile.ZipFile("native.zip") as z:
+              for i in z.infolist():
+                  p=pathlib.PurePosixPath(i.filename)
+                  assert not p.is_absolute() and ".." not in p.parts and "\\" not in i.filename,i.filename
+                  if stat.S_ISLNK(i.external_attr >> 16):
+                      target=pathlib.PurePosixPath(z.read(i).decode())
+                      assert not target.is_absolute(),target
+                      depth=len(p.parent.parts)
+                      for part in target.parts:
+                          if part=="..":depth-=1
+                          elif part!=".":depth+=1
+                          assert depth>=0,(i.filename,target)
+          PY
+          unzip -q native.zip -d extracted
+          find extracted -name oh-uni-package.json -print
+          NATIVE="$(find "$SDK/extracted" -name ohos.toolchain.cmake | head -1)"
+          test -n "$NATIVE"
+          NATIVE="$(dirname "$(dirname "$(dirname "$NATIVE")")")"
+          test -f "$NATIVE/oh-uni-package.json"
+          printf 'OHOS_PUBLIC_NATIVE=%s\n' "$NATIVE" >> "$GITHUB_ENV"
+          printf 'OHOS_NDK_OUT=%s\n' "$RUNNER_TEMP/argentroom-ohos-evidence" >> "$GITHUB_ENV"
+          rm "$NAME.aa" "$NAME.ab" native.zip
+      - name: Build and inspect genuine native ARM64 ELF (not HAP)
+        run: |
+          set -euo pipefail
+          OHOS_BUILD_JOBS=2 bash platform/harmony/compile-public-ndk.sh
+          cp "$RUNNER_TEMP/ohos-public-6/original-archive.sha256" "$OHOS_NDK_OUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: openharmony-public-native-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/argentroom-ohos-evidence/*.so
+            ${{ runner.temp }}/argentroom-ohos-evidence/*.log
+            ${{ runner.temp }}/argentroom-ohos-evidence/*.txt
+            ${{ runner.temp }}/argentroom-ohos-evidence/*.json
+            ${{ runner.temp }}/argentroom-ohos-evidence/*.sha256
+          if-no-files-found: warn
+          retention-days: 7
