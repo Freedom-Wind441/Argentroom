@@ -1,0 +1,6 @@
+Argentroom.xcodeproj/
+Argentroom/Assets.xcassets/
+DerivedData/
+build/
+*.xcarchive
+*.ipa
