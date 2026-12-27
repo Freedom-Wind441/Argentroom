@@ -50,6 +50,19 @@ void ar_cancel_destroy(ARCancel* cancel);
 int32_t ar_render(ARContext* context, const uint8_t* rgba, size_t byte_count,
                  int32_t width, int32_t height, const AROptions* options,
                  ARCancel* cancel, ARImage* output);
+/* Compact opaque extended-linear sRGB D65 RGBA32F in place to packed
+ * linear ROMM D50 RGB32F. Native endian. Caller owns aligned storage.
+ * Supply exactly 4*pixel_count floats. Discard on error (partial writes). */
+int32_t ar_pack_linear_romm(float* rgba, size_t float_count);
+/* Borrow tightly packed, finite linear ROMM RGB floats for this call only.
+ * Output ownership, encoding and cancellation match ar_render. */
+int32_t ar_render_linear_romm(ARContext* context, const float* rgb, size_t float_count,
+                              int32_t width, int32_t height, const AROptions* options,
+                              ARCancel* cancel, ARImage* output);
+/* Colour-managed sRGB8 JPEG fallback. Same ownership as ar_render. */
+int32_t ar_render_jpeg_srgb(ARContext* context, const uint8_t* rgba, size_t byte_count,
+                            int32_t width, int32_t height, const AROptions* options,
+                            ARCancel* cancel, ARImage* output);
 typedef struct {
     int32_t width, height;       /* actual decoded dimensions before pixel ceiling */
     int32_t effective_bits, processed_bits;

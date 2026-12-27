@@ -160,7 +160,44 @@ void ar_cancel_request(ARCancel* c){if(c)c->cancelled.store(true,std::memory_ord
 void ar_cancel_destroy(ARCancel* c){delete c;}
 const char* ar_last_error(){return last_error.c_str();}
 void ar_image_free(ARImage* image){if(image){std::free(image->rgba);*image=ARImage{};}}
-int32_t ar_render(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
+// XYZ D65 -> Bradford D50 -> ROMM, composed with the linear sRGB primaries.
+// Use the same matrix on extended components. Never saturate at this boundary.
+static void to_romm(float r,float g,float b,float* dst){
+    dst[0]=0.529280406f*r+0.330152986f*g+0.140566608f*b;
+    dst[1]=0.098366222f*r+0.873463955f*g+0.028169824f*b;
+    dst[2]=0.016875341f*r+0.117659414f*g+0.865465245f*b;
+}
+int32_t ar_pack_linear_romm(float* rgba,size_t count){
+    if(!rgba||!count||count%4||count/4>max_pixels)
+        return fail(SPK_ERR_BAD_ARGS,"invalid JPEG buffer");
+    for(size_t i=0;i<count/4;++i){
+        const auto* s=rgba+4*i;
+        if(s[3]!=1.f||!std::isfinite(s[0])||!std::isfinite(s[1])||!std::isfinite(s[2]))
+            return fail(SPK_ERR_BAD_ARGS,"invalid opaque JPEG sample");
+        to_romm(s[0],s[1],s[2],rgba+3*i);
+    }
+    last_error.clear();
+    return SPK_OK;
+}
+int32_t ar_render_linear_romm(ARContext* context,const float* rgb,size_t count,int32_t w,int32_t h,
+                              const AROptions* options,ARCancel* cancel,ARImage* out){
+    if(!out)return fail(SPK_ERR_BAD_ARGS,"missing output");
+    *out=ARImage{};
+    if(!context||!rgb||!options||w<1||h<1||count>3*max_pixels||uint64_t(w)*h*3!=count)
+        return fail(SPK_ERR_BAD_ARGS,"invalid linear RGB buffer");
+    try {
+        for(size_t i=0;i<count;++i){
+            if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+            if(!std::isfinite(rgb[i]))return fail(SPK_ERR_BAD_ARGS,"nonfinite linear sample");
+        }
+        // The legacy engine descriptor has a mutable pointer but reads the input only.
+        return render_rgb(context,spk_image{const_cast<float*>(rgb),w,h,SPK_CS_PROPHOTO},
+                          *options,false,cancel,out);
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"linear RGB allocation failed");}
+    catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
+    catch(...){return fail(SPK_ERR_INTERNAL,"linear RGB development failed");}
+}
+static int32_t render_bytes(bool jpeg,ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
                   const AROptions* options,ARCancel* cancel,ARImage* out){
     if(!out)return fail(SPK_ERR_BAD_ARGS,"missing output");
     *out=ARImage{};
@@ -171,14 +208,34 @@ int32_t ar_render(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,
         return fail(SPK_ERR_BAD_ARGS,"invalid or excessive pixel count; choose a smaller output size");
     try {
         std::vector<float> rgb(static_cast<size_t>(pixels)*3u);
+        float lut[256];
+        if(jpeg)for(int i=0;i<256;++i){
+            const double x=i/255.;
+            lut[i]=static_cast<float>(x<=0.04045 ? x/12.92 : std::pow((x+0.055)/1.055,2.4));
+        }
         for(size_t i=0;i<pixels;++i){
             if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+            if(jpeg){
+                const auto* s=rgba+4*i;
+                if(s[3]!=255)return fail(SPK_ERR_BAD_ARGS,"opaque JPEG required");
+                to_romm(lut[s[0]],lut[s[1]],lut[s[2]],rgb.data()+3*i);
+                continue;
+            }
             rgb[3*i]=rgba[4*i]/255.f;rgb[3*i+1]=rgba[4*i+1]/255.f;rgb[3*i+2]=rgba[4*i+2]/255.f;
         }
+        if(jpeg)return ar_render_linear_romm(context,rgb.data(),rgb.size(),w,h,options,cancel,out);
         return render_rgb(context,spk_image{rgb.data(),w,h,SPK_CS_SRGB},*options,true,cancel,out);
     } catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for this photo size");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"native film render failed");}
+}
+int32_t ar_render(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
+                  const AROptions* options,ARCancel* cancel,ARImage* out){
+    return render_bytes(false,context,rgba,bytes,w,h,options,cancel,out);
+}
+int32_t ar_render_jpeg_srgb(ARContext* context,const uint8_t* rgba,size_t bytes,int32_t w,int32_t h,
+                  const AROptions* options,ARCancel* cancel,ARImage* out){
+    return render_bytes(true,context,rgba,bytes,w,h,options,cancel,out);
 }
 int32_t ar_raw_available(void) {
 #if defined(AR_ENABLE_RAW)

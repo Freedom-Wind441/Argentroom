@@ -19,12 +19,61 @@ enum StudioError: LocalizedError {
     }
 }
 
-/// The first Apple route deliberately converts OS-decoded imagery into labelled SDR sRGB.
-/// The original imported data stays untouched; RAW/HDR and wide-gamut export are follow-up routes.
+/// Immutable after construction. The 16-byte allocation contains a packed
+/// 12-byte RGB prefix after conversion. No second full-frame float copy.
+final class JPEGLinear: @unchecked Sendable {
+    private let storage: UnsafeMutableRawPointer
+    let count: Int
+    deinit { free(storage) }
+
+    func withRGB<T>(_ body: (UnsafeBufferPointer<Float>) -> T) -> T {
+        withExtendedLifetime(self) {
+            body(UnsafeBufferPointer(start: storage.assumingMemoryBound(to: Float.self), count: count))
+        }
+    }
+
+    fileprivate init(_ cg: CGImage) throws {
+        let w = cg.width, h = cg.height
+        guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
+              let buffer = calloc(w*h, 16) else { throw StudioError.invalidImage }
+        // Ownership is not published until all throwing work has succeeded.
+        // A failed initialization must free the allocation exactly once.
+        var committed = false
+        defer { if !committed { free(buffer) } }
+        let floats = buffer.bindMemory(to: Float.self, capacity: w*h*4)
+        // Never retag the thumbnail. Quartz converts its source profile.
+        try autoreleasepool {
+            let layout = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+                .union(.floatComponents).union(.byteOrder32Little)
+            guard let ctx = CGContext(data: buffer, width: w, height: h,
+                                      bitsPerComponent: 32, bytesPerRow: w*16,
+                                      space: space, bitmapInfo: layout.rawValue) else {
+                throw StudioError.native("系统不支持浮点 JPEG 色彩转换。")
+            }
+            ctx.setRenderingIntent(.relativeColorimetric)
+            ctx.setBlendMode(.copy)
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            ctx.flush()
+        }
+        try Task.checkCancellation()
+        guard ar_pack_linear_romm(floats, w*h*4) == 0 else { throw StudioError.invalidImage }
+        storage = buffer
+        count = w*h*3
+        committed = true
+    }
+}
+
+enum JPEGInput: Sendable {
+    case srgb
+    case linear(JPEGLinear)
+}
+
+/// pixels is always the SDR sRGB reference. Only imported JPEGs have a separate input route.
 struct Raster: Sendable {
     let pixels: Data
     let width: Int
     let height: Int
+    private(set) var jpegInput: JPEGInput? = nil
     var image: CGImage? {
         guard let provider = CGDataProvider(data: pixels as CFData),
               let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
@@ -54,7 +103,25 @@ struct Raster: Sendable {
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, settings as CFDictionary) else {
             throw StudioError.invalidImage
         }
-        return try fromCGImage(cg)
+        guard let type = CGImageSourceGetType(source), type as String == UTType.jpeg.identifier else {
+            return try fromCGImage(cg)
+        }
+        try Task.checkCancellation()
+        guard cg.width > 0, cg.height > 0, cg.width <= 24_000_000 / cg.height,
+              let profile = cg.colorSpace else { throw StudioError.invalidImage }
+        // Estimate remaining ingress allocations only. ImageIO has already decoded cg.
+        let n = cg.width * cg.height
+        let isSRGB = profile.name.map { CFEqual($0, CGColorSpace.sRGB) } ?? false
+        let needed = UInt64(n * (isSRGB ? 16 : 20))
+        #if !targetEnvironment(simulator)
+        guard needed <= UInt64(os_proc_available_memory()) / 2 else {
+            throw StudioError.native("JPEG 转换内存不足，请选择更小的出片尺寸。")
+        }
+        #endif
+        var reference = try fromCGImage(cg)
+        // Only known sRGB can safely use the byte route. Never silently clip P3.
+        reference.jpegInput = isSRGB ? .srgb : .linear(try JPEGLinear(cg))
+        return reference
     }
 
     static func fromCGImage(_ cg: CGImage) throws -> Raster {
@@ -183,12 +250,23 @@ actor NativeRenderer {
         opts.camera_highlights=Float(recipe.highlights);opts.camera_shadows=Float(recipe.shadows)
         opts.camera_whites=Float(recipe.whites);opts.camera_blacks=Float(recipe.blacks)
         var image = ARImage()
-        let result = recipe.film.withCString { film in
+        let result: Int32 = recipe.film.withCString { film in
             opts.film_id=film
             return recipe.paperID.withCString{paper in
                 opts.print_id=paper
-                return input.pixels.withUnsafeBytes { raw in
-                    ar_render(context,raw.bindMemory(to: UInt8.self).baseAddress,input.pixels.count,
+                if case let .linear(frame)? = input.jpegInput {
+                    return frame.withRGB { rgb in
+                        ar_render_linear_romm(context, rgb.baseAddress, rgb.count,
+                                              Int32(input.width), Int32(input.height), &opts, flag.pointer, &image)
+                    }
+                }
+                return input.pixels.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
+                    if case .srgb? = input.jpegInput {
+                        return ar_render_jpeg_srgb(context, raw.bindMemory(to: UInt8.self).baseAddress,
+                                                   input.pixels.count, Int32(input.width), Int32(input.height),
+                                                   &opts, flag.pointer, &image)
+                    }
+                    return ar_render(context,raw.bindMemory(to: UInt8.self).baseAddress,input.pixels.count,
                               Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
                 }
             }
