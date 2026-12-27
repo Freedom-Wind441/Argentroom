@@ -121,7 +121,14 @@ for name,entry in d.items():
         for executable,relative in bins.items():
             assert executable and "/" not in executable and executable not in {".",".."}
             target=(package/relative).resolve()
-            assert target.is_relative_to(package) and target.is_file(),(name,executable,target)
+            assert target.is_relative_to(package),(name,executable,target)
+            # The official rollup-lite bundle is stripped of its standalone
+            # CLI; it still contains its locked library. Do not fabricate or
+            # substitute an absent CLI. Only create links to shipped files;
+            # actual Hvigor execution must succeed using precisely this tree.
+            if not target.is_file():
+                print("vendor bundle has no standalone bin",name,executable,relative)
+                continue
             link=dest/executable
             if not link.exists() and not link.is_symlink():
                 link.symlink_to(target)
