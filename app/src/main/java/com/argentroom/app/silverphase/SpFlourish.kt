@@ -219,7 +219,13 @@ internal fun Modifier.spEdgeFade(scroll: ScrollState, rtl: Boolean, edge: Dp = 2
  */
 internal fun Modifier.spDevelopIn(develop: () -> Float): Modifier = graphicsLayer {
     val k = develop().coerceIn(0f, 1f)
-    if (k >= 1f) { renderEffect = null; return@graphicsLayer }
+    if (k >= 1f) {
+        alpha = 1f
+        scaleX = 1f
+        scaleY = 1f
+        renderEffect = null
+        return@graphicsLayer
+    }
     alpha = .35f + .65f * k
     val s = 1.035f - .035f * k
     scaleX = s; scaleY = s

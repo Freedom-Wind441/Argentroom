@@ -467,7 +467,7 @@ private fun LibraryCell(
     // Develop-in only for a thumbnail that arrives while this cell is on screen; a cached one
     // (scrolling back, returning from the editor) shows at once.
     val develop = remember { androidx.compose.animation.core.Animatable(if (image == null && !reduceMotion) 0f else 1f) }
-    LaunchedEffect(image != null) {
+    LaunchedEffect(image != null, reduceMotion) {
         if (image != null && develop.value < 1f) {
             if (reduceMotion) develop.snapTo(1f)
             else develop.animateTo(1f, androidx.compose.animation.core.tween(SpFlourish.DEVELOP_MS, easing = SpMotion.EaseOut))

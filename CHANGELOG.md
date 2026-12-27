@@ -1,5 +1,11 @@
 # Changelog
 
+## Argentroom v1.4.6 (versionCode 45)
+
+- Unified Edge in Simple/Pro; honest format-specific framing, named resets and restored cursor.
+- Refined native controls and measured camera status; byte-identical single-plane Fast optimization.
+- [Release notes / 中文说明](docs/releases/v1.4.6.md).
+
 ## Argentroom v1.4.5 (versionCode 44)
 
 - Refined floating frosted gallery and editor docks; immersive window behavior only on the camera route.

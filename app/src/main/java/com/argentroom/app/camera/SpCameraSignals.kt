@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -214,11 +215,13 @@ internal fun CameraStatus(
     // snaps back to 1 %. The fill starts from 0 for each new develop, so it only grows.
     val measured = developFill(stage, progress)
     val fillTarget = measured ?: 0f
-    val fill by animateFloatAsState(
-        fillTarget,
-        if (reduce || measured == null || stage != 2) snap() else SpMotion.easeOut(220),
-        label = "developFill",
-    )
+    val fill by key(stage, active?.exportId) {
+        animateFloatAsState(
+            fillTarget,
+            if (reduce || measured == null || stage != 2) snap() else SpMotion.easeOut(220),
+            label = "developFill",
+        )
+    }
     val measuring = stage == 2 && measured == null
     val breath = if (measuring && !reduce) {
         rememberInfiniteTransition(label = "developMeasuring").animateFloat(
