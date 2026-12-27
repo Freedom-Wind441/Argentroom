@@ -9,8 +9,9 @@
 #include <cstring>
 #include <vector>
 #include <algorithm>
+#include <pthread.h>
 struct Fd { int fd; ~Fd(){if(fd>=0) close(fd);} };
-int main(int argc,char**argv) {
+static int runMatrix(int argc,char**argv) {
     if(argc<3||ar_raw_available()!=1) return 2;
     ARContext* ctx=ar_create(argv[1]);
     if(!ctx){std::cerr<<ar_last_error()<<'\n';return 2;}
@@ -52,4 +53,24 @@ int main(int argc,char**argv) {
         }
     }
     ar_destroy(ctx); return failures?1:0;
+}
+
+
+// Reproduce the small cooperative worker-stack constraints of iOS instead of
+// relying on the host main thread's much larger stack.
+int main(int argc,char**argv) {
+    if(argc<2 || std::strcmp(argv[1],"--small-stack")!=0) return runMatrix(argc,argv);
+    struct Work { int argc; char**argv; int result=2; } work{argc-1,argv+1};
+    pthread_attr_t attr;
+    if(pthread_attr_init(&attr)!=0) return 2;
+    int rc=pthread_attr_setstacksize(&attr,512U*1024U);
+    pthread_t thread{};
+    if(rc==0) rc=pthread_create(&thread,&attr,+[](void* context)->void*{
+        auto& w=*static_cast<Work*>(context);
+        w.result=runMatrix(w.argc,w.argv);
+        return nullptr;
+    },&work);
+    pthread_attr_destroy(&attr);
+    if(rc!=0 || pthread_join(thread,nullptr)!=0) return 2;
+    return work.result;
 }

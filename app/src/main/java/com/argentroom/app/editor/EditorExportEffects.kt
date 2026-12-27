@@ -33,6 +33,8 @@ import com.argentroom.engine.SpektraEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -422,7 +424,24 @@ internal suspend fun CoroutineScope.runSpeculativePrerender(
     }
     runCatching {
         try {
-            flight.await()
+            coroutineScope {
+                // Only while a speculative full-size flight really exists.
+                // A power/thermal/memory transition can make its hypothetical
+                // saving not worth the cost, but a user-export claim wins.
+                val monitor = launch {
+                    while (flight.isActive) {
+                        delay(1_500L)
+                        if (!flight.isActive || exportVm.current.inFlight) break
+                        val keep = withContext(dispatchers.io) { runCatching { RenderPayloads.continuePrerender(app) }.getOrDefault(true) }
+                        if (!keep) {
+                            if (RenderPayloads.flight.cancelSpeculation(flight))
+                                Diag.i("pre-render stopped by live device conditions")
+                            break
+                        }
+                    }
+                }
+                try { flight.await() } finally { monitor.cancel() }
+            }
         } catch (cancelled: CancellationException) {
             // An export start cancels this effect (it is one of its keys); the export
             // then settles the flight itself. Anything else ends the speculation here.

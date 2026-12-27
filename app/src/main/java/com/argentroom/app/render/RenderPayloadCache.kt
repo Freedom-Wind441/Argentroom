@@ -366,6 +366,25 @@ internal object RenderPayloads {
         return allowed
     }
 
+    /** Check actual live state DURING a speculative render. Do not subtract
+     * its estimated allocation a second time; its memory is already reflected
+     * in the system's available memory. Never deny an explicit export here. */
+    fun continuePrerender(context: android.content.Context): Boolean {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        val battery = context.getSystemService(android.os.BatteryManager::class.java)
+        val conditions = PrerenderConditions(
+            powerSave = power?.isPowerSaveMode == true,
+            thermalStatus = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+                power?.currentThermalStatus ?: 0 else 0,
+            thermalHeadroom = Float.NaN, // Forecast is only the admission probe.
+            batteryPercent = battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1,
+            charging = battery?.isCharging == true,
+        )
+        if (conditions.refusal() != null) return false
+        val manager = context.getSystemService(android.app.ActivityManager::class.java) ?: return true
+        return !android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo).lowMemory
+    }
+
     /**
      * Whether a speculative full-resolution render fits: what it is expected to take
      * ([PRERENDER_PEAK_BYTES_PER_PIXEL] per source pixel) must leave the system's

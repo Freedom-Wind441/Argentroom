@@ -25,14 +25,17 @@ final class NativeRendererTests: XCTestCase {
 extension NativeRendererTests {
     func testRealSonyRAWFullDecodeAndPrivateSnapshot() async throws {
         let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"sony_a7iii",withExtension:"arw",subdirectory:"Fixtures"))
+        print("RAW_ACCEPTANCE stage=private-original-copy")
         let document=try RawDocument.importFile(fixture)
         XCTAssertEqual(document.sha256,"250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f")
         let directory=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
         let engine=try NativeRenderer(directory:directory)
+        print("RAW_ACCEPTANCE stage=real-native-proxy-decode")
         let proxy=try await engine.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
         XCTAssertEqual(proxy.info.processed_bits,16)
         XCTAssertEqual(proxy.info.half_size_requested,1)
         XCTAssertEqual(proxy.info.decode_status,0)
+        print("RAW_ACCEPTANCE stage=scene-linear-proxy-develop")
         let reference=try await engine.reference(proxy)
         var recipe=Recipe()
         let slide=try await engine.renderRaw(proxy,recipe:recipe)
@@ -41,10 +44,12 @@ extension NativeRendererTests {
         XCTAssertNotEqual(slide.pixels,negative.pixels)
         XCTAssertNotEqual(reference.pixels,negative.pixels)
         XCTAssertEqual(reference.width,negative.width)
+        print("RAW_ACCEPTANCE stage=real-full-decode")
         let full=try await engine.decodeRaw(document,preview:false,pixelCeiling:3_000_000)
         XCTAssertEqual(full.info.width,6000);XCTAssertEqual(full.info.height,4000)
         XCTAssertEqual(full.info.half_size_requested,0)
         XCTAssertEqual(full.info.processed_bits,16)
+        print("RAW_ACCEPTANCE stage=full-source-develop")
         let developed=try await engine.renderRaw(full,recipe:recipe)
         XCTAssertLessThanOrEqual(developed.width*developed.height,3_000_000)
         XCTAssertGreaterThan(developed.width,reference.width)
@@ -53,5 +58,6 @@ extension NativeRendererTests {
         try developed.jpeg().write(to:saved)
         let reopened=try Raster.decode(Data(contentsOf:saved),pixelCeiling:3_000_000,edgeCeiling:9000)
         XCTAssertEqual(reopened.width,developed.width);XCTAssertEqual(reopened.height,developed.height)
+        print("RAW_ACCEPTANCE stage=encoded-jpeg-verified width=\(reopened.width) height=\(reopened.height)")
     }
 }

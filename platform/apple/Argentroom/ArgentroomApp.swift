@@ -38,7 +38,8 @@ struct StudioView:View {
     var body:some View {
         NavigationStack {
             GeometryReader{geo in
-                let wide=geo.size.width>770 && geo.size.height>440 && !dynamicType.isAccessibilitySize
+                // An iPad keyboard must not force a landscape workspace into the phone dock.
+                let wide=geo.size.width>770 && (geo.size.height>440 || UIDevice.current.userInterfaceIdiom == .pad) && !dynamicType.isAccessibilitySize
                 let tri=geo.size.width>1020 && wide
                 Group {
                     if wide{
@@ -61,16 +62,22 @@ struct StudioView:View {
                         }.padding(14)
                     }else{
                         VStack(spacing:9){
-                            preview.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            // Give search its own workspace while the keyboard is open.
+                            // Its results must remain tappable on smaller phones.
+                            let filmSearchActive=mobilePanel==0 && searchingFilm
+                            if !filmSearchActive{
+                                preview.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            }
                             ScrollView{
                                 VStack(alignment:.leading,spacing:13){
                                     if mobilePanel==0 {filmShelf}
                                     else if mobilePanel==1 {tonePanel}
                                     else {exportPanel}
                                 }.padding(12)
-                            }.frame(maxHeight:min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
+                            }.scrollDismissesKeyboard(.interactively)
+                                .frame(maxHeight:filmSearchActive ? .infinity : min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
                                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
-                            mobileDock
+                            if !filmSearchActive{mobileDock}
                         }.padding(.horizontal,12).padding(.bottom,7)
                     }
                 }
@@ -220,10 +227,28 @@ struct StudioView:View {
     private var filmShelf:some View{
         VStack(alignment:.leading,spacing:10){
             filmHeading
-            TextField("搜索胶片 / ISO",text:$findFilm).textFieldStyle(.roundedBorder).focused($searchingFilm)
-                .accessibilityIdentifier("film-search")
+            filmSearchField
             ScrollView(.horizontal,showsIndicators:false){
                 LazyHStack(spacing:8){ForEach(stocks){stock in stockCard(stock,vertical:true).frame(width:144)}}
+            }
+        }
+    }
+    private var filmSearchField:some View{
+        HStack(spacing:8){
+            TextField("搜索胶片 / ISO",text:$findFilm).textFieldStyle(.roundedBorder)
+                .focused($searchingFilm).submitLabel(.search)
+                .onSubmit{searchingFilm=false}
+                .accessibilityIdentifier("film-search")
+            if searchingFilm{
+                Button{searchingFilm=false}label:{
+                    Image(systemName:"keyboard.chevron.compact.down")
+                        .frame(minWidth:44,minHeight:44)
+                }.buttonStyle(.plain).accessibilityLabel("收起键盘")
+                    .accessibilityIdentifier("film-search-done")
+            }else if !findFilm.isEmpty{
+                Button{findFilm=""}label:{
+                    Image(systemName:"xmark.circle.fill").frame(minWidth:44,minHeight:44)
+                }.buttonStyle(.plain).accessibilityLabel("清空胶片搜索")
             }
         }
     }
@@ -236,8 +261,7 @@ struct StudioView:View {
     private var filmRail:some View {
         VStack(alignment:.leading,spacing:12){
             filmHeading
-            TextField("搜索胶片 / ISO",text:$findFilm).textFieldStyle(.roundedBorder).focused($searchingFilm)
-                .accessibilityIdentifier("film-search")
+            filmSearchField
             ScrollView{
                 LazyVStack(spacing:7){ForEach(stocks){stock in stockCard(stock,vertical:false)}}
             }

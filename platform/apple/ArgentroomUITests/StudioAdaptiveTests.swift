@@ -11,7 +11,12 @@ final class StudioAdaptiveTests:XCTestCase {
         let search=app.textFields["film-search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
         let selected=app.buttons["film.kodak_portra_400"].firstMatch
-        XCTAssertTrue(selected.waitForExistence(timeout:8));selected.tap()
+        XCTAssertTrue(selected.waitForExistence(timeout:8))
+        let hittable=NSPredicate(format:"hittable == true")
+        expectation(for:hittable,evaluatedWith:selected)
+        waitForExpectations(timeout:8)
+        XCTAssertTrue(selected.isHittable,"Film search results must remain reachable with the keyboard open")
+        selected.tap()
         XCTAssertTrue(selected.isSelected)
         app.buttons["mobile-panel-1"].tap()
         XCTAssertTrue(app.buttons["mobile-panel-1"].isSelected)
@@ -31,7 +36,12 @@ final class StudioAdaptiveTests:XCTestCase {
         let search=app.textFields["film-search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
         let selected=app.buttons["film.kodak_portra_400"].firstMatch
-        XCTAssertTrue(selected.waitForExistence(timeout:8));selected.tap()
+        XCTAssertTrue(selected.waitForExistence(timeout:8))
+        let hittable=NSPredicate(format:"hittable == true")
+        expectation(for:hittable,evaluatedWith:selected)
+        waitForExpectations(timeout:8)
+        XCTAssertTrue(selected.isHittable,"Film search results must remain reachable with the keyboard open")
+        selected.tap()
         XCTAssertTrue(selected.isSelected)
         XCUIDevice.shared.orientation = .landscapeLeft
         let moved=app.buttons["film.kodak_portra_400"].firstMatch

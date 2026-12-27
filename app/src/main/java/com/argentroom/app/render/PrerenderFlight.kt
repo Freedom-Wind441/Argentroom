@@ -34,7 +34,9 @@ internal class PrerenderFlight(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + ProcessDispatchers.default),
     private val mayStart: () -> Boolean = { true },
 ) {
-    private class Flight(val key: String, val deferred: Deferred<Boolean>)
+    private class Flight(val key: String, val deferred: Deferred<Boolean>) {
+        var claimedByExport = false
+    }
 
     private val lock = Any()
     private val renderSlot = Mutex()
@@ -81,13 +83,17 @@ internal class PrerenderFlight(
      * when a flight for [key] was joined. A cancelled export cancels the flight it was joining.
      */
     suspend fun settle(key: String?, encodedHit: Boolean = false): Boolean {
-        val (flight, pending) = synchronized(lock) {
+        val (join, pending) = synchronized(lock) {
             if (outstanding.isEmpty()) return false
-            current to outstanding.toList()
+            // Claim ownership atomically with a policy-driven cancellation.
+            // Once a user export joins the same edit, energy policy may not
+            // cancel that actual requested work.
+            val matched = current?.takeIf { !encodedHit && key != null && it.key == key }
+            matched?.claimedByExport = true
+            matched?.deferred to outstanding.toList()
         }
         // A just-cancelled successor may have disappeared while its predecessor still
         // drains. Join every owner, not only the newest key, before admitting the export.
-        val join = flight?.takeIf { !encodedHit && key != null && it.key == key }?.deferred
         pending.forEach { if (it !== join) it.cancel() }
         try {
             pending.joinAll()
@@ -100,6 +106,19 @@ internal class PrerenderFlight(
             throw cancelled
         }
         return join != null
+    }
+
+    /** Cancel only the current unclaimed speculative flight. The process
+     * export runtime can already own the slot before settle() claims it. Never
+     * cancel an actual export or a replacement flight under a stale monitor. */
+    fun cancelSpeculation(expected: Deferred<Boolean>): Boolean {
+        val safe = synchronized(lock) {
+            val f = current
+            if (f == null || f.deferred !== expected || f.claimedByExport || !mayStart()) false
+            else { current = null; true }
+        }
+        if (safe) expected.cancel()
+        return safe
     }
 
     /** The key in flight, for tests and diagnostics. */
