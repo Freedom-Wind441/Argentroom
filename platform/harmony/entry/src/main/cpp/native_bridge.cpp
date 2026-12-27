@@ -1,0 +1,231 @@
+/* Native asynchronous bridge: ArkTS and standard N-API host diagnostics.
+ * The actual spectral and LibRaw code is shared; no JavaScript image filter. */
+#if defined(__OHOS__)
+#include <napi/native_api.h>
+#include <napi/native_node_api.h>
+#else
+#include <node_api.h>
+#endif
+#include "ARBridge.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+using Engine=std::shared_ptr<ARContext>;
+using Cancel=std::shared_ptr<ARCancel>;
+using Raw=std::shared_ptr<ARLinearRaw>;
+struct Session {
+    std::mutex admission,execution;
+    std::string assets;
+    Cancel active;
+    Engine engine;
+    std::string loadedAssets,cachedPath;
+    int cachedCap=0;
+    Raw preview;
+    ARRawInfo previewInfo{};
+};
+Session state;
+struct Task {
+    napi_deferred deferred=nullptr;
+    napi_async_work work=nullptr;
+    std::string assets,film,path,scratch;
+    std::vector<uint8_t> rgba;
+    int w=0,h=0,cap=0;
+    uint64_t budget=0;
+    bool raw=false,proxy=false,success=false;
+    AROptions options{};
+    Cancel cancel;
+    ARImage output{},reference{};
+    ARRawInfo info{};
+    std::string error;
+    ~Task(){ar_image_free(&output);ar_image_free(&reference);}
+};
+#define AR_NAPI(call) do{if((call)!=napi_ok)throw std::runtime_error("N-API argument or allocation failure");}while(false)
+std::string str(napi_env e,napi_value v){
+    size_t n=0;AR_NAPI(napi_get_value_string_utf8(e,v,nullptr,0,&n));
+    if(n<1||n>4096)throw std::runtime_error("invalid string length");
+    std::vector<char> b(n+1);size_t got=0;
+    AR_NAPI(napi_get_value_string_utf8(e,v,b.data(),b.size(),&got));
+    if(got!=n)throw std::runtime_error("incomplete string");
+    return std::string(b.data(),got);
+}
+napi_value prop(napi_env e,napi_value obj,const char* key){napi_value v;AR_NAPI(napi_get_named_property(e,obj,key,&v));return v;}
+double num(napi_env e,napi_value v){double d;AR_NAPI(napi_get_value_double(e,v,&d));if(!std::isfinite(d))throw std::runtime_error("invalid number");return d;}
+int integer(napi_env e,napi_value v,int lo,int hi){
+    double d=num(e,v);if(d<lo||d>hi||std::floor(d)!=d)throw std::runtime_error("invalid integer");return int(d);
+}
+bool boolean(napi_env e,napi_value v){bool b;AR_NAPI(napi_get_value_bool(e,v,&b));return b;}
+void recipe(napi_env e,napi_value v,Task& t){
+    ar_default_options(&t.options);
+    t.film=str(e,prop(e,v,"film"));t.options.film_id=t.film.c_str();
+    t.options.film_ev=float(num(e,prop(e,v,"filmEV")));
+    t.options.print_ev=float(num(e,prop(e,v,"paperEV")));
+    t.options.halation_amount=float(num(e,prop(e,v,"halo")));
+    t.options.headroom_ev=float(num(e,prop(e,v,"headroom")));
+    t.options.fast=boolean(e,prop(e,v,"fast"));
+    t.options.grain=boolean(e,prop(e,v,"grain"));
+    t.options.auto_exposure=boolean(e,prop(e,v,"autoExposure"));
+}
+struct Fd { int fd; ~Fd(){if(fd>=0)close(fd);} };
+void execute(napi_env,void* data){
+    auto& t=*static_cast<Task*>(data);
+    try{
+        // Never overlap full native decodes even if earlier UI requests were
+        // superseded. Cancellation stays live while a job waits for this lock.
+        std::lock_guard<std::mutex> lock(state.execution);
+        if(state.loadedAssets!=t.assets||!state.engine){
+            state.preview.reset();state.cachedPath.clear();state.engine.reset();
+            auto* p=ar_create(t.assets.c_str());
+            if(!p){t.error=ar_last_error();return;}
+            state.engine=Engine(p,ar_destroy);state.loadedAssets=t.assets;
+        }
+        t.options.film_id=t.film.c_str();
+        int rc=0;
+        if(!t.raw){
+            state.preview.reset();state.cachedPath.clear();
+            rc=ar_render(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.output);
+            t.info.width=t.w;t.info.height=t.h;
+        }else{
+            Raw decoded;
+            if(t.proxy&&state.preview&&state.cachedPath==t.path&&state.cachedCap==t.cap){
+                decoded=state.preview;t.info=state.previewInfo;
+            }else{
+                if(t.proxy){state.preview.reset();state.cachedPath.clear();}
+                Fd source{open(t.path.c_str(),O_RDONLY)};
+                std::string tmp=t.scratch+"/arraw-XXXXXX";std::vector<char> name(tmp.begin(),tmp.end());name.push_back(0);
+                Fd scratch{mkstemp(name.data())};
+                if(source.fd<0||scratch.fd<0){t.error="cannot open original or private RAW scratch";return;}
+                if(unlink(name.data())!=0){t.error="cannot unlink private RAW scratch";return;}
+                ARRawOptions options{};ar_default_raw_options(&options);
+                options.preview=t.proxy;options.pixel_ceiling=t.cap;
+                options.edge_ceiling=t.proxy?1700:9000;options.admitted_bytes=t.budget;
+                ARLinearRaw* p=nullptr;
+                rc=ar_decode_raw_fd(source.fd,scratch.fd,&options,t.cancel.get(),&t.info,&p);
+                if(rc){t.error=ar_last_error();return;}
+                decoded=Raw(p,ar_linear_raw_destroy);
+                if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.previewInfo=t.info;}
+            }
+            rc=ar_render_linear_raw(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
+            if(!rc&&t.proxy)rc=ar_linear_raw_reference(decoded.get(),t.cancel.get(),&t.reference);
+        }
+        if(rc){t.error=ar_last_error();return;}
+        t.success=true;
+    }catch(const std::bad_alloc&){t.error="insufficient native memory";}
+    catch(const std::exception& e){t.error=e.what();}
+    catch(...){t.error="native render failed";}
+}
+void setInt(napi_env e,napi_value o,const char*k,int x){napi_value v;AR_NAPI(napi_create_int32(e,x,&v));AR_NAPI(napi_set_named_property(e,o,k,v));}
+void setBool(napi_env e,napi_value o,const char*k,bool x){napi_value v;AR_NAPI(napi_get_boolean(e,x,&v));AR_NAPI(napi_set_named_property(e,o,k,v));}
+void setBytes(napi_env e,napi_value o,const char*k,const ARImage& image){
+    napi_value b;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,image.byte_count,&dst,&b));
+    if(image.byte_count)std::memcpy(dst,image.rgba,image.byte_count);
+    AR_NAPI(napi_set_named_property(e,o,k,b));
+}
+void reject(napi_env e,napi_deferred d,const char* message){
+    napi_value msg,error;
+    if(napi_create_string_utf8(e,message,NAPI_AUTO_LENGTH,&msg)==napi_ok&&
+       napi_create_error(e,nullptr,msg,&error)==napi_ok)(void)napi_reject_deferred(e,d,error);
+}
+void complete(napi_env e,napi_status status,void* data){
+    std::unique_ptr<Task> t(static_cast<Task*>(data));
+    {
+        std::lock_guard<std::mutex> lock(state.admission);
+        if(state.active==t->cancel)state.active.reset();
+    }
+    try{
+        if(status!=napi_ok||!t->success)reject(e,t->deferred,t->error.empty()?"render cancelled or failed":t->error.c_str());
+        else{
+            napi_value result;AR_NAPI(napi_create_object(e,&result));
+            setBytes(e,result,"rgba",t->output);setBytes(e,result,"reference",t->reference);
+            setInt(e,result,"width",t->output.width);setInt(e,result,"height",t->output.height);
+            setInt(e,result,"refWidth",t->reference.width);setInt(e,result,"refHeight",t->reference.height);
+            setInt(e,result,"sourceWidth",t->info.width);setInt(e,result,"sourceHeight",t->info.height);
+            setInt(e,result,"effectiveBits",t->info.effective_bits);setInt(e,result,"processedBits",t->info.processed_bits);
+            setBool(e,result,"proxy",t->proxy);AR_NAPI(napi_resolve_deferred(e,t->deferred,result));
+        }
+    }catch(const std::exception& err){reject(e,t->deferred,err.what());}
+    (void)napi_delete_async_work(e,t->work);
+}
+napi_value queue(napi_env e,std::unique_ptr<Task> t){
+    napi_value promise,name;AR_NAPI(napi_create_promise(e,&t->deferred,&promise));
+    auto* flag=ar_cancel_create();if(!flag)throw std::bad_alloc();
+    t->cancel=Cancel(flag,ar_cancel_destroy);
+    {
+        std::lock_guard<std::mutex> lock(state.admission);
+        if(state.assets.empty())throw std::runtime_error("bundled assets not prepared");
+        t->assets=state.assets;
+    }
+    AR_NAPI(napi_create_string_utf8(e,"Argentroom native development",NAPI_AUTO_LENGTH,&name));
+    AR_NAPI(napi_create_async_work(e,nullptr,name,execute,complete,t.get(),&t->work));
+    {
+        std::lock_guard<std::mutex> lock(state.admission);
+        if(state.active)ar_cancel_request(state.active.get());
+        state.active=t->cancel;
+    }
+    auto status=napi_queue_async_work(e,t->work);
+    if(status!=napi_ok){
+        {std::lock_guard<std::mutex> lock(state.admission);if(state.active==t->cancel)state.active.reset();}
+        napi_delete_async_work(e,t->work);reject(e,t->deferred,"cannot queue native engine work");return promise;
+    }
+    t.release();return promise;
+}
+napi_value error(napi_env e,const std::exception& err){napi_throw_error(e,nullptr,err.what());return nullptr;}
+napi_value configure(napi_env e,napi_callback_info info){
+    try{
+        size_t n=1;napi_value a[1];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n!=1)throw std::runtime_error("missing asset path");
+        auto path=str(e,a[0]);std::lock_guard<std::mutex> lock(state.admission);
+        if(state.active)ar_cancel_request(state.active.get());
+        state.assets=std::move(path);napi_value result;AR_NAPI(napi_get_boolean(e,true,&result));return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
+napi_value cancel(napi_env e,napi_callback_info){
+    std::lock_guard<std::mutex> lock(state.admission);if(state.active)ar_cancel_request(state.active.get());
+    napi_value value;napi_get_undefined(e,&value);return value;
+}
+napi_value rgba(napi_env e,napi_callback_info info){
+    try{
+        size_t n=4;napi_value a[4];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n!=4)throw std::runtime_error("expected RGBA, width, height, recipe");
+        auto t=std::make_unique<Task>();t->w=integer(e,a[1],1,16000);t->h=integer(e,a[2],1,16000);
+        size_t length=0;void* buffer=nullptr;AR_NAPI(napi_get_arraybuffer_info(e,a[0],&buffer,&length));
+        if(uint64_t(t->w)*t->h>24'000'000||uint64_t(t->w)*t->h*4!=length)throw std::runtime_error("invalid RGBA geometry");
+        const auto* p=static_cast<const uint8_t*>(buffer);t->rgba.assign(p,p+length);
+        recipe(e,a[3],*t);return queue(e,std::move(t));
+    }catch(const std::exception& err){return error(e,err);}
+}
+napi_value raw(napi_env e,napi_callback_info info){
+    try{
+        size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n!=6)throw std::runtime_error("expected RAW path, scratch directory, proxy, pixel cap, memory budget, recipe");
+        auto t=std::make_unique<Task>();t->raw=true;t->path=str(e,a[0]);t->scratch=str(e,a[1]);
+        t->proxy=boolean(e,a[2]);t->cap=integer(e,a[3],1,24'000'000);
+        double budget=num(e,a[4]);if(budget<0||budget>2ull*1024*1024*1024)throw std::runtime_error("invalid RAW admission budget");
+        t->budget=uint64_t(budget);recipe(e,a[5],*t);return queue(e,std::move(t));
+    }catch(const std::exception& err){return error(e,err);}
+}
+napi_value registerModule(napi_env e,napi_value exports){
+    napi_property_descriptor desc[]={
+        {"configure",nullptr,configure,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"cancel",nullptr,cancel,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"renderRgba",nullptr,rgba,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr}};
+    napi_define_properties(e,exports,sizeof(desc)/sizeof(desc[0]),desc);return exports;
+}
+}
+#if defined(__OHOS__)
+static napi_module module={.nm_version=1,.nm_flags=0,.nm_filename=nullptr,.nm_register_func=registerModule,.nm_modname="entry",.nm_priv=nullptr,.reserved={0}};
+extern "C" __attribute__((constructor)) void RegisterArgentroom(){napi_module_register(&module);}
+#else
+NAPI_MODULE(NODE_GYP_MODULE_NAME,registerModule)
+#endif
