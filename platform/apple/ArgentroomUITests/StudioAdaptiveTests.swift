@@ -37,6 +37,44 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertTrue(selected.waitForExistence(timeout:8));XCTAssertTrue(selected.isSelected)
         let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name="iPhone-darkroom-native-dock";screenshot.lifetime = .keepAlways;add(screenshot)
     }
+    @MainActor func testIPhonePersonalLookPersistsAcrossLaunch() throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone looks test")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"]
+        XCTAssertTrue(sample.waitForExistence(timeout:10));sample.tap()
+        let search=app.textFields["film-search"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
+        let portra=app.buttons["film.kodak_portra_400"].firstMatch
+        XCTAssertTrue(portra.waitForExistence(timeout:8))
+        expectation(for:NSPredicate(format:"hittable == true"),evaluatedWith:portra)
+        waitForExpectations(timeout:8);portra.tap();XCTAssertTrue(portra.isSelected)
+        let open=app.buttons["open-personal-looks"]
+        XCTAssertTrue(open.waitForExistence(timeout:8));open.tap()
+        let name="Trail "+String(UUID().uuidString.prefix(8))
+        let field=app.textFields["new-look-name"]
+        XCTAssertTrue(field.waitForExistence(timeout:8));field.tap();field.typeText(name)
+        let save=app.buttons["save-personal-look"]
+        if save.isHittable {save.tap()}else{field.typeText("\n")}
+        let saved=app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS %@","personal-look.",name)).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout:10),"New named recipe must be visible in the real list")
+        let lookSheet=XCTAttachment(screenshot:XCUIScreen.main.screenshot());lookSheet.name="iPhone-personal-looks-native";lookSheet.lifetime = .keepAlways;add(lookSheet)
+        app.terminate();app.launch()
+        XCTAssertTrue(sample.waitForExistence(timeout:10));sample.tap()
+        XCTAssertTrue(open.waitForExistence(timeout:8));open.tap()
+        XCTAssertTrue(saved.waitForExistence(timeout:10));saved.tap()
+        XCTAssertTrue(search.waitForExistence(timeout:8));search.tap();search.typeText("Portra 400")
+        XCTAssertTrue(portra.waitForExistence(timeout:8));XCTAssertTrue(portra.isSelected,"Applying saved look must restore the actual film selection")
+        portra.tap() // dismiss the keyboard, keeping the applied stock
+        let menu=app.buttons["comparison-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout:8));menu.tap()
+        let split=app.buttons["分割对照"].firstMatch
+        XCTAssertTrue(split.waitForExistence(timeout:8))
+        expectation(for:NSPredicate(format:"enabled == true"),evaluatedWith:split)
+        waitForExpectations(timeout:30);split.tap()
+        let slider=app.sliders["comparison-wipe-slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout:8));slider.adjust(toNormalizedSliderPosition:0.7)
+        let wipe=XCTAttachment(screenshot:XCUIScreen.main.screenshot());wipe.name="iPhone-native-photographic-comparison";wipe.lifetime = .keepAlways;add(wipe)
+    }
     @MainActor func testIPadPortraitLandscapeRetainsSelectedStock() throws{
         guard UIDevice.current.userInterfaceIdiom == .pad else {throw XCTSkip("iPad adaptive test")}
         let app=XCUIApplication()
@@ -106,11 +144,35 @@ final class StudioAdaptiveTests:XCTestCase {
             XCTFail("Real Files picker could not find the seeded verified Sony RAW")
             return
         }
-        selected.tap()
+        // The previous AX cell tap left the actual iPad Files modal
+        // visibly open, possibly because its midpoint was outside the thumbnail.
+        // Tap its thumbnail; if Files keeps a selection rather than opening
+        // it, use its visible Open/Choose action or double-click that item.
+        func pickerClosed(_ seconds:Double)->Bool{
+            XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:grid)],timeout:seconds) == .completed
+        }
+        selected.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24)).tap()
+        if !pickerClosed(5){
+            let choose=["Open","Choose","打开","选取"].map{app.buttons[$0]}.first{$0.exists && $0.isHittable && $0.isEnabled}
+            if let choose {choose.tap()}
+            else if selected.exists && selected.isHittable {
+                selected.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.24)).doubleTap()
+            }
+        }
+        guard pickerClosed(15) else{
+            let diagnostic=XCTAttachment(string:app.debugDescription);diagnostic.name="Actual-Files-modal-still-open";diagnostic.lifetime = .keepAlways;add(diagnostic)
+            let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name="Actual-Files-modal-still-open";screenshot.lifetime = .keepAlways;add(screenshot)
+            XCTFail("The system document picker did not complete selecting the RAW file")
+            return
+        }
         let receipt=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","SHA-256 250784580ea5")).firstMatch
-        XCTAssertTrue(receipt.waitForExistence(timeout:90),"Actual original RAW digest must be shown")
+        guard receipt.waitForExistence(timeout:90) else{
+            let diagnostic=XCTAttachment(string:app.debugDescription);diagnostic.name="Actual-RAW-import-result-hierarchy";diagnostic.lifetime = .keepAlways;add(diagnostic)
+            XCTFail("Actual original RAW digest must be shown after the Files picker dismissed")
+            return
+        }
         XCUIDevice.shared.orientation = .portrait
-        XCTAssertTrue(receipt.waitForExistence(timeout:12),"RAW document and receipt survive rotation")
+        guard receipt.waitForExistence(timeout:12) else{XCTFail("RAW document and receipt survive rotation");return}
         let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-real-RAW-from-system-Files";portrait.lifetime = .keepAlways;add(portrait)
         // This is a synthetic isolated simulator granted add-only permission
         // by CI where available. Never assume that permission on a real device.

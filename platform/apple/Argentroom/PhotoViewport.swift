@@ -6,6 +6,8 @@ struct PhotoViewport: UIViewRepresentable {
     let image: UIImage
     let identity: UUID
     let accessibilityTitle: String
+    var reference: UIImage? = nil
+    var splitFraction: Double = 0.5
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UIScrollView {
@@ -18,7 +20,9 @@ struct PhotoViewport: UIViewRepresentable {
         scroll.delegate=context.coordinator
         let view=context.coordinator.photo
         view.contentMode = .scaleAspectFit
+        view.clipsToBounds=true
         view.isAccessibilityElement=true;view.accessibilityTraits = .image
+        context.coordinator.installWipe()
         scroll.addSubview(view)
         context.coordinator.scroll=scroll
         scroll.boundsDidChange={ [weak coordinator=context.coordinator] in coordinator?.layout(reset:false) }
@@ -35,6 +39,20 @@ struct PhotoViewport: UIViewRepresentable {
         if !samePhoto || changedSize || c.photo.bounds.isEmpty {
             c.identity=identity;c.layout(reset:!samePhoto)
         }
+        c.updateWipe(reference:reference,fraction:splitFraction)
+    }
+    static func compatible(_ first:UIImage?,_ second:UIImage?)->Bool{
+        guard let a=first?.size,let b=second?.size,a.width>0,a.height>0,b.width>0,b.height>0 else{return false}
+        return abs((a.width/a.height)/(b.width/b.height)-1)<0.005
+    }
+    // Same image coordinates and zoom system; no bitmap compositing, no render
+    // call, no new encoded file merely for a comparison.
+    static func wipeGeometry(bounds:CGRect,fraction:Double,zoom:CGFloat)->(CGRect,CGRect){
+        let amount=CGFloat(fraction.isFinite ? min(1,max(0,fraction)):0.5)
+        let x=bounds.width*amount
+        let thickness=min(bounds.width,1/max(1,zoom))
+        return (CGRect(x:0,y:0,width:x,height:bounds.height),
+                CGRect(x:x-thickness/2,y:0,width:thickness,height:bounds.height))
     }
     private final class CanvasScrollView: UIScrollView {
         var boundsDidChange:(()->Void)?
@@ -49,8 +67,41 @@ struct PhotoViewport: UIViewRepresentable {
     final class Coordinator: NSObject,UIScrollViewDelegate {
         weak var scroll:UIScrollView?
         let photo=UIImageView()
+        private let referenceView=UIImageView()
+        private let referenceMask=CAShapeLayer()
+        private let divider=CALayer()
+        private var fraction=0.5
         var identity:UUID?
         private var changing=false
+        func installWipe(){
+            referenceView.contentMode = .scaleAspectFit
+            referenceView.isUserInteractionEnabled=false
+            referenceView.accessibilityElementsHidden=true
+            referenceView.layer.mask=referenceMask
+            referenceView.isHidden=true
+            divider.backgroundColor=UIColor.white.withAlphaComponent(0.88).cgColor
+            divider.isHidden=true
+            photo.addSubview(referenceView);photo.layer.addSublayer(divider)
+        }
+        func updateWipe(reference:UIImage?,fraction:Double){
+            self.fraction=fraction
+            let enabled=PhotoViewport.compatible(photo.image,reference)
+            referenceView.image=enabled ? reference:nil
+            referenceView.isHidden = !enabled
+            divider.isHidden = !enabled
+            updateWipeGeometry()
+        }
+        private func updateWipeGeometry(){
+            guard !referenceView.isHidden else{return}
+            let bounds=photo.bounds
+            let (left,line)=PhotoViewport.wipeGeometry(bounds:bounds,fraction:fraction,zoom:scroll?.zoomScale ?? 1)
+            CATransaction.begin();CATransaction.setDisableActions(true)
+            referenceView.frame=bounds
+            referenceMask.frame=referenceView.bounds
+            referenceMask.path=UIBezierPath(rect:left).cgPath
+            divider.frame=line
+            CATransaction.commit()
+        }
         func layout(reset:Bool){
             guard !changing,let s=scroll,let image=photo.image,s.bounds.width>0,s.bounds.height>0 else{return}
             changing=true;defer{changing=false}
@@ -72,6 +123,7 @@ struct PhotoViewport: UIViewRepresentable {
                 s.contentOffset=CGPoint(x:min(maxX,max(minX,normalized.x*s.contentSize.width-s.bounds.width/2)),
                                         y:min(maxY,max(minY,normalized.y*s.contentSize.height-s.bounds.height/2)))
             }else{s.contentOffset=CGPoint(x:-s.contentInset.left,y:-s.contentInset.top)}
+            updateWipeGeometry()
         }
         private func centeredInsets(_ s:UIScrollView)->UIEdgeInsets{
             let x=max(0,(s.bounds.width-s.contentSize.width)/2)
@@ -80,7 +132,7 @@ struct PhotoViewport: UIViewRepresentable {
         }
         func viewForZooming(in scrollView:UIScrollView)->UIView?{photo}
         func scrollViewDidZoom(_ scrollView:UIScrollView){
-            if !changing{scrollView.contentInset=centeredInsets(scrollView)}
+            if !changing{scrollView.contentInset=centeredInsets(scrollView);updateWipeGeometry()}
         }
         @objc func zoomTap(_ recognizer:UITapGestureRecognizer){
             guard let s=scroll else{return}

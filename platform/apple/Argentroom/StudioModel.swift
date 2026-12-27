@@ -40,6 +40,10 @@ final class StudioModel: ObservableObject {
     }}
     @Published private(set) var films:[FilmStock] = []
     @Published private(set) var papers:[FilmStock] = []
+    @Published private(set) var looks:[StudioLook]=[]
+    @Published private(set) var lookError:String?
+    @Published private(set) var lookStoreWritable=true
+    private let lookStore:StudioLookStore
     @Published private(set) var canUndo=false
     @Published private(set) var canRedo=false
     private var undoStack:[Recipe]=[]
@@ -52,6 +56,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var status="准备暗房"
     @Published private(set) var busy=false
     @Published private(set) var exporting=false
+    @Published private(set) var exportCommitting=false
     @Published private(set) var importingRaw=false
     @Published var error: String?
     private var sourceData: Data?
@@ -70,7 +75,10 @@ final class StudioModel: ObservableObject {
     var canExport:Bool{proxy != nil && !exporting && !importingRaw}
     var hasPhoto:Bool{proxy != nil}
 
-    init(bundle:Bundle = .main) {
+    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore()) {
+        self.lookStore=lookStore
+        do{looks=try lookStore.load()}
+        catch{lookError=error.localizedDescription;lookStoreWritable=false}
         do {
             guard let assets=bundle.resourceURL?.appendingPathComponent("spektra",isDirectory:true),
                   FileManager.default.fileExists(atPath:assets.path) else { throw StudioError.missingAssets }
@@ -101,6 +109,47 @@ final class StudioModel: ObservableObject {
             next.paperID=""
         }
         recipe=next
+    }
+    private func validateLookRecipe(_ candidate:Recipe)throws{
+        try StudioLookStore.validate(candidate)
+        guard let film=films.first(where:{$0.id==candidate.film}) else{throw StudioLookError.invalidRecipe}
+        if !candidate.paperID.isEmpty {
+            guard !film.positive,
+                  let paper=papers.first(where:{$0.id==candidate.paperID}),
+                  !film.monochrome || paper.monochrome else{throw StudioLookError.invalidRecipe}
+        }
+    }
+    @discardableResult func saveLook(_ input:String)->Bool{
+        guard !exporting,lookStoreWritable else{return false}
+        do{
+            let name=try StudioLookStore.cleanedName(input)
+            try validateLookRecipe(recipe)
+            let item=StudioLook(id:UUID(),name:name,recipe:recipe,created:Date())
+            looks=try lookStore.mutate{current in
+                guard !current.contains(where:{StudioLookStore.nameKey($0.name)==StudioLookStore.nameKey(name)})
+                else{throw StudioLookError.duplicate}
+                return [item]+current
+            }
+            lookError=nil;return true
+        }catch{lookError=error.localizedDescription;return false}
+    }
+    @discardableResult func applyLook(_ id:UUID)->Bool{
+        guard !exporting,let item=looks.first(where:{$0.id==id}) else{return false}
+        do{
+            try validateLookRecipe(item.recipe)
+            endAdjustment();recipe=item.recipe;lookError=nil;return true
+        }catch{lookError=error.localizedDescription;return false}
+    }
+    func removeLook(_ id:UUID){
+        guard !exporting,lookStoreWritable,looks.contains(where:{$0.id==id}) else{return}
+        do{
+            looks=try lookStore.mutate{current in current.filter{$0.id != id}}
+            lookError=nil
+        }catch{lookError=error.localizedDescription}
+    }
+    func refreshLooks(){
+        do{looks=try lookStore.load();lookError=nil;lookStoreWritable=true}
+        catch{lookError=error.localizedDescription;lookStoreWritable=false}
     }
     private func refreshHistory(){canUndo = !undoStack.isEmpty;canRedo = !redoStack.isEmpty}
     private func pushHistory(_ prior:Recipe){
@@ -258,7 +307,7 @@ final class StudioModel: ObservableObject {
         guard canExport,let renderer else{return}
         previewTask?.cancel()
         let data=sourceData;let demo=sample;let target=recipe;let raw=rawDocument
-        exporting=true;busy=true;status="读取出片尺寸"
+        exporting=true;exportCommitting=false;busy=true;status="读取出片尺寸"
         exportTask=Task {
             do {
                 let result:Raster
@@ -279,20 +328,25 @@ final class StudioModel: ObservableObject {
                     result=try await renderer.render(r,recipe:target)
                 }
                 try Task.checkCancellation()
+                status="系统 JPEG 编码 · \(result.width) × \(result.height)"
                 let jpeg=try await cancellableWork{try result.jpeg()}
                 try Task.checkCancellation()
+                status="等待系统相册授权"
                 let access=await PHPhotoLibrary.requestAuthorization(for:.addOnly)
                 guard access == .authorized || access == .limited else{throw StudioError.photosDenied}
                 try Task.checkCancellation()
-                status="保存新照片"
+                // PhotoKit commits a new external asset. Once started, a
+                // Cancel button cannot honestly promise to undo the transaction.
+                exportCommitting=true
+                status="写入系统相册"
                 try await PHPhotoLibrary.shared().performChanges {
                     PHAssetCreationRequest.forAsset().addResource(with:.photo,data:jpeg,options:nil)
                 }
-                exporting=false;busy=false;status="已保存 \(result.width) × \(result.height) 到相册"
+                exporting=false;exportCommitting=false;busy=false;status="已保存 \(result.width) × \(result.height) 到相册"
             } catch is CancellationError {
-                exporting=false;busy=false;status="已取消出片"
+                exporting=false;exportCommitting=false;busy=false;status="已取消出片"
             } catch {
-                exporting=false;busy=false;status="出片失败";self.error=error.localizedDescription
+                exporting=false;exportCommitting=false;busy=false;status="出片失败";self.error=error.localizedDescription
             }
         }
     }
@@ -303,6 +357,6 @@ final class StudioModel: ObservableObject {
         rawProxy=nil
     }
     func cancel() {
-        if exporting { exportTask?.cancel() } else { loadTask?.cancel(); previewTask?.cancel();importingRaw=false;revision=UUID();busy=false;status="已暂停显影" }
+        if exporting { if !exportCommitting { exportTask?.cancel() } } else { loadTask?.cancel(); previewTask?.cancel();importingRaw=false;revision=UUID();busy=false;status="已暂停显影" }
     }
 }

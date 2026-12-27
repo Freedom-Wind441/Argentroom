@@ -337,9 +337,10 @@ export class NativeStudio {
     return await native.renderRgba(raster.rgba, raster.width, raster.height, recipe);
   }
   cancel(): void { native.cancel(); }
-  async saveToGallery(result: RenderResult): Promise<void> {
+  async saveToGallery(result: RenderResult, onStage: (stage: string) => void): Promise<void> {
     // Real OS encoder and user-authorised album creation dialog, no broad
     // read/write photo permission or automatic publication.
+    onStage('系统 JPEG 编码');
     const pixel = await this.toPixel({ rgba: result.rgba, width: result.width, height: result.height });
     const packer = image.createImagePacker();
     let path = this.context.tempDir + '/Argentroom-' + util.generateRandomUUID() + '.jpg';
@@ -351,11 +352,13 @@ export class NativeStudio {
       if (encodedLength <= 0) { throw new Error('系统 JPEG 编码未生成数据'); }
       const srcUri = fileUri.getUriFromPath(path);
       const helper = photoAccessHelper.getPhotoAccessHelper(this.context);
+      onStage('等待系统相册授权');
       let destination = await helper.showAssetsCreationDialog([srcUri], [{
         title: 'Argentroom-' + Date.now(), fileNameExtension: 'jpg',
         photoType: photoAccessHelper.PhotoType.IMAGE, subtype: photoAccessHelper.PhotoSubtype.DEFAULT
       }]);
       if (destination.length !== 1) { throw new Error('未授权保存到相册'); }
+      onStage('写入相册 · 校验实际文件长度');
       const encoded = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
       try {
         const out = fileIo.openSync(destination[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);

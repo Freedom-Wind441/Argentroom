@@ -14,7 +14,10 @@ struct StudioView:View {
     @State private var photo:PhotosPickerItem?
     @State private var importing=false
     @State private var camera=false
+    @State private var showLooks=false
     @State private var comparing=false
+    @State private var splitComparing=false
+    @State private var splitFraction=0.5
     @State private var findFilm=""
     @State private var maxPixels=12_000_000
     @State private var request=UUID()
@@ -30,6 +33,8 @@ struct StudioView:View {
     private let accent=Color(red:0.96,green:0.71,blue:0.39)
     private let dark=Color(red:0.055,green:0.053,blue:0.052)
 
+    private var canSplitCompare:Bool{PhotoViewport.compatible(studio.original,studio.developed)}
+    private func resetComparison(){comparing=false;splitComparing=false;splitFraction=0.5}
     private var stocks:[FilmStock]{
         let q=findFilm.trimmingCharacters(in:.whitespacesAndNewlines)
         if q.isEmpty{return studio.films}
@@ -113,10 +118,11 @@ struct StudioView:View {
                 }
             }
             .fileImporter(isPresented:$importing,allowedContentTypes:[.image,.rawImage,.data]){result in
-                do{let url=try result.get();request=UUID();comparing=false;studio.openFile(url)}
+                do{let url=try result.get();request=UUID();resetComparison();studio.openFile(url)}
                 catch{studio.error=error.localizedDescription}
             }
-            .fullScreenCover(isPresented:$camera){NativeCamera{url in comparing=false;studio.openFile(url)}}
+            .fullScreenCover(isPresented:$camera){NativeCamera{url in resetComparison();studio.openFile(url)}}
+            .sheet(isPresented:$showLooks){StudioLooksSheet(studio:studio).presentationDetents([.large]).presentationDragIndicator(.visible)}
             .onChange(of:photo){_,item in
                 guard let item else{return}
                 let token=UUID();request=token
@@ -124,13 +130,13 @@ struct StudioView:View {
                 // representation by accident. Ask for the selected original
                 // PhotoKit resource; fall back to Files, never embedded JPEG.
                 if item.supportedContentTypes.contains(where:{$0.conforms(to:.rawImage)}) {
-                    if let id=item.itemIdentifier{comparing=false;studio.openPhotoRaw(id)}
+                    if let id=item.itemIdentifier{resetComparison();studio.openPhotoRaw(id)}
                     else{studio.error="此相册资源包含 RAW，请从“文件”选择原始 RAW 文件以保留传感器数据。"}
                     return
                 }
                 Task{
                     do { if let data=try await item.loadTransferable(type:Data.self),request==token {
-                        comparing=false;studio.open(data)
+                        resetComparison();studio.open(data)
                     }}
                     catch{if request==token{studio.error=error.localizedDescription}}
                 }
@@ -182,18 +188,33 @@ struct StudioView:View {
                         }label:{Image(systemName:"clock.arrow.circlepath").frame(minWidth:44,minHeight:44)}
                             .accessibilityLabel("显影历史").disabled(studio.exporting)
                     }
-                    Button{comparing.toggle()}label:{
-                        Label(comparing ? (studio.isRaw ? "线性参考":"原片"):"显影",systemImage:comparing ? "photo":"circle.lefthalf.filled")
+                    Menu{
+                        Button{
+                            comparing=false;splitComparing=false
+                        }label:{Label("显影结果",systemImage:!comparing && !splitComparing ? "checkmark":"photo")}
+                        Button{
+                            comparing=true;splitComparing=false
+                        }label:{Label(studio.isRaw ? "线性参考":"原片",systemImage:comparing ? "checkmark":"photo")}
+                        Button{
+                            comparing=false;splitComparing=true
+                        }label:{Label("分割对照",systemImage:splitComparing ? "checkmark":"rectangle.split.2x1")}.disabled(!canSplitCompare)
+                        Button("切换显影与输入参考"){comparing.toggle();splitComparing=false}
+                            .keyboardShortcut("b",modifiers:.command)
+                    }label:{
+                        Label(splitComparing ? "对照":(comparing ? (studio.isRaw ? "线性参考":"原片"):"显影"),
+                              systemImage:splitComparing ? "rectangle.split.2x1":(comparing ? "photo":"circle.lefthalf.filled"))
                             .font(.caption.weight(.medium))
-                    }.buttonStyle(.bordered).keyboardShortcut("b",modifiers:.command)
-                    .accessibilityLabel(comparing ? "切换到显影照片":"切换至输入参考")
+                    }.buttonStyle(.bordered)
+                    .accessibilityLabel("照片显示方式").accessibilityIdentifier("comparison-menu")
                 }
             }
             ZStack {
                 RoundedRectangle(cornerRadius:24).fill(Color.black)
                 if let image=(comparing ? studio.original:studio.developed ?? studio.original) {
                     PhotoViewport(image:image,identity:studio.photoIdentity,
-                        accessibilityTitle:comparing ? (studio.isRaw ? "实际线性 RAW 参考":"输入照片"):"实际光谱显影预览")
+                        accessibilityTitle:splitComparing && canSplitCompare ? "左侧输入参考，右侧光谱显影" :
+                            (comparing ? (studio.isRaw ? "实际线性 RAW 参考":"输入照片"):"实际光谱显影预览"),
+                        reference:splitComparing && canSplitCompare ? studio.original:nil,splitFraction:splitFraction)
                         .clipped()
                 } else {
                     VStack(spacing:15){
@@ -212,12 +233,21 @@ struct StudioView:View {
             }.clipShape(RoundedRectangle(cornerRadius:24))
                 .overlay(RoundedRectangle(cornerRadius:24).strokeBorder(.white.opacity(0.08),lineWidth:0.7))
                 .animation(reduceMotion ? nil:.easeInOut(duration:0.2),value:comparing)
+            if splitComparing && canSplitCompare {
+                HStack(spacing:10){
+                    Text(studio.isRaw ? "线性参考":"原片").font(.caption2).foregroundStyle(.secondary)
+                    Slider(value:$splitFraction,in:0...1).accessibilityLabel("分割对照位置")
+                        .accessibilityIdentifier("comparison-wipe-slider")
+                        .accessibilityValue("\(Int(splitFraction*100))%")
+                    Text("光谱显影").font(.caption2).foregroundStyle(accent)
+                }.padding(.horizontal,8)
+            }
             VStack(alignment:.leading,spacing:5){
                 HStack{
                     Circle().fill(studio.busy ? accent:.green).frame(width:6,height:6).accessibilityHidden(true)
                     Text(studio.status).font(.caption.monospacedDigit()).lineLimit(3)
                     Spacer()
-                    if studio.busy{ProgressView().controlSize(.small);Button("取消"){studio.cancel()}.font(.caption)}
+                    if studio.busy{ProgressView().controlSize(.small);if !studio.exportCommitting{Button("取消"){studio.cancel()}.font(.caption)}}
                 }
                 Text(studio.dimensions).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 if !studio.sourceReceipt.isEmpty{
@@ -259,7 +289,12 @@ struct StudioView:View {
     private var filmHeading:some View{
         HStack{
             Text("胶片库").font(.headline)
-            Spacer();Text("\(stocks.count) STOCKS").font(.caption2.monospaced()).foregroundStyle(accent)
+            Spacer()
+            Text("\(stocks.count) STOCKS").font(.caption2.monospaced()).foregroundStyle(accent)
+            Button{searchingFilm=false;showLooks=true}label:{
+                Image(systemName:"bookmark").font(.system(size:19,weight:.medium)).frame(minWidth:44,minHeight:44)
+            }.buttonStyle(DarkroomPressStyle()).accessibilityLabel("我的配方")
+                .accessibilityIdentifier("open-personal-looks").disabled(studio.exporting)
         }
     }
     private var filmRail:some View {

@@ -5,7 +5,12 @@ real ARM64 HarmonyOS, not an Android APK or a WebView. The app sources include
 the system file/photo/camera picker, private original SHA preservation, actual
 shared LibRaw scene-linear render with cached proxy, actual SDR decoder and
 album-save authorization. Phone and tablet layout responds to view width; the
-same editing state stays in the page. No broad gallery/camera/network permissions.
+same editing state stays in the page. The export dock opens a separate settings
+sheet with Fast/Exact and a real pixel ceiling; it performs no write until the
+user presses Save. Encoder, platform confirmation and file-write feedback are
+actual operation stages, not a fabricated percent. No broad
+gallery/camera/network permissions. These ArkUI changes still require SDK/device
+validation.
 
 **Status:** host C++ + standard N-API path actually compiled and executed with
 a real Sony A7 III RAW, two SDR film renders, full decode, cancellation,

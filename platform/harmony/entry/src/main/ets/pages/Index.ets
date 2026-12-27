@@ -11,6 +11,7 @@ struct Index {
   @State private ready: boolean = false;
   @State private busy: boolean = false;
   @State private exporting: boolean = false;
+  @State private exportCommitting: boolean = false;
   @State private importing: boolean = false;
   @State private comparing: boolean = false;
   @State private width: number = 390;
@@ -232,25 +233,38 @@ struct Index {
     const doc = this.document; const service = this.studio;
     if (!this.active || !doc || !service || this.exporting || this.importing) { return; }
     const lifetime = this.lifecycle; const token = ++this.revision;
-    this.exporting = true; this.busy = true;
+    this.exporting = true; this.exportCommitting = false; this.busy = true;
     service.cancel();
     if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     try {
       this.status = doc.raw ? 'LibRaw · 完整解码（非代理）' : '读取完整出片尺寸';
       const result = await service.render(doc, undefined, false, this.cap, this.recipe(), false);
       if (!this.active || token !== this.revision) { return; }
-      this.status = '等待保存确认 · ' + result.width + ' × ' + result.height;
-      await service.saveToGallery(result);
+      // Once the platform encoder and user-authorised album transaction begin,
+      // do not pretend cancellation can roll back a committed external photo.
+      this.exportCommitting = true;
+      await service.saveToGallery(result, (stage: string) => {
+        if (this.active && lifetime === this.lifecycle) {
+          this.status = stage + ' · ' + result.width + ' × ' + result.height;
+        }
+      });
       if (this.active && lifetime === this.lifecycle) { this.status = '已保存到相册 · ' + result.width + ' × ' + result.height; }
     } catch (e) {
-      if (this.active && lifetime === this.lifecycle) { this.status = '出片未完成：' + String(e); }
-    } finally { if (this.active && lifetime === this.lifecycle) { this.exporting = false; this.busy = false; } }
+      if (this.active && lifetime === this.lifecycle && token === this.revision) { this.status = '出片未完成：' + String(e); }
+    } finally {
+      if (this.active && lifetime === this.lifecycle) {
+        if (token !== this.revision && !this.exportCommitting) { this.status = '已取消出片'; }
+        this.exporting = false; this.exportCommitting = false; this.busy = false;
+      }
+    }
   }
   private abort(): void {
+    if (this.exportCommitting) { return; }
     this.revision++;
     if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     this.studio?.cancel();
-    if (!this.exporting) { this.busy = false; this.status = '已暂停显影'; }
+    if (this.exporting) { this.status = '正在停止出片'; }
+    else { this.busy = false; this.status = '已暂停显影'; }
   }
   @Builder
   private Canvas() {
@@ -318,7 +332,7 @@ struct Index {
         Row({ space: 10 }) {
           if (this.busy) { LoadingProgress().width(20).height(20).color(this.accent); }
           Text(this.status).fontSize(12).fontColor('#F4F0EA').layoutWeight(1).maxLines(3)
-          if (this.busy) { Button('取消').fontSize(12).backgroundColor('#35302B').onClick(() => this.abort()); }
+          if (this.busy && !this.exportCommitting) { Button('取消').fontSize(12).backgroundColor('#35302B').onClick(() => this.abort()); }
         }.width('100%')
         if (this.sourceName.length > 0) { Text(this.sourceName).fontSize(11).fontColor('#BBB5AB').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }); }
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
@@ -433,12 +447,30 @@ struct Index {
           Toggle({ type: ToggleType.Switch, isOn: this.grain }).selectedColor(this.accent)
             .onChange((v: boolean) => { this.grain = v; this.schedule(); })
         }
+      }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
+    }.width('100%').height('100%').scrollBar(BarState.Auto).backgroundColor(this.card).borderRadius(23).enabled(!this.exporting)
+  }
+  @Builder
+  private ExportPanel() {
+    Scroll() {
+      Column({ space: 15 }) {
+        Row() {
+          Text('出片').fontSize(17).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
+          Blank()
+          Text('PRINT').fontSize(10).fontColor(this.accent).letterSpacing(2)
+        }
+        Text('显影模式').fontSize(13).fontColor('#D5CFC5')
         Row({ space: 8 }) {
           Button('快速').layoutWeight(1).fontColor(this.fast ? '#211A13' : '#F4F0EA')
-            .backgroundColor(this.fast ? this.accent : '#35302B').onClick(() => { this.fast = true; this.schedule(); })
+            .backgroundColor(this.fast ? this.accent : '#35302B')
+            .accessibilityText(this.fast ? '快速显影，已选择' : '快速显影')
+            .onClick(() => { this.fast = true; this.schedule(); })
           Button('精确').layoutWeight(1).fontColor(!this.fast ? '#211A13' : '#F4F0EA')
-            .backgroundColor(!this.fast ? this.accent : '#35302B').onClick(() => { this.fast = false; this.schedule(); })
+            .backgroundColor(!this.fast ? this.accent : '#35302B')
+            .accessibilityText(!this.fast ? '精确显影，已选择' : '精确显影')
+            .onClick(() => { this.fast = false; this.schedule(); })
         }
+        Text('输出像素上限 · 不插值').fontSize(13).fontColor('#D5CFC5')
         Row({ space: 6 }) {
           ForEach([3_000_000,6_000_000,12_000_000], (n: number) => {
             Button((n / 1_000_000) + ' MP').fontSize(11).layoutWeight(1)
@@ -446,10 +478,13 @@ struct Index {
               .backgroundColor(this.cap === n ? this.accent : '#35302B').onClick(() => { this.cap = n; })
           }, (n: number) => String(n))
         }
-        Text('本地 C++ 光谱引擎 · LibRaw · SDR 出片。原始照片离线保存，无像素插值放大。')
+        Text('本地 C++ 光谱引擎 · LibRaw · 完整原始文件解码。出片尺寸不超过真实像素。')
           .fontSize(12).fontColor('#AAA49B')
+        Button('保存到系统相册').width('100%').height(48).backgroundColor(this.accent).fontColor('#211A13')
+          .enabled((this.original !== undefined || this.developed !== undefined) && !this.exporting && !this.importing)
+          .onClick(() => this.exportPhoto())
       }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
-    }.scrollBar(BarState.Auto).backgroundColor(this.card).borderRadius(23).enabled(!this.exporting)
+    }.width('100%').height('100%').scrollBar(BarState.Auto).backgroundColor(this.card).borderRadius(23).enabled(!this.exporting)
   }
   build() {
     Column({ space: 12 }) {
@@ -469,7 +504,7 @@ struct Index {
           Column() { this.Canvas(); }.layoutWeight(1).height('100%')
           Column({ space: 10 }) {
             if (this.width <= 1040) { this.Shelf(false); }
-            this.Inspector()
+            Column() { if (this.panel === 2) { this.ExportPanel(); } else { this.Inspector(); } }.layoutWeight(1).width('100%')
           }.width(Math.min(328, this.width * 0.42)).height('100%')
         }.layoutWeight(1).width('100%')
       } else {
@@ -478,7 +513,8 @@ struct Index {
             Column() { this.Canvas(); }.layoutWeight(1).width('100%')
           }
           if (this.panel === 0) { this.Shelf(this.filmSearching); }
-          else { this.Inspector().height(Math.max(176, this.height * 0.31)); }
+          else if (this.panel === 1) { Column() { this.Inspector(); }.height(Math.max(176, this.height * 0.31)).width('100%'); }
+          else { Column() { this.ExportPanel(); }.height(Math.max(200, this.height * 0.40)).width('100%'); }
         }.layoutWeight(1).width('100%')
       }
       // Native floating surface, not an image of a navigation bar.
@@ -488,9 +524,9 @@ struct Index {
           .backgroundColor('#292620').height(48).onClick(() => { this.panel = 0; })
         Button('显影').layoutWeight(1).fontColor(this.panel === 1 ? this.accent : '#F4F0EA')
           .backgroundColor('#292620').height(48).onClick(() => { this.panel = 1; })
-        Button('出片').layoutWeight(1).backgroundColor(this.accent).fontColor('#211A13').height(48)
-          .enabled((this.original !== undefined || this.developed !== undefined) && !this.exporting && !this.importing)
-          .onClick(() => this.exportPhoto())
+        Button('出片').layoutWeight(1).fontColor(this.panel === 2 ? this.accent : '#F4F0EA')
+          .backgroundColor('#292620').height(48).onClick(() => { this.panel = 2; })
+          .accessibilityText(this.panel === 2 ? '出片面板，已选择' : '出片面板')
       }.padding(7).backgroundColor(this.glass ? '#BC211F1C' : '#FF211F1C')
         .backgroundBlurStyle(this.glass ? BlurStyle.Thin : BlurStyle.NONE)
         .borderRadius(28).width('100%')
