@@ -61,13 +61,29 @@ data class ExportOptions(
      * frame as well would stack a second border around it (C05). Only one frame is ever exported.
      */
     fun effectiveBorder(engineFilmEdge: Boolean = false): FilmBorder =
-        if (engineFilmEdge || format.isHighBitDepth() || format == ExportFormat.SCENE_LINEAR_TIFF) FilmBorder.NONE
+        if (engineFilmEdge || !carriesFrame) FilmBorder.NONE
         else border
+
+    /**
+     * Whether this format can carry a post-engine frame at all. This is the single source of
+     * truth for "the frame is a future setting, not part of this output" (review 1.4.6 #1):
+     * the export writer, the edge desk's delivery proof and its wording all ask this.
+     */
+    val carriesFrame: Boolean
+        get() = !format.isHighBitDepth() && format != ExportFormat.SCENE_LINEAR_TIFF
 
     /** The whole frame this export paints: [effectiveBorder] with its [frame] look, or none. */
     fun effectiveFrame(engineFilmEdge: Boolean = false): FrameSpec =
-        if (engineFilmEdge || format.isHighBitDepth() || format == ExportFormat.SCENE_LINEAR_TIFF) FrameSpec.NONE
+        if (engineFilmEdge || !carriesFrame) FrameSpec.NONE
         else FrameSpec(border, frame)
+
+    /**
+     * The frame this export will actually paint once inheritance is resolved: the saved choice
+     * (own or [global]) passed through the format and film-edge rules. Never written back, so a
+     * PNG16 detour leaves the saved paper intact and switching back to JPEG restores it.
+     */
+    fun effectiveFrame(global: FrameSpec, engineFilmEdge: Boolean = false): FrameSpec =
+        resolveFrameDefault(global).effectiveFrame(engineFilmEdge)
 
     /** The frame as chosen, whether or not this format can carry it (the Frame tab edits this). */
     val frameSpec: FrameSpec get() = FrameSpec(border, frame)

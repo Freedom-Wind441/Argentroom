@@ -34,6 +34,28 @@ class ExportOptionsTest {
         assertEquals(FrameSpec.NONE, inherited.withFrame(FrameSpec.NONE).resolveFrameDefault(global).effectiveFrame())
     }
 
+    /** Review 1.4.6 #1: the saved frame survives a high-bit-depth detour, and only the effective frame is shown. */
+    @Test
+    fun highBitDepthFormatsCarryNoFrameButKeepTheSavedChoice() {
+        val global = FrameSpec(FilmBorder.PRINT_WHITE, FrameLook())
+        val own = FrameSpec(FilmBorder.STRIP_135, FrameLook())
+        for (format in listOf(ExportFormat.PNG16, ExportFormat.TIFF, ExportFormat.SCENE_LINEAR_TIFF)) {
+            val inherited = opts(format).copy(useGlobalFrame = true)
+            val custom = opts(format).withFrame(own)
+            assertTrue("$format carries no frame", !inherited.carriesFrame)
+            assertEquals(FrameSpec.NONE, inherited.effectiveFrame(global))
+            assertEquals(FrameSpec.NONE, custom.effectiveFrame(global))
+            // The stored choice is untouched, so switching back to JPEG restores it.
+            assertEquals(own, custom.frameSpec)
+            assertEquals(own, custom.copy(format = ExportFormat.JPEG).effectiveFrame(global))
+            assertEquals(global, inherited.copy(format = ExportFormat.JPEG).effectiveFrame(global))
+        }
+        assertTrue(opts(ExportFormat.JPEG).carriesFrame)
+        assertTrue(opts(ExportFormat.PNG).carriesFrame)
+        // A physical film edge still outranks the paper on a frame-carrying format.
+        assertEquals(FrameSpec.NONE, opts().withFrame(own).effectiveFrame(global, engineFilmEdge = true))
+    }
+
     @Test
     fun scaledDimensions_doesNotEnlarge() {
         assertEquals(1000 to 800, scaledDimensions(1000, 800, 2000))

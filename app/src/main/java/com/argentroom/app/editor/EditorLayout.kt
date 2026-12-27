@@ -19,12 +19,28 @@ import androidx.window.core.layout.computeWindowSizeClass
 internal fun cropJustOpened(previouslyOpen: Boolean, nowOpen: Boolean): Boolean =
     nowOpen && !previouslyOpen
 
-/** Phone-layout stage seed for a restored tool cursor: a checkpointed Crop reopens 构图. */
-internal fun restoredSpStageId(tool: EditorToolState?): String? =
-    if (tool?.overlay == EditorOverlayTool.CROP) SpStage.GEOMETRY.id else null
+/**
+ * Phone-layout stage seed for a restored tool cursor. A checkpointed Crop reopens 构图, and a
+ * checkpointed FRAME category reopens the 片边 stage: since 1.4.6 the edge desk lives in the
+ * bottom dock, so a session written either by 1.4.6 (which projects 片边 onto
+ * `activeCategory = FRAME`) or by an older build must not land in the retired tools drawer
+ * (review 1.4.6 #4). The persisted format is unchanged; only its reading is migrated.
+ */
+internal fun restoredSpStageId(tool: EditorToolState?): String? = when {
+    tool?.overlay == EditorOverlayTool.CROP -> SpStage.GEOMETRY.id
+    tool?.category == Category.FRAME -> SpStage.FILM_EDGE.id
+    else -> null
+}
 
-/** Phone-layout tool seed for a restored tool cursor: the checkpointed category, if any. */
-internal fun restoredSpToolName(tool: EditorToolState?): String? = tool?.category?.name
+/** Categories that are stages in the phone dock rather than rows in the 更多工具 drawer. */
+private fun Category.isPhoneDockStage(): Boolean = this == Category.FRAME
+
+/** Phone-layout tool seed for a restored tool cursor: the checkpointed drawer tool, if any. */
+internal fun restoredSpToolName(tool: EditorToolState?): String? =
+    tool?.category?.takeUnless { it.isPhoneDockStage() }?.name
+
+/** Whether the restored cursor reopens the 更多工具 drawer (never for a dock stage). */
+internal fun restoredSpToolsOpen(tool: EditorToolState?): Boolean = restoredSpToolName(tool) != null
 
 /** Where the editor hosts the open tool panel. */
 internal enum class EditorPaneMode {

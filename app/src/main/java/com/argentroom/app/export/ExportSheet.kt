@@ -784,10 +784,14 @@ internal fun FilmBorderSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!globalFrame.isNone) {
-                if (!librarySelection) OutputFrameProof(previewBitmap, globalFrame, caption)
-                else {
+                // Review 1.4.6 #1: the delivery proof shows what THIS output gets, which the
+                // format decides. A saved frame the format cannot carry is a future setting.
+                if (!librarySelection) {
+                    if (options.carriesFrame) OutputFrameProof(previewBitmap, globalFrame, caption)
+                    else FutureFrameNote(options.format)
+                } else {
                     SampleFrameControls(globalFrame, onChange = null)
-                    BorderOutputNote()
+                    if (options.carriesFrame) BorderOutputNote() else FutureFrameNote(options.format)
                 }
             }
             return
@@ -797,7 +801,9 @@ internal fun FilmBorderSection(
         // A library selection can contain many independent crops and captions.
         // Do not open a user's first photo or imply all copies will be identical.
         SampleFrameControls(options.frameSpec) { onOptionsChange(options.withFrame(it)) }
-        if (!options.frameSpec.isNone) BorderOutputNote()
+        if (!options.frameSpec.isNone) {
+            if (options.carriesFrame) BorderOutputNote() else FutureFrameNote(options.format)
+        }
         return
     }
     // Single-photo controls are mounted by the editor only.
@@ -805,11 +811,41 @@ internal fun FilmBorderSection(
         spec = options.frameSpec,
         onChange = { onOptionsChange(options.withFrame(it)) },
         preview = previewBitmap,
-        frameless = options.effectiveFrame().isNone && !options.frameSpec.isNone,
+        frameless = !options.carriesFrame && !options.frameSpec.isNone,
         caption = caption,
         captionKnown = true,
     )
-    if (!options.frameSpec.isNone) OutputFrameProof(previewBitmap, options.frameSpec, caption)
+    // Never paint the saved frame as "the output" when the writer will force FrameSpec.NONE:
+    // that showed both the frameless notice and a framed proof at once (review 1.4.6 #1).
+    if (!options.frameSpec.isNone) {
+        if (options.carriesFrame) OutputFrameProof(previewBitmap, options.frameSpec, caption)
+        else FutureFrameNote(options.format)
+    }
+}
+
+/**
+ * The saved frame is kept but not part of this output. Worded as a future setting, never as a
+ * preview, so a PNG16 or scene-linear export cannot look framed before it is written.
+ */
+@Composable
+private fun FutureFrameNote(format: ExportFormat) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.fillMaxWidth().spControlId("ar_export_frame_future"),
+    ) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                stringResource(R.string.frame_future_title),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                stringResource(R.string.frame_future_body, stringResource(format.labelRes())),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable

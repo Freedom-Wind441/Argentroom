@@ -38,6 +38,21 @@ class EditorSessionTest {
     @get:Rule
     val temporary = TemporaryFolder()
 
+    /** Review 1.4.6 #4: a checkpointed FRAME cursor reopens the 片边 dock stage, never the drawer. */
+    @Test
+    fun restoredFrameCursorReopensFilmEdgeStageNotToolsDrawer() {
+        val frame = EditorToolState(Category.FRAME, EditorOverlayTool.NONE, 0)
+        assertEquals("filmEdge", restoredSpStageId(frame))
+        assertEquals(null, restoredSpToolName(frame))
+        assertFalse(restoredSpToolsOpen(frame))
+        // A real drawer tool still reopens the drawer on that tool.
+        val grain = EditorToolState(Category.GRAIN, EditorOverlayTool.NONE, 0)
+        assertEquals(null, restoredSpStageId(grain))
+        assertEquals(Category.GRAIN.name, restoredSpToolName(grain))
+        assertTrue(restoredSpToolsOpen(grain))
+        assertFalse(restoredSpToolsOpen(null))
+    }
+
     @Test
     fun restoredToolSeedsPhoneLayoutAndCropOpenTransition() {
         val tool = EditorToolState(Category.INPUT, EditorOverlayTool.CROP, 2)

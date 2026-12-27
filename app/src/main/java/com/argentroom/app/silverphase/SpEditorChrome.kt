@@ -455,6 +455,12 @@ internal fun SpPhoneEditorBody(
     quickActions: SpQuickActions? = null,
     onMenuOrigin: (SpOrigin) -> Unit = {},
     onExportOrigin: (SpOrigin) -> Unit = {},
+    /**
+     * Review 1.4.6 #2: a stage that edits more than one kind of data (片边 owns both the engine's
+     * physical rebate and the per-photo paper override) names each reset it offers, so the menu
+     * says exactly what it restores. null keeps the single "Reset This Stage" item.
+     */
+    stageResetItems: (SpStage) -> List<SpMenuItem>? = { null },
 ) {
     SpText.bind(LocalContext.current.resources)
     val simple = LocalEditorWorkspace.current?.simple == true
@@ -673,7 +679,11 @@ internal fun SpPhoneEditorBody(
                                             modifier = Modifier.spOriginOf({ actionsOrigin = it }),
                                         ) {
                                             actionsOrigin?.let { o ->
-                                                overlay.showMenu(o, listOf(SpMenuItem(spS(R.string.sp_reset_this_stage)) { onResetStage(shownStage) }))
+                                                overlay.showMenu(
+                                                    o,
+                                                    stageResetItems(shownStage)
+                                                        ?: listOf(SpMenuItem(spS(R.string.sp_reset_this_stage)) { onResetStage(shownStage) }),
+                                                )
                                             }
                                         }
                                     }

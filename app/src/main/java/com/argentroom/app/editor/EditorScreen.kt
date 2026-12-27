@@ -519,6 +519,9 @@ internal fun EditorScreen(
     val snackbarHost = screen.snackbarHost
     val recipeRepo = remember(ctx) { ctx.appContainer.recipes }
     val recipeKey = remember(sourceUri) { Recipes.keyFor(sourceUri) }
+    // Review 1.4.6 #2: the frame a camera negative carried when this photo was opened, so
+    // "restore this photo's paper" has a real target. Never the app-wide default.
+    var cameraFrameBaseline by remember(recipeKey) { mutableStateOf<FrameSpec?>(null) }
     // Lifecycle-aware like every other collector here, but kept active down to CREATED on
     // purpose: an export that finishes while the app is in the background must still be
     // claimed by this editor. ExportWorkRuntime retains a Finished outcome for only five
@@ -779,6 +782,7 @@ internal fun EditorScreen(
             statusState = statusState,
             offerPreviousEdit = { offerPreviousEdit() },
             onCameraFrameRestored = { frame ->
+                cameraFrameBaseline = frame
                 if (!exportVm.current.inFlight) {
                     // New negative, not a continuation of the old editor's export sheet.
                     exportVm.onAction(ExportAction.SetOptions(exportVm.current.options.copy(
@@ -1376,7 +1380,7 @@ internal fun EditorScreen(
     val spStage = com.argentroom.app.silverphase.SpStage.entries.firstOrNull { it.id == spStageId }
     var spMaterials by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val spMaterialOrigins = remember { arrayOfNulls<com.argentroom.app.silverphase.SpOrigin>(2) }
-    var spToolsOpen by rememberSaveable { mutableStateOf(restoredTool?.category != null) }
+    var spToolsOpen by rememberSaveable { mutableStateOf(restoredSpToolsOpen(restoredTool)) }
     var spToolName by rememberSaveable { mutableStateOf(restoredSpToolName(restoredTool)) }
     val spTool = spToolName?.let { n -> Category.entries.firstOrNull { it.name == n } }
     val spReduceMotion = com.argentroom.app.silverphase.LocalSpReduceMotion.current
@@ -1568,8 +1572,35 @@ internal fun EditorScreen(
                 state.straightenDegrees = PARAM_DEFAULTS.straightenDegrees
                 previewTick++
             }
+            // Only the physical rebate and date stamp. The paper override has its own,
+            // separately named reset (spResetEdgePaper); see stageResetItems below.
             com.argentroom.app.silverphase.SpStage.FILM_EDGE -> spResetCategories(Category.DATE_STAMP)
         }
+    }
+    /** Whether "restore this photo's paper" would change anything right now. */
+    fun spEdgePaperDetached(): Boolean {
+        val options = exportVm.current.options
+        val capture = state.cameraOutputFrame ?: return !options.useGlobalFrame
+        val base = cameraFrameBaseline ?: capture
+        return !options.useGlobalFrame || capture != base
+    }
+    /**
+     * Review 1.4.6 #2: restore THIS photo's paper only. An album photo follows the app-wide
+     * default again; a camera negative goes back to the frame it carried when opened. Neither
+     * touches AppSettings.exportFrameSpec or any other photo, and the physical rebate is left
+     * exactly as it is (that has its own reset).
+     */
+    fun spResetEdgePaper() {
+        val options = exportVm.current.options
+        val capture = state.cameraOutputFrame
+        if (capture != null) {
+            val base = cameraFrameBaseline ?: capture
+            state.cameraOutputFrame = base
+            exportVm.onAction(ExportAction.SetOptions(options.copy(border = base.style, frame = base.look, useGlobalFrame = true)))
+        } else {
+            exportVm.onAction(ExportAction.SetOptions(options.copy(useGlobalFrame = true)))
+        }
+        previewTick++
     }
     // C05: the export state carries its own percentage. Observe it in the phone status
     // slot only; reading its ticks here would invalidate the entire editor (#270).
@@ -1630,6 +1661,20 @@ internal fun EditorScreen(
             onStage = { st -> spMaterials = null; spToolsOpen = false; spToolName = null; spStageId = st.id },
             onClosePanel = { spMaterials = null; spStageId = null },
             onResetStage = ::spResetStage,
+            stageResetItems = { st ->
+                if (st != com.argentroom.app.silverphase.SpStage.FILM_EDGE) null else listOf(
+                    com.argentroom.app.silverphase.SpMenuItem(
+                        ctx.getString(
+                            if (state.cameraOutputFrame != null) R.string.sp_reset_paper_capture
+                            else R.string.sp_reset_paper_follow,
+                        ),
+                        enabled = spEdgePaperDetached(),
+                    ) { spResetEdgePaper() },
+                    com.argentroom.app.silverphase.SpMenuItem(ctx.getString(R.string.sp_reset_film_gate)) {
+                        spResetStage(com.argentroom.app.silverphase.SpStage.FILM_EDGE)
+                    },
+                )
+            },
             tabsEnabled = !exportInFlight && sourceUri != null,
             chromeHidden = viewerUi.chromeHidden,
             backEnabled = !magnifierOpen && !modalOverlayShown && !exportMaskVisible,

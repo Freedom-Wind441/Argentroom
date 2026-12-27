@@ -3,6 +3,11 @@ package com.argentroom.app.camera
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.heightIn
@@ -150,6 +155,19 @@ internal fun cameraProgress(active: SpCameraShot?): Float? {
     return value.takeIf { it.isFinite() && it > 0f }?.coerceIn(0f, .99f)
 }
 
+/**
+ * The share the capture underline's current segment shows, or null while it is unknown.
+ * Stages before developing (exposing, filing, queued) light their whole segment as a stage
+ * marker. The develop segment (stage 2) shows only a real, positive, finite sample from the
+ * owning job: null, zero, NaN and a sample from another run (already null from
+ * [cameraProgress]) are "measuring", never "done" (review 1.4.6 #3).
+ */
+internal fun developFill(stage: Int, progress: Float?): Float? = when {
+    stage != 2 -> 1f
+    progress == null || !progress.isFinite() || progress <= 0f -> null
+    else -> progress.coerceIn(0f, 1f)
+}
+
 @Composable
 internal fun CameraStatus(
     drive: SpDriveState, pending: Int, active: SpCameraShot?, progress: Float?,
@@ -190,6 +208,25 @@ internal fun CameraStatus(
     }
     val currentMark by animateFloatAsState(stage.toFloat(),
         if (reduce || stage < 0) snap() else SpMotion.easeOut(165), label = "captureStage")
+    // Review 1.4.6 #3: the third segment draws a share only once the owning job has published
+    // a real positive sample. Until then it is an honest "measuring" state: a low-contrast
+    // track that breathes in place (static under Reduce Motion), never a full bar that later
+    // snaps back to 1 %. The fill starts from 0 for each new develop, so it only grows.
+    val measured = developFill(stage, progress)
+    val fillTarget = measured ?: 0f
+    val fill by animateFloatAsState(
+        fillTarget,
+        if (reduce || measured == null || stage != 2) snap() else SpMotion.easeOut(220),
+        label = "developFill",
+    )
+    val measuring = stage == 2 && measured == null
+    val breath = if (measuring && !reduce) {
+        rememberInfiniteTransition(label = "developMeasuring").animateFloat(
+            initialValue = .16f, targetValue = .42f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            label = "developBreath",
+        ).value
+    } else .28f
     val accent = SpStyle.accent
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp)
@@ -198,8 +235,13 @@ internal fun CameraStatus(
                 val step = size.width / 3
                 val x = currentMark.coerceIn(0f, 2f) * step
                 val y = size.height - 2.dp.toPx()
-                val fraction = if (stage == 2 && progress != null && progress.isFinite())
-                    progress.coerceIn(0f, 1f) else 1f
+                if (measuring) {
+                    // Unknown share: the track alone, plus a fixed cap marking the stage start.
+                    drawLine(accent.copy(alpha = breath), Offset(x, y), Offset(x + step, y), 2.dp.toPx())
+                    drawLine(accent, Offset(x, y), Offset(x + 4.dp.toPx(), y), 2.dp.toPx())
+                    return@drawBehind
+                }
+                val fraction = if (stage == 2) fill.coerceIn(0f, 1f) else 1f
                 drawLine(accent.copy(alpha = .25f), Offset(x, y), Offset(x + step, y), 2.dp.toPx())
                 drawLine(accent, Offset(x, y), Offset(x + step * fraction, y), 2.dp.toPx())
             }.horizontalScroll(rememberScrollState()),
