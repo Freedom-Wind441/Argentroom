@@ -192,6 +192,23 @@ final class StudioAdaptiveTests:XCTestCase {
             return
         }
         let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-real-RAW-from-system-Files-portrait";portrait.lifetime = .keepAlways;add(portrait)
+        // Actual user workflow: save a nondestructive project, restart the
+        // app, restore the original sensor-file digest and then print it.
+        let library=app.buttons["open-studio-projects"]
+        XCTAssertTrue(library.waitForExistence(timeout:10));library.tap()
+        let name=app.textFields["project-name"]
+        XCTAssertTrue(name.waitForExistence(timeout:8));name.tap()
+        name.typeText("Sony workbench")
+        let save=app.buttons["save-studio-project"]
+        XCTAssertTrue(save.waitForExistence(timeout:8));save.tap()
+        let projectPredicate=NSPredicate(format:"identifier BEGINSWITH %@ AND label CONTAINS[c] %@","studio-project.","Sony workbench")
+        let project=app.buttons.matching(projectPredicate).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout:45),"The real RAW project must be saved after hashing")
+        let projectProof=XCTAttachment(screenshot:XCUIScreen.main.screenshot());projectProof.name="iPad-real-nondestructive-project";projectProof.lifetime = .keepAlways;add(projectProof)
+        app.terminate();app.launch()
+        XCTAssertTrue(library.waitForExistence(timeout:15));library.tap()
+        XCTAssertTrue(project.waitForExistence(timeout:12));project.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout:90),"Reopened project must restore the same real RAW original SHA")
         XCUIDevice.shared.orientation = .landscapeLeft
         guard receipt.waitForExistence(timeout:12) else{XCTFail("RAW document and receipt survive rotation");return}
         let landscape=XCTAttachment(screenshot:XCUIScreen.main.screenshot());landscape.name="iPad-real-RAW-from-system-Files-landscape";landscape.lifetime = .keepAlways;add(landscape)

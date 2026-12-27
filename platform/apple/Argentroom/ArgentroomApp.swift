@@ -15,6 +15,7 @@ struct StudioView:View {
     @State private var importing=false
     @State private var camera=false
     @State private var showLooks=false
+    @State private var showProjects=false
     @State private var comparing=false
     @State private var splitComparing=false
     @State private var splitFraction=0.5
@@ -114,6 +115,9 @@ struct StudioView:View {
                     }
                 }
                 ToolbarItemGroup(placement:.topBarTrailing){
+                    Button{showProjects=true}label:{Image(systemName:"rectangle.stack")}
+                        .accessibilityLabel("暗房工程").accessibilityIdentifier("open-studio-projects")
+                        .disabled(studio.exporting)
                     if layoutMode.threeColumn{
                         Button{railVisible.toggle()}label:{Image(systemName:"sidebar.left")}
                             .accessibilityLabel("切换胶片目录")
@@ -133,6 +137,14 @@ struct StudioView:View {
             }
             .fullScreenCover(isPresented:$camera){NativeCamera{url in resetComparison();studio.openFile(url)}}
             .sheet(isPresented:$showLooks){StudioLooksSheet(studio:studio).presentationDetents([.large]).presentationDragIndicator(.visible)}
+            .sheet(isPresented:$showProjects){
+                StudioProjectsSheet(studio:studio,pixelCeiling:maxPixels,onOpened:{
+                    resetComparison()
+                }).presentationDetents([.large]).presentationDragIndicator(.visible)
+            }
+            .onChange(of:studio.activeProject){_,project in
+                if let project{maxPixels=project.pixelCeiling}
+            }
             .onChange(of:photo){_,item in
                 guard let item else{return}
                 let token=UUID();request=token

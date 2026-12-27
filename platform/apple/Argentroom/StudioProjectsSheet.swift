@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import SwiftUI
+
+struct StudioProjectsSheet:View {
+    @ObservedObject var studio:StudioModel
+    let pixelCeiling:Int
+    var onOpened:()->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name=""
+    @State private var deleteProject:StudioProject?
+    @State private var savedPulse=0
+    private let accent=Color(red:0.96,green:0.71,blue:0.39)
+    private var canSave:Bool {
+        studio.canSaveProject && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+    }
+    private var originalStorage:String{
+        var unique=[String:Int]()
+        for project in studio.projects{unique[project.sourceHash]=project.sourceBytes}
+        return ByteCountFormatter.string(fromByteCount:unique.values.reduce(Int64(0)){ $0+Int64($1) },countStyle:.file)
+    }
+    var body:some View{
+        NavigationStack{
+            List {
+                Section {
+                    VStack(alignment:.leading,spacing:12) {
+                        Label("留住原片，也留住显影",systemImage:"rectangle.stack")
+                            .font(.title3.weight(.semibold))
+                        Text("工程保存经过校验的原片副本，以及独立的胶片、相纸和参数。相同原片的多个版本共用一份文件，不覆盖相册。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Text("本地共享原片 · "+originalStorage)
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        if let active=studio.activeProject {
+                            Label("正在编辑「\(active.name)」",systemImage:"circle.dotted")
+                                .font(.caption.weight(.medium)).foregroundStyle(accent)
+                        }
+                        TextField("工程名称",text:$name)
+                            .textFieldStyle(.roundedBorder).accessibilityIdentifier("project-name")
+                            .disabled(studio.projectBusy)
+                        Button {
+                            save(update:studio.activeProject != nil)
+                        }label:{
+                            Label(studio.activeProject == nil ? "保存当前工程":"更新当前工程",
+                                  systemImage:"archivebox.fill").frame(maxWidth:.infinity,minHeight:42)
+                        }.buttonStyle(.borderedProminent).disabled(!canSave)
+                            .accessibilityIdentifier("save-studio-project")
+                        if studio.activeProject != nil {
+                            Button("另存一份配方版本"){save(update:false)}
+                                .buttonStyle(.bordered).disabled(!canSave)
+                        }
+                        if !studio.canSaveProject && !studio.projectBusy {
+                            Text("先导入自己的照片。示例色卡不会被当作实拍工程保存。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical,6)
+                }
+                if let error=studio.projectError{
+                    Section{Label(error,systemImage:"exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)}
+                }
+                Section("暗房工程 · \(studio.projects.count)"){
+                    if studio.projects.isEmpty{
+                        ContentUnavailableView("还没有保存的工程",systemImage:"photo.on.rectangle.angled",
+                            description:Text("保存一份满意的显影，之后可以回到完整的原片继续编辑。"))
+                    }else{
+                        ForEach(studio.projects){project in
+                            Button{
+                                Task{if await studio.openProject(project.id){onOpened();dismiss()}}
+                            }label:{
+                                HStack(spacing:12){
+                                    if let artwork=StockArtwork.image(project.recipe.film) {
+                                        Image(uiImage:artwork).resizable().aspectRatio(contentMode:.fit)
+                                            .frame(width:66,height:44).accessibilityHidden(true)
+                                    }else{
+                                        Image(systemName:"film").foregroundStyle(accent).frame(width:66,height:44)
+                                    }
+                                    VStack(alignment:.leading,spacing:4){
+                                        Text(project.name).font(.headline).foregroundStyle(.primary)
+                                        Text(project.originalName).font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                        Text((project.isRaw ? "RAW":"照片")+" · "+ByteCountFormatter.string(fromByteCount:Int64(project.sourceBytes),countStyle:.file))
+                                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                        Text(project.modified,style:.date).font(.caption2).foregroundStyle(.secondary)
+                                    }.layoutPriority(1)
+                                    Spacer(minLength:3)
+                                    if studio.activeProject?.id==project.id{
+                                        Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)
+                                    }
+                                    Image(systemName:"chevron.right").font(.caption.weight(.medium))
+                                        .foregroundStyle(.tertiary)
+                                }.padding(.vertical,4)
+                            }.buttonStyle(.plain).disabled(studio.projectBusy)
+                              .accessibilityIdentifier("studio-project."+project.id.uuidString)
+                              .accessibilityAction(named:Text("删除工程")){deleteProject=project}
+                              .swipeActions(edge:.trailing,allowsFullSwipe:false){
+                                  Button("删除",systemImage:"trash",role:.destructive){deleteProject=project}
+                              }
+                        }
+                    }
+                }
+                if studio.projectBusy{
+                    Section{HStack(spacing:10){ProgressView();Text("正在处理真实原片与工程记录").font(.footnote)}}
+                }
+            }.navigationTitle("暗房工程").navigationBarTitleDisplayMode(.inline)
+                .toolbar{ToolbarItem(placement:.topBarTrailing){Button("完成"){dismiss()}.disabled(studio.projectBusy)}}
+                .confirmationDialog("删除该工程？",isPresented:Binding(get:{deleteProject != nil},set:{if !$0{deleteProject=nil}}),titleVisibility:.visible,presenting:deleteProject){project in
+                    Button("删除工程",role:.destructive){
+                        Task{await studio.removeProject(project.id)}
+                        deleteProject=nil
+                    }
+                    Button("取消",role:.cancel){deleteProject=nil}
+                }message:{_ in
+                    Text("这不会删除相册或相机原片。只有没有其他工程引用的应用内副本才会清理。")
+                }
+        }.tint(accent)
+            .task {
+                if name.isEmpty{name=studio.activeProject?.name ?? ""}
+                await studio.refreshProjects()
+            }
+            .sensoryFeedback(.success,trigger:savedPulse)
+    }
+    private func save(update:Bool){
+        Task{
+            if await studio.saveProject(name:name,pixelCeiling:pixelCeiling,update:update){
+                savedPulse+=1;name=studio.activeProject?.name ?? name
+            }
+        }
+    }
+}

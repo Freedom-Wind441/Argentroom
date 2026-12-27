@@ -58,6 +58,11 @@ final class RawDocument: @unchecked Sendable {
             try snapshot(source,originalName:access.source.lastPathComponent)
         }
     }
+    /// The app-owned project store holds its deletion lock while this
+    /// independent working snapshot is copied. Keep the real camera suffix.
+    static func importStoredFile(_ source:URL,originalName:String)throws->RawDocument{
+        try snapshot(source,originalName:originalName)
+    }
     private static func snapshot(_ source:URL,originalName:String) throws -> RawDocument {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("Argentroom-RAW",isDirectory:true)
         let dir=root.appendingPathComponent(UUID().uuidString,isDirectory:true)

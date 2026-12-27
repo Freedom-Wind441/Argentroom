@@ -35,7 +35,7 @@ final class StudioModel: ObservableObject {
     @Published var recipe = Recipe() { didSet {
         if recipe != oldValue {
             if !historyRestoring && gestureStart == nil {pushHistory(oldValue)}
-            schedulePreview()
+            if !suppressRecipePreview{schedulePreview()}
         }
     }}
     @Published private(set) var films:[FilmStock] = []
@@ -44,6 +44,14 @@ final class StudioModel: ObservableObject {
     @Published private(set) var lookError:String?
     @Published private(set) var lookStoreWritable=true
     private let lookStore:StudioLookStore
+    private let projectStore:StudioProjectStore
+    @Published private(set) var projects:[StudioProject]=[]
+    @Published private(set) var activeProject:StudioProject?
+    @Published private(set) var projectBusy=false
+    @Published private(set) var projectError:String?
+    private var sourceName="照片"
+    private var suppressRecipePreview=false
+    var canSaveProject:Bool{!exporting && !importingRaw && !projectBusy && proxy != nil && (sourceData != nil || rawDocument != nil)}
     @Published private(set) var canUndo=false
     @Published private(set) var canRedo=false
     private var undoStack:[Recipe]=[]
@@ -72,11 +80,12 @@ final class StudioModel: ObservableObject {
     private var loadTask: Task<Void,Never>?
     private var previewTask: Task<Void,Never>?
     private var exportTask: Task<Void,Never>?
-    var canExport:Bool{proxy != nil && !exporting && !importingRaw}
+    var canExport:Bool{proxy != nil && !exporting && !importingRaw && !projectBusy}
     var hasPhoto:Bool{proxy != nil}
 
-    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore()) {
+    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore()) {
         self.lookStore=lookStore
+        self.projectStore=projectStore
         do{looks=try lookStore.load()}
         catch{lookError=error.localizedDescription;lookStoreWritable=false}
         do {
@@ -151,6 +160,97 @@ final class StudioModel: ObservableObject {
         do{looks=try lookStore.load();lookError=nil;lookStoreWritable=true}
         catch{lookError=error.localizedDescription;lookStoreWritable=false}
     }
+    func refreshProjects() async {
+        guard !projectBusy else{return}
+        projectBusy=true;defer{projectBusy=false}
+        let store=projectStore
+        do{projects=try await cancellableWork{try store.list()};projectError=nil}
+        catch is CancellationError{}catch{projectError=error.localizedDescription}
+    }
+    @discardableResult func saveProject(name:String,pixelCeiling:Int,update:Bool) async->Bool{
+        guard canSaveProject else{return false}
+        let source:StudioProjectSource
+        if let rawDocument{source = .raw(rawDocument)}
+        else if let sourceData{source = .photo(sourceData,name:sourceName)}
+        else{return false}
+        endAdjustment()
+        let targetRecipe=recipe,store=projectStore,identity=photoIdentity
+        let id=update ? activeProject?.id:nil
+        projectBusy=true;defer{projectBusy=false}
+        do {
+            try validateLookRecipe(targetRecipe)
+            let result=try await cancellableWork{
+                try store.save(name:name,source:source,recipe:targetRecipe,pixelCeiling:pixelCeiling,updating:id)
+            }
+            if photoIdentity==identity{activeProject=result}
+            projects=try await cancellableWork{try store.list()}
+            projectError=nil
+            return true
+        }catch is CancellationError{return false}
+        catch{projectError=error.localizedDescription;return false}
+    }
+    @discardableResult func openProject(_ id:UUID) async->Bool {
+        guard !projectBusy,!exporting,let renderer else{return false}
+        let store=projectStore
+        loadTask?.cancel();previewTask?.cancel()
+        // The old display/reference and source remain available, but its
+        // idle native RAW proxy can be rebuilt if reopening fails.
+        rawProxy=nil
+        let token=UUID();revision=token
+        importingRaw=false
+        projectBusy=true;busy=true;status="验证暗房工程原片"
+        defer{projectBusy=false}
+        do{
+            let (project,source)=try await cancellableWork{try store.reopen(id)}
+            try validateLookRecipe(project.recipe)
+            // Keep the old photo until a real new proxy is fully decoded.
+            let raw:RawDocument?,linear:NativeRaw?,raster:Raster,data:Data?
+            switch source{
+            case .raw(let doc):
+                status="LibRaw · 重新打开工程"
+                let decoded=try await renderer.decodeRaw(doc,preview:true,pixelCeiling:2_000_000)
+                raster=try await renderer.reference(decoded);raw=doc;linear=decoded;data=nil
+            case .photo(let original,_):
+                raster=try await cancellableWork{try Raster.decode(original,pixelCeiling:2_000_000,edgeCeiling:1400)}
+                raw=nil;linear=nil;data=original
+            }
+            try Task.checkCancellation();guard revision==token else{return false}
+            photoIdentity=token
+            sourceData=data;sourceName=project.originalName;rawDocument=raw;rawProxy=linear
+            sample=nil;proxy=raster;isRaw=project.isRaw
+            original=raster.image.map{UIImage(cgImage:$0)};developed=nil
+            if let linear{
+                dimensions="RAW 代理 \(raster.width) × \(raster.height) · 线性 ProPhoto"
+                sourceReceipt="\(project.originalName) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(project.sourceHash.prefix(12))"
+            }else{
+                dimensions="预览 \(raster.width) × \(raster.height) · 系统色彩"
+                sourceReceipt="\(project.originalName) · SHA-256 \(project.sourceHash.prefix(12))"
+            }
+            suppressRecipePreview=true;historyRestoring=true
+            recipe=project.recipe
+            suppressRecipePreview=false;historyRestoring=false
+            clearHistory()
+            activeProject=project;projectError=nil
+            schedulePreview()
+            return true
+        }catch is CancellationError{
+            if revision==token{busy=false;status="已取消打开工程"}
+            return false
+        }catch{
+            if revision==token{busy=false;status="原工程保持不变";projectError=error.localizedDescription}
+            return false
+        }
+    }
+    func removeProject(_ id:UUID) async {
+        guard !projectBusy,!exporting else{return}
+        projectBusy=true;defer{projectBusy=false}
+        let store=projectStore
+        do {
+            try await cancellableWork{try store.remove(id)}
+            if activeProject?.id==id{activeProject=nil}
+            projects=try await cancellableWork{try store.list()};projectError=nil
+        }catch is CancellationError{}catch{projectError=error.localizedDescription}
+    }
     private func refreshHistory(){canUndo = !undoStack.isEmpty;canRedo = !redoStack.isEmpty}
     private func pushHistory(_ prior:Recipe){
         if undoStack.last != prior {undoStack.append(prior)}
@@ -175,14 +275,15 @@ final class StudioModel: ObservableObject {
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
         recipe=next
     }
-    func open(_ data:Data) {
-        guard !exporting else{return}
+    func open(_ data:Data,name:String="相册照片") {
+        guard !exporting,!projectBusy else{return}
         guard !Raster.isRawData(data) else{
             error="此资源包含 RAW。请使用文件导入保留原始文件，不能经系统 SDR 解码代替。";return
         }
         loadTask?.cancel();previewTask?.cancel();importingRaw=false
         let token=UUID();revision=token;photoIdentity=token
         status="正在读取 · 系统色彩解码";busy=true
+        activeProject=nil;sourceName=name
         sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
         loadTask=Task {
             do {
@@ -202,13 +303,14 @@ final class StudioModel: ObservableObject {
         }
     }
     func openFile(_ url:URL) {
-        guard !exporting else{return}
+        guard !exporting,!projectBusy else{return}
         // The system document URL's access is acquired before leaving
         // its picker callback, not delayed until the background task.
         let access=ProviderFileRead(url)
         loadTask?.cancel();previewTask?.cancel();importingRaw=false
         let token=UUID();revision=token;photoIdentity=token
         status="验证原始文件";busy=true
+        activeProject=nil;sourceName=url.lastPathComponent
         sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
         loadTask=Task{
             defer{access.close()}
@@ -231,7 +333,7 @@ final class StudioModel: ObservableObject {
                         }
                     }
                     try Task.checkCancellation();guard token==revision else{return}
-                    open(data)
+                    open(data,name:url.lastPathComponent)
                 }
             }catch is CancellationError{}catch{
                 guard token==revision else{return}
@@ -246,7 +348,7 @@ final class StudioModel: ObservableObject {
         let linear=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
         let ref=try await renderer.reference(linear)
         try Task.checkCancellation();guard token==revision else{return}
-        rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true;clearHistory()
+        rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true;sourceName=document.name;activeProject=nil;clearHistory()
         if let cg=ref.image{original=UIImage(cgImage:cg)}
         dimensions="RAW 代理 \(ref.width) × \(ref.height) · 线性 ProPhoto"
         sourceReceipt="\(document.name) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
@@ -254,7 +356,7 @@ final class StudioModel: ObservableObject {
     }
 
     func openPhotoRaw(_ identifier:String) {
-        guard !exporting,let renderer else{return}
+        guard !exporting,!projectBusy,let renderer else{return}
         loadTask?.cancel();previewTask?.cancel();importingRaw=false
         let token=UUID();revision=token;photoIdentity=token
         // Keep the previous photo until explicit PhotoKit authorization and
@@ -275,7 +377,9 @@ final class StudioModel: ObservableObject {
     }
     func openSample() {
         guard !exporting else{return}
+        guard !projectBusy else{return}
         loadTask?.cancel();previewTask?.cancel();importingRaw=false;revision=UUID();photoIdentity=revision
+        activeProject=nil;sourceName="色彩测试图"
         clearHistory()
         let r=Raster.sampleChart()
         sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil
