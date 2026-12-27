@@ -410,6 +410,7 @@ struct StudioView:View {
     private var tonePanel:some View{
         VStack(alignment:.leading,spacing:12){
             HStack{Text("光与影").font(.headline);Spacer();Text("DEVELOP").font(.caption2.monospaced()).foregroundStyle(accent)}
+            if studio.isRaw {rawInputPanel}
             dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
             if studio.currentFilm?.positive == true {
                 Text("反转片 · 直接扫描，无相纸曝光").font(.caption).foregroundStyle(.secondary)
@@ -439,6 +440,32 @@ struct StudioView:View {
             Button("重置调整（保留胶片与相纸）"){studio.resetAdjustments()}
                 .font(.caption).buttonStyle(.bordered)
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17)).disabled(studio.exporting)
+    }
+    private var rawInputPanel:some View {
+        VStack(alignment:.leading,spacing:10){
+            HStack {
+                Label("传感器白平衡",systemImage:"camera.aperture").font(.subheadline.weight(.semibold))
+                Spacer();Text("RAW INPUT").font(.caption2.monospaced()).foregroundStyle(accent)
+            }
+            Picker("传感器白平衡",selection:Binding(
+                get:{studio.recipe.rawSettings.mode},
+                set:{mode in studio.changeRawImport{$0.mode=mode}}
+            )){
+                ForEach(RawWhiteBalance.allCases,id:\.self){mode in Text(mode.title).tag(mode)}
+            }.pickerStyle(.menu).accessibilityIdentifier("raw-white-balance")
+            if studio.recipe.rawSettings.mode == .custom{
+                dial("色温",value:Binding(get:{studio.recipe.rawSettings.temperature},
+                     set:{value in studio.changeRawImport{$0.temperature=value}}),
+                     range:1000...12000,suffix:" K",signed:false,precision:0)
+                dial("色调（绿色倍率）",value:Binding(get:{studio.recipe.rawSettings.tint},
+                     set:{value in studio.changeRawImport{$0.tint=value}}),
+                     range:0.2...1.8,suffix:" ×",signed:false)
+            }
+            Text(studio.recipe.rawSettings.mode == .calibratedDng ?
+                "仅符合室内双光源标定条件的 DNG 生效；不适用时保留随拍摄结果。":
+                "调整真实 RAW 的输入白平衡。原图比较保持随拍摄基准，不重复处理 JPEG。")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+        }.padding(10).background(accent.opacity(0.055),in:RoundedRectangle(cornerRadius:13))
     }
     private var framePanel:some View{
         VStack(alignment:.leading,spacing:12){
@@ -494,9 +521,11 @@ struct StudioView:View {
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17))
             .disabled(studio.exporting)
     }
-    private func dial(_ title:String,value:Binding<Double>,range:ClosedRange<Double>,suffix:String)->some View{
-        VStack(spacing:4){
-            HStack{Text(title).font(.subheadline);Spacer();Text(String(format:"%+.2f",value.wrappedValue)+suffix).font(.caption.monospacedDigit()).foregroundStyle(accent)}
+    private func dial(_ title:String,value:Binding<Double>,range:ClosedRange<Double>,suffix:String,
+                      signed:Bool=true,precision:Int=2)->some View{
+        let format=(signed ? "%+.":"%.")+String(precision)+"f"
+        return VStack(spacing:4){
+            HStack{Text(title).font(.subheadline);Spacer();Text(String(format:format,value.wrappedValue)+suffix).font(.caption.monospacedDigit()).foregroundStyle(accent)}
             Slider(value:value,in:range,onEditingChanged:{editing in
                 if editing{studio.beginAdjustment()}else{studio.endAdjustment()}
             }).accessibilityLabel(title)

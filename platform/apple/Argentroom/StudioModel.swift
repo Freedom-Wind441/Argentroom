@@ -70,6 +70,7 @@ final class StudioModel: ObservableObject {
     private var sourceData: Data?
     private var rawDocument: RawDocument?
     private var rawProxy: NativeRaw?
+    private var rawProxyBalance:RawImportSettings?
     @Published private(set) var sourceReceipt=""
     @Published private(set) var isRaw=false
     @Published private(set) var photoIdentity=UUID()
@@ -195,7 +196,7 @@ final class StudioModel: ObservableObject {
         loadTask?.cancel();previewTask?.cancel()
         // The old display/reference and source remain available, but its
         // idle native RAW proxy can be rebuilt if reopening fails.
-        rawProxy=nil
+        rawProxy=nil;rawProxyBalance=nil
         let token=UUID();revision=token
         importingRaw=false
         projectBusy=true;busy=true;status="验证暗房工程原片"
@@ -217,6 +218,7 @@ final class StudioModel: ObservableObject {
             try Task.checkCancellation();guard revision==token else{return false}
             photoIdentity=token
             sourceData=data;sourceName=project.originalName;rawDocument=raw;rawProxy=linear
+            rawProxyBalance=linear == nil ? nil:.standard
             sample=nil;proxy=raster;isRaw=project.isRaw
             original=raster.image.map{UIImage(cgImage:$0)};developed=nil
             if let linear{
@@ -270,6 +272,19 @@ final class StudioModel: ObservableObject {
         endAdjustment();guard let next=redoStack.popLast() else{return}
         undoStack.append(recipe);historyRestoring=true;recipe=next;historyRestoring=false;refreshHistory()
     }
+    private func clearSourceCalibration(){
+        // Calibration belongs to the sensor/scene, not the next unrelated
+        // photograph. A saved project restores its own setting separately.
+        suppressRecipePreview=true;historyRestoring=true
+        recipe.rawImport=nil
+        suppressRecipePreview=false;historyRestoring=false
+    }
+    func changeRawImport(_ edit:(inout RawImportSettings)->Void){
+        guard isRaw,!exporting else{return}
+        var value=recipe.rawSettings;edit(&value)
+        guard value.valid else{return}
+        recipe.rawImport=value == .standard ? nil:value
+    }
     func resetAdjustments(){
         endAdjustment()
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
@@ -283,8 +298,8 @@ final class StudioModel: ObservableObject {
         loadTask?.cancel();previewTask?.cancel();importingRaw=false
         let token=UUID();revision=token;photoIdentity=token
         status="正在读取 · 系统色彩解码";busy=true
-        activeProject=nil;sourceName=name
-        sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+        activeProject=nil;sourceName=name;clearSourceCalibration()
+        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
         loadTask=Task {
             do {
                 let r=try await cancellableWork{
@@ -311,7 +326,7 @@ final class StudioModel: ObservableObject {
         let token=UUID();revision=token;photoIdentity=token
         status="验证原始文件";busy=true
         activeProject=nil;sourceName=url.lastPathComponent
-        sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
         loadTask=Task{
             defer{access.close()}
             do {
@@ -348,7 +363,8 @@ final class StudioModel: ObservableObject {
         let linear=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
         let ref=try await renderer.reference(linear)
         try Task.checkCancellation();guard token==revision else{return}
-        rawDocument=document;rawProxy=linear;proxy=ref;isRaw=true;sourceName=document.name;activeProject=nil;clearHistory()
+        rawDocument=document;rawProxy=linear;rawProxyBalance = .standard;proxy=ref;isRaw=true;sourceName=document.name;activeProject=nil
+        clearSourceCalibration();clearHistory()
         if let cg=ref.image{original=UIImage(cgImage:cg)}
         dimensions="RAW 代理 \(ref.width) × \(ref.height) · 线性 ProPhoto"
         sourceReceipt="\(document.name) · \(linear.info.effective_bits)-bit 输入 / \(linear.info.processed_bits)-bit 处理 · SHA-256 \(document.sha256.prefix(12))"
@@ -367,7 +383,7 @@ final class StudioModel: ObservableObject {
                 let document=try await PhotoLibraryRaw.copySelectedAsset(identifier)
                 try Task.checkCancellation();guard token==revision else{return}
                 importingRaw=false
-                sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
+                sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;isRaw=false;sourceReceipt="";sample=nil;proxy=nil;original=nil;developed=nil
                 try await publishRaw(document,renderer:renderer,token:token)
             }catch is CancellationError {}catch{
                 guard token==revision else{return}
@@ -380,9 +396,9 @@ final class StudioModel: ObservableObject {
         guard !projectBusy else{return}
         loadTask?.cancel();previewTask?.cancel();importingRaw=false;revision=UUID();photoIdentity=revision
         activeProject=nil;sourceName="色彩测试图"
-        clearHistory()
+        clearSourceCalibration();clearHistory()
         let r=Raster.sampleChart()
-        sourceData=nil;rawDocument=nil;rawProxy=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil
+        sourceData=nil;rawDocument=nil;rawProxy=nil;rawProxyBalance=nil;isRaw=false;sourceReceipt="";sample=r;proxy=r;developed=nil
         if let cg=r.image{original=UIImage(cgImage:cg)}
         dimensions="色彩测试图 · \(r.width) × \(r.height)"
         schedulePreview()
@@ -390,7 +406,10 @@ final class StudioModel: ObservableObject {
     func schedulePreview() {
         guard let proxy,let renderer,!exporting,!importingRaw else{return}
         previewTask?.cancel()
-        let token=revision;let target=recipe;let linear=rawProxy;let document=rawDocument;let sourceIsRaw=isRaw
+        let token=revision;let target=recipe;let balance=target.rawSettings.decodeKey
+        let linear=rawProxyBalance==balance ? rawProxy:nil
+        if linear == nil {rawProxy=nil;rawProxyBalance=nil}
+        let document=rawDocument;let sourceIsRaw=isRaw
         busy=true;status="光谱显影 · \(target.fast ? "Fast":"Exact") · CPU"
         previewTask=Task {
             do {
@@ -400,9 +419,11 @@ final class StudioModel: ObservableObject {
                     let raw:NativeRaw
                     if let linear{raw=linear}
                     else if let document{
-                        raw=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000)
+                        status="LibRaw · 重新读取传感器白平衡"
+                        raw=try await renderer.decodeRaw(document,preview:true,pixelCeiling:2_000_000,settings:balance)
                         try Task.checkCancellation();guard token==revision,target==recipe else{return}
-                        rawProxy=raw
+                        rawProxy=raw;rawProxyBalance=balance
+                        status="光谱显影 · \(target.fast ? "Fast":"Exact") · CPU"
                     }else{throw StudioError.native("原始 RAW 已不可用，不能替换成 SDR 预览。")}
                     r=try await renderer.renderRaw(raw,recipe:target)
                 }else{r=try await renderer.render(proxy,recipe:target)}
@@ -426,7 +447,7 @@ final class StudioModel: ObservableObject {
                 let result:Raster
                 if let raw{
                     status="LibRaw · 完整解码（非代理）"
-                    let linear=try await renderer.decodeRaw(raw,preview:false,pixelCeiling:maxPixels)
+                    let linear=try await renderer.decodeRaw(raw,preview:false,pixelCeiling:maxPixels,settings:target.rawSettings)
                     try Task.checkCancellation()
                     status="原始解码 \(linear.info.width) × \(linear.info.height) · 光谱显影"
                     result=try await renderer.renderRaw(linear,recipe:target)
@@ -467,7 +488,7 @@ final class StudioModel: ObservableObject {
     // must re-decode actual RAW; never use its displayed SDR reference.
     func releaseIdleRawProxy() {
         guard !busy,!exporting,isRaw else{return}
-        rawProxy=nil
+        rawProxy=nil;rawProxyBalance=nil
     }
     func cancel() {
         if exporting { if !exportCommitting { exportTask?.cancel() } } else { loadTask?.cancel(); previewTask?.cancel();importingRaw=false;revision=UUID();busy=false;status="已暂停显影" }

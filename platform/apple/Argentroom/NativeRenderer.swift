@@ -204,6 +204,34 @@ struct FilmFrame:Equatable,Codable,Sendable {
     var fog=0.0
     var leaks=0.0
 }
+/// Input calibration is separate from all film and JPEG adjustments.
+enum RawWhiteBalance:Int,CaseIterable,Codable,Hashable,Sendable {
+    case asShot=0,daylight,tungsten,custom,calibratedDng
+    var title:String{
+        switch self{
+        case .asShot:return "随拍摄"
+        case .daylight:return "日光"
+        case .tungsten:return "钨丝灯"
+        case .custom:return "自定义"
+        case .calibratedDng:return "室内 DNG 标定 · 实验"
+        }
+    }
+}
+struct RawImportSettings:Equatable,Codable,Sendable {
+    var mode:RawWhiteBalance = .asShot
+    var temperature:Double = 6504
+    var tint:Double = 1
+    static let standard=RawImportSettings()
+    var valid:Bool {
+        temperature.isFinite && (1000...12000).contains(temperature) &&
+            tint.isFinite && (0.2...1.8).contains(tint)
+    }
+    // Inactive slider values never force another RAW decode or change pixels.
+    var decodeKey:RawImportSettings{
+        mode == .custom ? self : RawImportSettings(mode:mode)
+    }
+}
+
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -220,6 +248,9 @@ struct Recipe: Equatable, Codable, Sendable {
     var autoExposure = true
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
     var frame:FilmFrame? = nil
+    // Optional for backwards compatibility with saved v1 looks/projects.
+    var rawImport:RawImportSettings? = nil
+    var rawSettings:RawImportSettings { rawImport ?? .standard }
 
     func withNativeOptions<T>(_ body: (inout AROptions)->T)->T{
         var opts=AROptions();ar_default_options(&opts)
@@ -316,14 +347,17 @@ actor NativeRenderer {
         return try Raster.takeNative(&image)
     }
 
-    nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int) async throws -> NativeRaw {
+    nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int,
+                               settings:RawImportSettings = .standard) async throws -> NativeRaw {
         let flag=CancellationFlag()
         return try await withTaskCancellationHandler(operation:{
             try Task.checkCancellation()
-            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,flag:flag)
+            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,settings:settings,flag:flag)
         },onCancel:{flag.stop()})
     }
-    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,flag:CancellationFlag) throws -> NativeRaw {
+    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,settings:RawImportSettings,
+                              flag:CancellationFlag) throws -> NativeRaw {
+        guard settings.valid else{throw StudioError.native("RAW 白平衡参数超出安全范围。")}
         guard ar_raw_available()==1 else{throw StudioError.native("此构建未包含 RAW 解码器。")}
         let source=open(file.url.path,O_RDONLY)
         guard source>=0 else{throw StudioError.invalidImage};defer{close(source)}
@@ -349,6 +383,8 @@ actor NativeRenderer {
         var opts=ARRawOptions();ar_default_raw_options(&opts)
         opts.preview=preview ? 1:0;opts.pixel_ceiling=Int32(pixelCeiling)
         opts.edge_ceiling=preview ? 1700:9000;opts.admitted_bytes=budget
+        let balance=settings.decodeKey
+        opts.white_balance=Int32(balance.mode.rawValue);opts.temperature_k=balance.temperature;opts.tint=balance.tint
         var info=ARRawInfo();var raw:OpaquePointer?
         let rc=ar_decode_raw_fd(source,scratch,&opts,flag.pointer,&info,&raw)
         if rc==7{throw CancellationError()}

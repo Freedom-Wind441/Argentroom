@@ -115,3 +115,38 @@ extension NativeRendererTests{
         XCTAssertFalse(try retained.jpeg().isEmpty)
     }
 }
+
+extension NativeRendererTests {
+    func testRawCalibrationUsesRealDecoderAndOldProjectsRemainAsShot()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"sony_a7iii",withExtension:"arw",subdirectory:"Fixtures"))
+        let original=try RawDocument.importFile(fixture)
+        let dir=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let engine=try NativeRenderer(directory:dir)
+        let base=try await engine.decodeRaw(original,preview:true,pixelCeiling:500_000)
+        let reference=try await engine.reference(base)
+        let custom=RawImportSettings(mode:.custom,temperature:3000,tint:1.3)
+        let changed=try await engine.decodeRaw(original,preview:true,pixelCeiling:500_000,settings:custom)
+        let changedReference=try await engine.reference(changed)
+        XCTAssertEqual(reference.width,changedReference.width)
+        XCTAssertNotEqual(reference.pixels,changedReference.pixels)
+        XCTAssertEqual(changed.info.processed_bits,16)
+        let calibrated=try await engine.decodeRaw(original,preview:true,pixelCeiling:500_000,
+            settings:RawImportSettings(mode:.calibratedDng))
+        let fallback=try await engine.reference(calibrated)
+        // This is Sony ARW, not an eligible dual-illuminant Bayer DNG.
+        XCTAssertEqual(reference.pixels,fallback.pixels)
+        let reset=try await engine.decodeRaw(original,preview:true,pixelCeiling:500_000)
+        let resetReference=try await engine.reference(reset)
+        XCTAssertEqual(reference.pixels,resetReference.pixels)
+        XCTAssertEqual(try RawDocument.importStoredFile(original.url,originalName:original.name).sha256,original.sha256)
+        let legacy=try JSONEncoder().encode(Recipe())
+        XCTAssertNil((try JSONSerialization.jsonObject(with:legacy) as? [String:Any])?["rawImport"])
+        XCTAssertEqual(try JSONDecoder().decode(Recipe.self,from:legacy).rawSettings,.standard)
+        var saved=Recipe();saved.rawImport=custom
+        XCTAssertEqual(try JSONDecoder().decode(Recipe.self,from:JSONEncoder().encode(saved)).rawSettings,custom)
+        XCTAssertEqual(RawImportSettings(mode:.daylight,temperature:3000,tint:1.6).decodeKey,
+            RawImportSettings(mode:.daylight))
+        saved.rawImport=RawImportSettings(mode:.custom,temperature:15000,tint:1)
+        XCTAssertThrowsError(try StudioLookStore.validate(saved))
+    }
+}

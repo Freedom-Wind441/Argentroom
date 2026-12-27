@@ -12,6 +12,9 @@ export interface Recipe {
   fast: boolean;
   grain: boolean;
   autoExposure: boolean;
+  rawWhiteBalance?: number;
+  rawTemperature?: number;
+  rawTint?: number;
   frameFormat?: string;
   frameFog?: number;
   frameLeaks?: number;

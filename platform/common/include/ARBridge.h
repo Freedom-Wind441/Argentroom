@@ -86,7 +86,7 @@ typedef struct {
     int32_t preview;            /* half-size proxy; never used for an export */
     int32_t pixel_ceiling;      /* output maximum pixels; never enlarged */
     int32_t edge_ceiling;       /* proxy edge ceiling */
-    int32_t white_balance;      /* 0 AsShot, 1 Daylight, 2 Tungsten, 3 Custom */
+    int32_t white_balance;      /* 0 AsShot, 1 Daylight, 2 Tungsten, 3 Custom, 4 experimental calibrated DNG */
     double temperature_k, tint;
     uint64_t admitted_bytes;    /* caller measured budget, zero = conservative native baseline */
 } ARRawOptions;

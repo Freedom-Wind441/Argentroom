@@ -4,7 +4,7 @@ name: OpenHarmony 6 public ARM64 native compatibility
 on:
   push:
     branches: ['platform/cross-platform-1.4.7']
-    paths: ['.github/workflows/openharmony-public-native.yml', 'platform/harmony/compile-public-ndk.sh']
+    paths: ['.github/workflows/openharmony-public-native.yml', 'platform/harmony/compile-public-ndk.sh', 'platform/harmony/entry/src/main/cpp/**', 'platform/common/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -44,6 +44,7 @@ jobs:
           [[ "$ORIGINAL" =~ ^[0-9a-f]{64}$ ]]
           ACTUAL="$(cat "$NAME.aa" "$NAME.ab" | sha256sum | awk '{print $1}')"
           test "$ACTUAL" = "$ORIGINAL"
+          test "$ACTUAL" = a315834ac133625efc912bd078f3e2b2550868d04aef1b5aa4f9679c8b3c9d8e
           echo "Original public SDK archive verified: $ACTUAL"
           printf '%s\n' "$ACTUAL" > original-archive.sha256
           # Extract only the Linux native component, not Windows, emulators,
@@ -78,6 +79,7 @@ jobs:
                           elif part!=".":depth+=1
                           assert depth>=0,(i.filename,target)
           PY
+          sha256sum native.zip | tee native-component.sha256
           unzip -q native.zip -d extracted
           find extracted -name oh-uni-package.json -print
           NATIVE="$(find "$SDK/extracted" -name ohos.toolchain.cmake | head -1)"
@@ -91,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           OHOS_BUILD_JOBS=2 bash platform/harmony/compile-public-ndk.sh
-          cp "$RUNNER_TEMP/ohos-public-6/original-archive.sha256" "$OHOS_NDK_OUT"
+          cp "$RUNNER_TEMP/ohos-public-6/"{original-archive,native-component}.sha256 "$OHOS_NDK_OUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

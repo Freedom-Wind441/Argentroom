@@ -41,6 +41,11 @@ struct Index {
   @State private fast: boolean = true;
   @State private grain: boolean = false;
   @State private autoExposure: boolean = true;
+  @State private rawWhiteBalance: number = 0;
+  @State private rawTemperature: number = 6504;
+  @State private rawTint: number = 1;
+  private rawBalanceLabels: SelectOption[] = [{value:'随拍摄'},{value:'日光'},{value:'钨丝灯'},
+    {value:'自定义'},{value:'室内 DNG 标定 · 实验'}];
   @State private frameFormat: string = '';
   @State private frameFog: number = 0;
   @State private frameLeaks: number = 0;
@@ -101,6 +106,7 @@ struct Index {
     return { film: this.film, filmEV: this.filmEV, paperID: this.paperID, paperEV: this.paperEV,
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
       headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure,
+      rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
       frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks };
   }
   private async open(kind: number, savedID: string = ''): Promise<void> {
@@ -123,6 +129,7 @@ struct Index {
       this.document = doc; this.pixels = undefined; this.showCaptures = false;
       this.original = undefined; this.developed = undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
+      this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
       this.receipt = '原片 SHA-256 ' + doc.sha256.substring(0, 12);
       this.status = doc.raw ? 'LibRaw · 原始传感器解码' : '系统色彩管理 · SDR 解码';
       this.busy = true;
@@ -434,6 +441,23 @@ struct Index {
           Text('显影参数').fontSize(17).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
           Blank()
           Text('DEVELOP').fontSize(10).fontColor(this.accent).letterSpacing(2)
+        }
+        if (this.isRaw) {
+          Row() {
+            Text('传感器白平衡').fontSize(15).fontColor('#F4F0EA')
+            Blank()
+            Text('RAW INPUT').fontSize(10).fontColor(this.accent)
+          }
+          Select(this.rawBalanceLabels).selected(this.rawWhiteBalance).accessibilityText('传感器白平衡')
+            .enabled(!this.exporting).onSelect((index: number) => { this.rawWhiteBalance=index; this.schedule(); })
+          if (this.rawWhiteBalance === 3) {
+            this.Dial('色温 · K',this.rawTemperature,1000,12000,(v:number)=>{this.rawTemperature=v;})
+            this.Dial('色调 · 绿色倍率',this.rawTint,0.2,1.8,(v:number)=>{this.rawTint=v;})
+          }
+          Text(this.rawWhiteBalance === 4 ?
+            '仅符合室内双光源标定条件的 DNG 生效；否则保留随拍摄结果。' :
+            '仅重新解码真实 RAW。原图比较保留随拍摄基准，不重复处理 JPEG。')
+            .fontSize(12).fontColor('#AAA49B')
         }
         this.Dial('底片曝光 · EV', this.filmEV, -4, 4, (v: number) => { this.filmEV = v; })
         if (this.currentFilm()?.group === 'color_reversal') {

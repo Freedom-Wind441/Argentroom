@@ -54,3 +54,24 @@ The Apple native display buffer is transferred from its C owner to immutable
 Foundation Data rather than copied. This avoids one explicit 4-byte-per-pixel
 memory copy (48 MB at 12 MP); actual process peak memory and device performance
 remain to be measured, and the pixel/admission limits are unchanged.
+
+### RAW input calibration (v1.4.8 development baseline)
+
+The iPhone/iPad and ArkUI inspector now offer as-shot, daylight, tungsten,
+custom temperature/tint and the explicitly experimental dual-illuminant
+DNG input calibration from the shared LibRaw boundary. Calibration is tied
+to the current RAW source, not ordinary JPEG or the next unrelated photo.
+The saved Apple recipe carries the optional input settings; old manifests
+remain as-shot. Preview cache identity includes the actual active decoder
+settings and full-res export freezes the same ones. Reference comparison is
+kept at the original as-shot decode. A DNG profile that fails the guarded
+calibration contract uses legacy as-shot, not an invented correction.
+
+Actual Linux portable C++ and N-API tests with the pinned CC0 Sony A7 III
+ARW succeeded: custom 3000 K/tint 1.3 altered the real 16-bit RAW input
+reference and film render; a second look shared the calibrated proxy;
+experimental DNG calibration on this non-DNG fell back byte-exactly; inactive
+slider values retained existing bytes; out-of-range input was rejected,
+full RAW development still worked, original SHA unchanged. These are not
+iPhone/iPad/Harmony device measurements or colour-validation on the user's
+phone.

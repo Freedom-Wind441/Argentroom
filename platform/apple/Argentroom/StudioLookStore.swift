@@ -57,7 +57,7 @@ struct StudioLookStore {
               inRange(recipe.filmEV,-4...4),inRange(recipe.paperEV,-3...3),
               inRange(recipe.highlights,-100...100),inRange(recipe.shadows,-100...100),
               inRange(recipe.whites,-100...100),inRange(recipe.blacks,-100...100),
-              inRange(recipe.halo,0...4),inRange(recipe.headroom,0...8),
+              inRange(recipe.halo,0...4),inRange(recipe.headroom,0...8),recipe.rawSettings.valid,
               recipe.frame.map({inRange($0.fog,0...4) && inRange($0.leaks,0...4)}) ?? true
         else{throw StudioLookError.invalidRecipe}
     }

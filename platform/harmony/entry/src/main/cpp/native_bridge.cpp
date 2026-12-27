@@ -2,7 +2,7 @@
  * The actual spectral and LibRaw code is shared; no JavaScript image filter. */
 #if defined(__OHOS__)
 #include <napi/native_api.h>
-#include <napi/native_node_api.h>
+// Public Node-API includes the registration types; no system-only header.
 #else
 #include <node_api.h>
 #endif
@@ -25,6 +25,13 @@ namespace {
 using Engine=std::shared_ptr<ARContext>;
 using Cancel=std::shared_ptr<ARCancel>;
 using Raw=std::shared_ptr<ARLinearRaw>;
+struct RawBalance {
+    int mode=0;
+    double kelvin=6504.0,tint=1.0;
+    bool operator==(const RawBalance& b) const noexcept {
+        return mode==b.mode && kelvin==b.kelvin && tint==b.tint;
+    }
+};
 struct Session {
     std::mutex admission,execution;
     std::string assets;
@@ -32,6 +39,7 @@ struct Session {
     Engine engine;
     std::string loadedAssets,cachedPath;
     int cachedCap=0;
+    RawBalance cachedBalance;
     Raw preview;
     ARRawInfo previewInfo{};
     std::atomic<bool> dropPreview{false};
@@ -46,6 +54,7 @@ struct Task {
     uint64_t budget=0;
     bool raw=false,proxy=false,includeReference=true,success=false;
     AROptions options{};
+    RawBalance balance;
     Cancel cancel;
     ARImage output{},reference{};
     ARRawInfo info{};
@@ -83,6 +92,18 @@ void recipe(napi_env e,napi_value v,Task& t){
     t.options.fast=boolean(e,prop(e,v,"fast"));
     t.options.grain=boolean(e,prop(e,v,"grain"));
     t.options.auto_exposure=boolean(e,prop(e,v,"autoExposure"));
+    if(t.raw){
+        bool hasBalance=false;AR_NAPI(napi_has_named_property(e,v,"rawWhiteBalance",&hasBalance));
+        if(hasBalance){
+            t.balance.mode=integer(e,prop(e,v,"rawWhiteBalance"),0,4);
+            t.balance.kelvin=num(e,prop(e,v,"rawTemperature"));
+            t.balance.tint=num(e,prop(e,v,"rawTint"));
+            if(t.balance.kelvin<1000.0||t.balance.kelvin>12000.0||t.balance.tint<0.2||t.balance.tint>1.8)
+                throw std::runtime_error("invalid RAW white balance");
+            // Inactive input sliders do not fragment the real RAW proxy.
+            if(t.balance.mode!=3){t.balance.kelvin=6504.0;t.balance.tint=1.0;}
+        }
+    }
     bool hasFrame=false;AR_NAPI(napi_has_named_property(e,v,"frameFormat",&hasFrame));
     if(hasFrame){
         t.frame=str(e,prop(e,v,"frameFormat"),true);
@@ -121,7 +142,7 @@ void execute(napi_env,void* data){
             t.info.width=t.w;t.info.height=t.h;
         }else{
             Raw decoded;
-            if(t.proxy&&state.preview&&state.cachedPath==t.path&&state.cachedCap==t.cap){
+            if(t.proxy&&state.preview&&state.cachedPath==t.path&&state.cachedCap==t.cap&&state.cachedBalance==t.balance){
                 decoded=state.preview;t.info=state.previewInfo;
             }else{
                 if(t.proxy){state.preview.reset();state.cachedPath.clear();}
@@ -133,11 +154,12 @@ void execute(napi_env,void* data){
                 ARRawOptions options{};ar_default_raw_options(&options);
                 options.preview=t.proxy;options.pixel_ceiling=t.cap;
                 options.edge_ceiling=t.proxy?1700:9000;options.admitted_bytes=t.budget;
+                options.white_balance=t.balance.mode;options.temperature_k=t.balance.kelvin;options.tint=t.balance.tint;
                 ARLinearRaw* p=nullptr;
                 rc=ar_decode_raw_fd(source.fd,scratch.fd,&options,t.cancel.get(),&t.info,&p);
                 if(rc){t.error=ar_last_error();return;}
                 decoded=Raw(p,ar_linear_raw_destroy);
-                if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.previewInfo=t.info;}
+                if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.cachedBalance=t.balance;state.previewInfo=t.info;}
             }
             rc=ar_render_linear_raw(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
             if(!rc&&t.proxy&&t.includeReference)rc=ar_linear_raw_reference(decoded.get(),t.cancel.get(),&t.reference);

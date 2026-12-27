@@ -48,6 +48,23 @@ const warm=performance.now()-start;
 assert.notDeepEqual(Buffer.from(raw.rgba),Buffer.from(altered.rgba));
 assert.deepEqual(Buffer.from(raw.reference),Buffer.from(altered.reference));
 console.log('PASS real RAW cache',raw.width,raw.height,'cold',cold,'ms warm',warm,'ms (host only)');
+const wb={...recipe,rawWhiteBalance:3,rawTemperature:3000,rawTint:1.3};
+const wbRaw=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,wb);
+assert.notDeepEqual(Buffer.from(wbRaw.reference),Buffer.from(raw.reference));
+assert.notDeepEqual(Buffer.from(wbRaw.rgba),Buffer.from(raw.rgba));
+const wbAgain=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,{...wb,filmEV:.4});
+assert.deepEqual(Buffer.from(wbAgain.reference),Buffer.from(wbRaw.reference));
+const calibrated=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,
+  {...recipe,rawWhiteBalance:4,rawTemperature:6504,rawTint:1});
+assert.deepEqual(Buffer.from(calibrated.reference),Buffer.from(raw.reference),'non-DNG legacy fallback');
+const asShot=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,
+  {...recipe,rawWhiteBalance:0,rawTemperature:4500,rawTint:1.5});
+assert.deepEqual(Buffer.from(asShot.rgba),Buffer.from(raw.rgba),'inactive input settings');
+assert.throws(()=>ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,
+  {...recipe,rawWhiteBalance:3,rawTemperature:13000,rawTint:1}));
+assert.equal(hash(),'250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f');
+console.log('PASS actual RAW WB modes, cache key, non-DNG calibrated fallback and input bounds');
+
 const rawFramed=await ar.renderRaw(path,'/tmp',true,2_000_000,1400*1024*1024,{...recipe,frameFormat:'120_645',frameFog:.7,frameLeaks:1.2});
 assert(rawFramed.width>=raw.width&&rawFramed.height>=raw.height);
 assert(rawFramed.width>rawFramed.height);

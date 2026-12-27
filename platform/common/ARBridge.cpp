@@ -294,7 +294,9 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
     return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
 #else
     if(source_fd<0||scratch_fd<0||source_fd==scratch_fd||!raw||
-       raw->white_balance<0||raw->white_balance>3||raw->pixel_ceiling<1||
+       raw->white_balance<0||raw->white_balance>4||
+       !std::isfinite(raw->temperature_k)||raw->temperature_k<1000.0||raw->temperature_k>12000.0||
+       !std::isfinite(raw->tint)||raw->tint<0.2||raw->tint>1.8||raw->pixel_ceiling<1||
        raw->pixel_ceiling>static_cast<int32_t>(max_pixels)||raw->edge_ceiling<1||
        raw->edge_ceiling>16000)
         return fail(SPK_ERR_BAD_ARGS,"invalid RAW request");
