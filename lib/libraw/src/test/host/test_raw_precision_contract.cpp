@@ -1422,6 +1422,19 @@ int main() {
         endian + "/wrong-magic endian-header TIFF parser candidate");
   }
 
+  // Known ORF/RW2 header extensions do not weaken DNG admission or permit
+  // unbounded IFD walks. Real CC0 specimens exercise their valid variants.
+  for (const uint16_t magic : {uint16_t(0x4f52), uint16_t(0x0055)}) {
+    sfraw::hosttest::PrecisionDngOptions options;
+    options.byteOrder = sfraw::hosttest::TiffByteOrder::kLittleEndian;
+    auto disguised = sfraw::hosttest::makePrecisionUncompressedDng(options);
+    ordered16(&disguised, 2U, magic);
+    checkHostilePreOpenMatrix(disguised, "vendor TIFF marker with DNGVersion");
+    auto cyclic = makeSubIfdCycle(options.byteOrder);
+    ordered16(&cyclic, 2U, magic);
+    checkHostilePreOpenMatrix(cyclic, "vendor TIFF marker with cyclic IFD graph");
+  }
+
   sfraw::hosttest::PrecisionDngOptions duplicateWhite;
   duplicateWhite.duplicateWhiteLevel = true;
   const std::vector<std::uint8_t> duplicateWhiteDng =
