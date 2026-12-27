@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-name: Independent ARM64 RGB8 conversion experiment
+name: Exact integrated ARM64 RGB8 and Android NDK ingress evidence
 on:
   push:
     branches: ['research/jpeg-ingress-vector-proof']
@@ -45,17 +45,17 @@ jobs:
               with open(name+'.rgba','wb') as f: f.write(actual.convert('RGBA').tobytes())
               print(name,actual.size,profile)
           PY
-      - name: Genuine ARM64 Shipping-style exact operator comparison
+      - name: Genuine ARM64 comparison using the actual CMake per-source FP flags
         run: |
           set -euo pipefail
           CPP=engine/spektra-core/src/main/cpp
           R=tools/research/jpeg-ingress
           D="$RUNNER_TEMP/jpeg"
-          C=(clang++ -std=c++17 -O3 -ffast-math -fno-finite-math-only -I "$CPP")
-          "${C[@]}" -Dspk=oldspk -c "$CPP/kernels/unpack_srgb.cpp" -o "$D/old.o"
-          "${C[@]}" -c "$R/vector_candidate.cpp" -o "$D/new.o"
+          C=(clang++ -std=c++17 -O3 -fno-fast-math -ffp-contract=off -I "$CPP")
+          "${C[@]}" -Dspk=oldspk -c "$R/scalar_reference.cpp" -o "$D/old.o"
+          "${C[@]}" -c "$CPP/kernels/unpack_srgb.cpp" -o "$D/new.o"
           clang++ -std=c++17 -O3 -fno-fast-math -I "$CPP" "$R/compare.cpp" "$D/old.o" "$D/new.o" -o "$D/compare"
-          "${C[@]}" "$CPP/tests/test_unpack_srgb_orientation.cpp" "$R/vector_candidate.cpp" -o "$D/geometry"
+          "${C[@]}" "$CPP/tests/test_unpack_srgb_orientation.cpp" "$CPP/kernels/unpack_srgb.cpp" -o "$D/geometry"
           file "$D/compare" | tee -a evidence/host.log
           "$D/geometry" | tee evidence/tiny-geometry.log
           CPU="$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')"
@@ -67,6 +67,44 @@ jobs:
         if: always()
         with:
           name: android-jpeg-ingress-vector-arm64-${{ github.sha }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
+  ndk-compile:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/jpeg-ingress-vector-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Official exact Android NDK compiler and genuine JNI translation units
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          NDK="$ANDROID_HOME/ndk/28.2.13676358"
+          if ! test -f "$NDK/source.properties"; then sdkmanager --install "ndk;28.2.13676358"; fi
+          cat "$NDK/source.properties"
+          TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CPP=engine/spektra-core/src/main/cpp
+          mkdir -p evidence "$RUNNER_TEMP/jpeg-jni"
+          D="$RUNNER_TEMP/jpeg-jni"
+          "$TC/aarch64-linux-android24-clang++" --version | tee evidence/compiler.log
+          "$TC/aarch64-linux-android24-clang++" -std=c++17 -O3 -fno-fast-math -ffp-contract=off -fPIC \
+            -I "$CPP" -c "$CPP/kernels/unpack_srgb.cpp" -o "$D/unpack.o"
+          "$TC/aarch64-linux-android24-clang++" -std=c++17 -O3 -ffast-math -fno-finite-math-only -fPIC \
+            -DSPK_ENABLE_VULKAN=1 -I "$CPP" -c "$CPP/spektra_jni.cpp" -o "$D/jni.o"
+          file "$D/"*.o | tee -a evidence/compiler.log
+          "$TC/llvm-nm" --defined-only "$D/jni.o" | grep -E 'Java_com_argentroom_engine_SpektraEngine_nativeUnpack(Srgb|OrientedSrgb)Band' | tee evidence/actual-jni-symbols.log
+          "$TC/llvm-nm" --defined-only --demangle "$D/unpack.o" | grep -E 'spk::unpack_srgb(_oriented)?_band' | tee evidence/actual-kernel-symbols.log
+          "$TC/llvm-nm" --undefined-only --demangle "$D/jni.o" | grep 'spk::unpack_srgb_oriented_band' | tee evidence/jni-kernel-reference.log
+          echo "Real Android NDK ABI compilation, not execution on a physical Android device." | tee -a evidence/compiler.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: android-rgb8-ndk-compile-${{ github.sha }}
           path: evidence/
           retention-days: 7
           if-no-files-found: warn

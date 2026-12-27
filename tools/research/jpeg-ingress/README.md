@@ -19,3 +19,12 @@ Host kernel timings are not end-to-end export or phone timings. The 270-degree
 prototype showed variable and sometimes worse x86_64 speed; leave that product
 path untouched absent independent evidence. An ARM64 VM also does not measure
 Snapdragon/Dimensity battery or phone memory bandwidth.
+
+## Integrated follow-up
+The integrated kernel is now copied verbatim from the independent Android
+camera branch (tree 078535407ad26acbf82bd556c86905f47d881f40). It activates
+only on Clang aarch64 and retains the old path otherwise. `scalar_reference.cpp`
+is the exact old product file from 3f07c7ca, compiled into a separate namespace
+for A/B. The follow-up uses the actual CMake per-source strict float options and
+separately compiles the genuine Android JNI and kernel translation units with
+NDK 28.2.13676358. This tests integration and ABI, not Android device execution.
