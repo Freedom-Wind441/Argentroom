@@ -38,3 +38,38 @@ used `cmp` with the originally downloaded 10,295,546-byte export; no generated
 settings or substituted image was used. This avoids breaking platform CI
 when the GitHub artifact expires. It is a deterministic reconstruction of a
 previously verified real Android export, not a new Android test run.
+
+
+## Ordinary material and physical rebate derivatives
+
+The second actual Android exporter fixture is produced by
+`CameraPortableProjectTest.actualStandardMaterialFixtureForPortableBridge`
+from the same CC0 DNG, with the Android print EDR control explicitly disabled.
+Its exact 4,838-byte manifest
+`android-standard-materials-manifest.json` has SHA-256
+`fff847e1c4d77a19f80d734f1318d850b79692099720221bc71b036c5fbfbb9d`.
+The complete actual Android export is 10,295,547 bytes, SHA-256
+`b127ea35d3cf135cb046c83688b69d9627f9fe1b047963ac16de789f4abf08c6`.
+The reconstruction script's `--standard-materials` flag verifies both the
+manifest and the complete previously exported file. No camera image is
+committed to source control.
+
+The pure native writer retains every source byte and unknown recipe token.
+It maps only known film IDs, compatible active print stock, positive direct
+scan/negative print route, and an explicitly composition-preserving standard
+physical rebate. A recognized LC display transform is cleared only when the
+user deliberately changes to another ordinary stock. Unsupported old DI,
+negative scan, EDR, custom development, grain/grade/filtration combinations,
+fixed-gate or annotated frames reject the requested transition while allowing
+a copy of the original complete package.
+
+`verify_portable_materials.py` validates the genuine Android producer and
+creates the eight independent derivative cases. The actual Android
+`actualPortableMaterialDerivativesRoundTrip` test reimports and loads all eight,
+including the actual engine configuration and unknown preserved data. The
+`ar_material_render_test` exercises those cases through the actual decoded
+scene-linear source and shared optical engine. The standard silver grade is
+also directly compared with explicit Android Y68/M0/C0 filtration of the same
+actual RAW. The Harmony host N-API model verifies exact file bytes against those
+Android-importer-validated outputs. These are bounded, reproducible host proofs,
+not a blanket cross-device or all-advanced-recipe color-equivalence claim.

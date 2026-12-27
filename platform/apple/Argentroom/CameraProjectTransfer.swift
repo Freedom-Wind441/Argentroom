@@ -70,10 +70,14 @@ final class CameraProjectTransfer:@unchecked Sendable {
         guard info.recipe_state==2 else{throw StudioError.native("原 Android 工程没有可回写的已编辑配方。")}
         let base=try mappedRecipe(info)
         try StudioLookStore.validate(current)
-        guard current.film==base.film,current.paperID==base.paperID,current.frame==base.frame else{
-            throw StudioError.native("胶片、相纸或片边发生改变；当前反向传输尚不支持这些更换。请保留本机工程或复制原 Android 工程。")
-        }
+        let changedMaterials = current.film != base.film || current.paperID != base.paperID
+        let changedFrame = current.frame != base.frame
         var e=ARProjectEdits()
+        if changedMaterials{e.mask |= UInt32(AR_PROJECT_EDIT_MATERIALS)}
+        if changedFrame{
+            e.mask |= UInt32(AR_PROJECT_EDIT_FRAME)
+            e.frame_fog=current.frame?.fog ?? 0;e.frame_leaks=current.frame?.leaks ?? 0
+        }
         func changed<T:BinaryInteger>(_ a:Double,_ b:Double,_ mask:T)->Bool{
             if a==b{return false};e.mask |= UInt32(mask);return true
         }
@@ -108,10 +112,22 @@ final class CameraProjectTransfer:@unchecked Sendable {
         guard e.mask != 0 else{throw StudioError.native("当前没有可回写的显影参数变化，可直接复制原 Android 工程。")}
         var output=AREditedManifest()
         defer{ar_camera_project_edited_manifest_free(&output)}
-        let rc=original.withUnsafeBytes{bytes in
-            ar_camera_project_edit_manifest(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,&e,&output)
+        // Keep all C string lifetimes strictly inside the synchronous
+        // shared manifest edit; neither engine nor it retain these pointers.
+        let rc=current.film.withCString{film in
+            current.paperID.withCString{paper in
+                (current.frame?.format.rawValue ?? "").withCString{frame in
+                    e.film_id=film;e.print_id=paper;e.frame_format=frame
+                    return original.withUnsafeBytes{bytes in
+                        ar_camera_project_edit_manifest(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,&e,&output)
+                    }
+                }
+            }
         }
         guard rc==0,let bytes=output.bytes,output.length>0 else{
+            if changedMaterials || changedFrame {
+                throw StudioError.native("原 Android 工程含尚未等价适配的胶片、相纸或片边路径，例如高光恢复、直接扫负片 / DI、特殊冲洗、银盐级别、旧固定裁切或日期信息。可复制原始工程，或独立保留本机版本。原工程没有修改。")
+            }
             throw StudioError.native("回写的控制超出该 Android 原配方兼容范围，原工程未修改。")
         }
         return Data(bytes:bytes,count:output.length)

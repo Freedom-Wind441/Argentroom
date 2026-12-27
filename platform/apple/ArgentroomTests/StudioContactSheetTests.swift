@@ -38,6 +38,18 @@ final class StudioContactSheetTests:XCTestCase{
         XCTAssertEqual(studio.recipe.crop,original.crop);XCTAssertEqual(studio.recipe.rawImport,original.rawImport)
         XCTAssertEqual(studio.recipe.frame,original.frame);XCTAssertEqual(studio.recipe.filmEV,original.filmEV)
     }
+    @MainActor func testSwitchStockSelectsRealDefaultPaperWhileReselectPreservesChoice()throws{
+        let studio=StudioModel()
+        let portra=try XCTUnwrap(studio.films.first{$0.id=="kodak_portra_400"})
+        let vision=try XCTUnwrap(studio.films.first{$0.id=="kodak_vision3_500t"})
+        let slide=try XCTUnwrap(studio.films.first{$0.id=="fujifilm_velvia_100"})
+        studio.recipe.film=portra.id;studio.recipe.paperID="kodak_2383"
+        studio.selectFilm(portra);XCTAssertEqual(studio.recipe.paperID,"kodak_2383")
+        studio.selectFilm(vision);XCTAssertEqual(studio.recipe.film,vision.id);XCTAssertEqual(studio.recipe.paperID,"")
+        studio.recipe.paperID="kodak_portra_endura"
+        studio.selectFilm(slide);XCTAssertTrue(studio.recipe.paperID.isEmpty)
+        studio.selectFilm(portra);XCTAssertTrue(studio.recipe.paperID.isEmpty)
+    }
     @MainActor func testCancelledContactSequenceDoesNotCompleteOtherProofsOrApplyAnything()async throws{
         let studio=StudioModel();studio.openSample()
         let request=StudioContactRequest(source:studio.photoIdentity,recipe:studio.recipe,stocks:studio.contactSheetDefaults)

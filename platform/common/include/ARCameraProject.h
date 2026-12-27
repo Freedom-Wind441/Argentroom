@@ -49,7 +49,8 @@ enum {
     AR_PROJECT_EDIT_HALATION=1u<<6, AR_PROJECT_EDIT_HEADROOM=1u<<7,
     AR_PROJECT_EDIT_GRAIN=1u<<8, AR_PROJECT_EDIT_AUTO_EXPOSURE=1u<<9,
     AR_PROJECT_EDIT_RAW_WB=1u<<10, AR_PROJECT_EDIT_CROP=1u<<11,
-    AR_PROJECT_EDIT_ALL=(1u<<12)-1
+    AR_PROJECT_EDIT_MATERIALS=1u<<12, AR_PROJECT_EDIT_FRAME=1u<<13,
+    AR_PROJECT_EDIT_ALL=(1u<<14)-1
 };
 typedef struct {
     uint32_t mask;
@@ -58,6 +59,12 @@ typedef struct {
     double raw_temperature,raw_tint;
     int32_t crop_active;
     double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
+    /* Valid for the matching bit only. Empty paper means native default;
+     * an empty frame is explicit disable, never a missing selection. */
+    const char* film_id;
+    const char* print_id;
+    const char* frame_format;
+    double frame_fog,frame_leaks;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

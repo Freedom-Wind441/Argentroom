@@ -12,15 +12,17 @@ export function proofDefaults(current:string,stocks:ProofStock[]):string[]{
   }
   return result;
 }
-export function selectedPaper(base:string,stock:ProofStock,papers:ProofStock[]):string{
-  if(stock.group==='color_reversal'||(stock.monochrome&&!papers.some((paper:ProofStock)=>paper.id===base&&paper.monochrome))){return '';}
-  return base;
+export function selectedPaper(base:string,currentFilm:string,stock:ProofStock):string{
+  // A different negative selects its actual catalog printing support (the
+  // shared native engine resolves the empty ID); reversal scans directly.
+  // Re-selecting the current stock must retain an explicit paper.
+  return currentFilm===stock.id?base:'';
 }
-export function proofVariant(base:Recipe,stock:ProofStock,papers:ProofStock[]):Recipe{
+export function proofVariant(base:Recipe,stock:ProofStock):Recipe{
   // Every actual artistic and source-specific value is copied; only the
   // chosen film, compatible paper, and explicitly excluded physical rebate
   // differ. This small variant never becomes the saved recipe itself.
-  return {film:stock.id,filmEV:base.filmEV,paperID:selectedPaper(base.paperID,stock,papers),paperEV:base.paperEV,
+  return {film:stock.id,filmEV:base.filmEV,paperID:selectedPaper(base.paperID,base.film,stock),paperEV:base.paperEV,
     highlights:base.highlights,shadows:base.shadows,whites:base.whites,blacks:base.blacks,halo:base.halo,
     headroom:base.headroom,fast:base.fast,grain:base.grain,autoExposure:base.autoExposure,
     rawWhiteBalance:base.rawWhiteBalance,rawTemperature:base.rawTemperature,rawTint:base.rawTint,

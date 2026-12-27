@@ -473,11 +473,20 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         if(ar_camera_project_manifest(static_cast<const uint8_t*>(data),length,&info)||info.recipe_state!=2)
             throw std::runtime_error("original Android project has no compatible edited recipe");
         auto target=a[1];Task t;t.raw=info.is_raw!=0;recipe(e,target,t);
-        if(t.film!=info.film_id||t.paper!=info.print_id||t.frame!=info.frame_format||
+        const bool changedMaterials=t.film!=info.film_id||t.paper!=info.print_id;
+        const bool changedFrame=t.frame!=info.frame_format||
            (!t.frame.empty()&&(num(e,prop(e,target,"frameFog"))!=info.frame_fog||
-                                num(e,prop(e,target,"frameLeaks"))!=info.frame_leaks)))
-            throw std::runtime_error("changing film, print stock or border cannot yet be written back");
+                                num(e,prop(e,target,"frameLeaks"))!=info.frame_leaks));
         ARProjectEdits edits{};
+        if(changedMaterials){
+            edits.mask|=AR_PROJECT_EDIT_MATERIALS;edits.film_id=t.film.c_str();edits.print_id=t.paper.c_str();
+        }
+        if(changedFrame){
+            edits.mask|=AR_PROJECT_EDIT_FRAME;edits.frame_format=t.frame.c_str();
+            if(!t.frame.empty()){
+                edits.frame_fog=num(e,prop(e,target,"frameFog"));edits.frame_leaks=num(e,prop(e,target,"frameLeaks"));
+            }
+        }
         auto change=[&](const char* key,double baseline,uint32_t mask,double& value){
             const double current=num(e,prop(e,target,key));
             if(current!=baseline){edits.mask|=mask;value=current;}
@@ -521,8 +530,11 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         }
         if(!edits.mask)throw std::runtime_error("no supported changed controls; copy original project instead");
         struct Owned { AREditedManifest v{};~Owned(){ar_camera_project_edited_manifest_free(&v);} } out;
-        if(ar_camera_project_edit_manifest(static_cast<const uint8_t*>(data),length,&edits,&out.v))
+        if(ar_camera_project_edit_manifest(static_cast<const uint8_t*>(data),length,&edits,&out.v)){
+            if(changedMaterials||changedFrame)
+                throw std::runtime_error("原工程含尚未等价适配的显影、相纸或片边路径（高光恢复、负片扫描 / DI、专门冲洗、银盐级别或片边标记等）；可复制原 Android 工程，或保留独立本机版本。");
             throw std::runtime_error("changed controls are not compatible with the original Android recipe");
+        }
         napi_value result;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,out.v.length,&dst,&result));
         std::memcpy(dst,out.v.bytes,out.v.length);return result;
     }catch(const std::exception& err){return error(e,err);}

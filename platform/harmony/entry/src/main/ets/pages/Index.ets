@@ -306,8 +306,8 @@ struct Index {
   private chooseFilm(stock: Film): void {
     if (this.exporting) { return; }
     this.stopFilmSearch();
+    this.paperID=selectedPaper(this.paperID,this.film,this.asProofStock(stock));
     this.film = stock.id;
-    this.paperID=selectedPaper(this.paperID,this.asProofStock(stock),this.papers.map((paper:Film)=>this.asProofStock(paper)));
     this.schedule();
   }
   private asProofStock(stock:Film):ProofStock{
@@ -349,13 +349,13 @@ struct Index {
     await previous;
     const service=this.studio,doc=this.contactDocument,base=this.contactBase;
     if(!this.contactValid(generation)||!service||!doc||!base){return;}
-    const stocks=this.contactFilms();const papers=this.papers.map((stock:Film)=>this.asProofStock(stock));
+    const stocks=this.contactFilms();
     try{
       const input=await service.contactInput(doc,base);
       for(const stock of stocks){
         if(!this.contactValid(generation)){return;}
         let bitmap:image.PixelMap|undefined=undefined;
-        const variant=proofVariant(base,this.asProofStock(stock),papers);
+        const variant=proofVariant(base,this.asProofStock(stock));
         const paper=stock.group==='color_reversal'?'反转片 · 直接扫描':(this.papers.find((p:Film)=>p.id===variant.paperID)?.name??'默认匹配相纸');
         try{
           const result=await service.contactRender(doc,input,variant,()=>this.contactValid(generation));
@@ -591,7 +591,7 @@ struct Index {
               .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
             Button('传回 Android · 新显影版本').fontSize(12).height(36).backgroundColor('#35302B')
               .enabled(!this.exporting&&!this.importing).onClick(()=>this.copyDerivedProject())
-            Text('仅回写兼容曝光、影调、光晕、颗粒、自定义 RAW 白平衡和构图；更换胶片/相纸/片边暂不支持。原 Android 工程持续独立保留。')
+            Text('可回写兼容曝光、影调、光晕、颗粒、自定义 RAW 白平衡、构图及标准胶片、相纸和保留画面的物理片边；未适配的高级路线不改写，原 Android 工程持续独立保留。')
               .fontSize(11).fontColor('#AAA49B')
 
           }

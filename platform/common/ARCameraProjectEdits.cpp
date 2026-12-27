@@ -2,7 +2,9 @@
 #include "ARCameraProjectWriter.hpp"
 #include "ARCameraProject.h"
 #include "profiles/json_min.h"
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -12,6 +14,7 @@
 #include <new>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 namespace ar::portable {
 namespace {
 using spk::json::Parser;
@@ -30,6 +33,47 @@ std::string number(double value,double lo,double hi) {
     out<<std::setprecision(std::numeric_limits<double>::max_digits10)<<value;
     return out.str();
 }
+// Generated from the same canonical stock data actually used by Android
+// and verified against the optical profiles. The portable bridge can
+// independently resolve a default paper without trusting a UI label.
+struct Material {
+    const char* id;
+    bool film, positive, silver;
+    const char* target;
+};
+constexpr Material catalog[]{
+#include "ARProjectCatalog.inc"
+};
+Material material(const std::string& id,bool film) {
+    auto at=std::lower_bound(std::begin(catalog),std::end(catalog),id,
+        [](const Material& m,const std::string& key){return std::string_view(m.id)<key;});
+    check(at!=std::end(catalog)&&id==at->id&&at->film==film,"unknown or wrong-stage stock");
+    return *at;
+}
+const Value* child(const Value& node,const char* key) {
+    check(node.is_object(),"missing object");
+    return node.has(key)?&node.at(key):nullptr;
+}
+bool flagValue(const Value& node,const char* key,bool fallback=false) {
+    const auto* v=child(node,key);
+    if(!v)return fallback;
+    check(v->type==spk::json::Type::Bool,"invalid route flag");return v->boolean;
+}
+double numericValue(const Value& node,const char* key,double fallback=0) {
+    const auto* v=child(node,key);
+    if(!v)return fallback;
+    check(v->is_number()&&!v->is_null_number&&std::isfinite(v->number),"invalid route number");
+    return v->number;
+}
+std::string stringValue(const Value& node,const char* key,const char* fallback="") {
+    const auto* v=child(node,key);
+    return v?v->as_string():std::string(fallback);
+}
+bool rebateFormat(const std::string& format) {
+    static constexpr const char* formats[]={"135","135_half","120_645","120_6x6","120_6x7",
+        "120_6x8","120_6x9","135_xpan","120_6x12","120_6x17"};
+    return std::find(std::begin(formats),std::end(formats),format)!=std::end(formats);
+}
 // Replace only explicitly targeted value tokens. Never round-trip unrelated
 // numbers through double, re-escape strings or search for keys by substring.
 std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,const Changes& c) {
@@ -41,7 +85,19 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
     std::map<size_t,std::pair<size_t,std::string>> patches;
     auto set=[&](const Value& node,std::string text) {
         auto [start,end]=spans.at(&node);
-        patches.emplace(start,std::make_pair(end,std::move(text)));
+        check(patches.emplace(start,std::make_pair(end,std::move(text))).second,"duplicate edit");
+    };
+    std::map<size_t,std::string> insertions;
+    auto put=[&](const Value& object,const char* key,std::string text) {
+        check(object.is_object(),"missing edit object");
+        if(object.has(key)){set(object.at(key),std::move(text));return;}
+        // Insert a missing known member immediately before its actual closing
+        // brace; preserve all original whitespace and unknown/key spellings.
+        const size_t pos=spans.at(&object).second-1;
+        check(s[pos]=='}',"invalid object span");
+        auto& inserted=insertions[pos];
+        if(!object.object.empty()||!inserted.empty())inserted+=',';
+        inserted+='"';inserted+=key;inserted+="\":";inserted+=text;
     };
     auto flag=[&](const Value& node,bool b) { set(node,b?"true":"false"); };
     if (c.filmEV) set(cam.at("exposureCompensationEv"),number(*c.filmEV,-8,8));
@@ -85,6 +141,95 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
             set(input.at("cropSize"),pair(crop.sizeX,crop.sizeY,.00001));
         }
     }
+    if (c.materials) {
+        const auto old=material(info.film_id,true);
+        const auto next=material(c.materials->film,true);
+        const auto& output=r.at("output");
+        const bool scan=flagValue(output,"scanFilm"),di=flagValue(output,"digitalIntermediate");
+        const bool filmChanged=c.materials->film!=info.film_id;
+        // Only routes that the native renderer actually displays are
+        // transferable. Never silently turn a negative scan or DI into a
+        // paper print. The original full recipe can always be copied.
+        check(!di&&scan==old.positive,"unsupported previous material route");
+        check(numericValue(r,"filmDevelopmentSeconds")==0&&numericValue(r,"printDevelopmentSeconds")==0,
+              "unsupported custom development");
+        if(const auto* print=child(r,"print"))
+            check((old.positive&&next.positive)||!flagValue(*print,"extendedDynamicRange"),
+                  "unsupported print highlight recovery");
+        const auto& enlarger=r.at("enlarger");
+        if(!old.positive||!next.positive){
+            check(stringValue(enlarger,"paperGrade","2")=="2","unsupported non-standard paper grade");
+            check(stringValue(enlarger,"illuminant","TH-KG3")=="TH-KG3"&&
+                  numericValue(enlarger,"yFilterShift")==0&&numericValue(enlarger,"mFilterShift")==0&&
+                  numericValue(enlarger,"preflashExposure")==0&&numericValue(enlarger,"preflashYFilterShift")==0&&
+                  numericValue(enlarger,"preflashMFilterShift")==0&&numericValue(enlarger,"lensBlur")==0&&
+                  flagValue(enlarger,"printExposureCompensation",true),"unsupported precision enlarger controls");
+            if(const auto* diffusion=child(enlarger,"diffusion"))
+                check(!flagValue(*diffusion,"active"),"unsupported enlarger diffusion");
+        }
+        // Android disables the three colour grain sub-layers for silver
+        // negatives. Until the native grade/grain path is extended, don't
+        // assert interchangeability of an enabled silver grain simulation.
+        check(!(old.silver||next.silver)||!info.grain,"unsupported silver grain configuration");
+        auto validatePartner=[](const Material& film,const std::string& id) {
+            const auto chosen=material(id,false);
+            check(!film.silver||chosen.silver,"incompatible silver film and paper");
+            // Native default neutral CC uses the profile database; colour
+            // negatives on graded silver paper use Android's explicit
+            // {C=0,M=0,Y=68} instead, so those routes are not yet equivalent.
+            check(film.silver||!chosen.silver||id=="lab_print_2302","unsupported colour negative on graded silver paper");
+        };
+        if(!old.positive)validatePartner(old,info.print_id);
+        if(const auto* balance=child(r,"creativeWb"))
+            check(!flagValue(*balance,"balanceToFilmStock"),"unsupported film-balanced color correction");
+        if(const auto* grade=child(r,"grade")){
+            const auto look=stringValue(*grade,"displayLook");
+            check(look.empty()||(look=="filmic.lc_standard.219e3035"&&filmChanged),
+                  "unsupported display look");
+            if(!look.empty())set(grade->at("displayLook"),"\"\""); // plain stock selection leaves LC
+        }
+        std::string paper=c.materials->paper;
+        if(next.positive) {
+            // The native reversal route has no paper picker. Android keeps
+            // the dormant prior paper ID; it has no effect on the scan.
+            check(paper.empty()||paper==info.print_id,"positive film has no active print partner");
+            paper=info.print_id;
+            if(paper.empty())paper="kodak_2383";
+            material(paper,false);
+        } else {
+            if(paper.empty())paper=next.target;
+            validatePartner(next,paper);
+        }
+        if(filmChanged)set(r.at("filmProfile"),"\""+c.materials->film+"\"");
+        if(paper!=info.print_id)put(r,"printProfile","\""+paper+"\"");
+        if(scan!=next.positive)put(output,"scanFilm",next.positive?"true":"false");
+    }
+    if(c.frame) {
+        check(!info.has_unmapped_geometry&&!info.has_unmapped_masks&&!info.has_unmapped_stamp,
+              "unsupported previous frame geometry or annotation");
+        const auto& edge=cam.at("filmEdge");
+        check(!flagValue(edge,"dateActive")&&!flagValue(edge,"dateWithData")&&stringValue(edge,"edgeText").empty(),
+              "unsupported frame annotation");
+        // Native uses the shared engine's standard strip and fixed seeds.
+        // Do not invent a mapping from a custom legacy carrier or gate.
+        check(stringValue(edge,"mode","strip")=="strip"&&stringValue(edge,"gate","auto")=="auto"&&
+              stringValue(edge,"holes","white")=="white"&&stringValue(edge,"carrier","none")=="none"&&
+              numericValue(edge,"cameraSeed",1)==1&&numericValue(edge,"frameSeed",1)==1&&
+              numericValue(edge,"frameNumber",0)==0,"unsupported non-standard film rebate");
+        const auto& frame=*c.frame;
+        if(frame.format.empty()){
+            if(flagValue(edge,"active"))set(edge.at("active"),"false");
+        }else{
+            check(rebateFormat(frame.format),"unknown film rebate format");
+            put(edge,"active","true");
+            put(edge,"format","\""+frame.format+"\"");
+            put(edge,"preserveComposition","true");
+            put(edge,"fog",number(frame.fog,0,4));
+            put(edge,"leaks",number(frame.leaks,0,4));
+        }
+    }
+    for(auto& [pos,member]:insertions)
+        check(patches.emplace(pos,std::make_pair(pos,std::move(member))).second,"overlapping insertion");
     std::string result;
     size_t cursor=0;
     for (const auto& [start,patch]:patches) {
@@ -125,6 +270,14 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
         if(e->mask&AR_PROJECT_EDIT_AUTO_EXPOSURE)c.autoExposure=flag(e->auto_exposure);
         if(e->mask&AR_PROJECT_EDIT_RAW_WB)c.customWB=ar::portable::CustomWB{e->raw_temperature,e->raw_tint};
         if(e->mask&AR_PROJECT_EDIT_CROP)c.crop=ar::portable::Crop{flag(e->crop_active),e->crop_center_x,e->crop_center_y,e->crop_size_x,e->crop_size_y};
+        if(e->mask&AR_PROJECT_EDIT_MATERIALS){
+            if(!e->film_id||!e->print_id)return 1;
+            c.materials=ar::portable::Materials{e->film_id,e->print_id};
+        }
+        if(e->mask&AR_PROJECT_EDIT_FRAME){
+            if(!e->frame_format)return 1;
+            c.frame=ar::portable::FilmRebate{e->frame_format,e->frame_fog,e->frame_leaks};
+        }
         const std::string edited=ar::portable::editManifest(std::string(reinterpret_cast<const char*>(original),length),c);
         auto* memory=static_cast<uint8_t*>(std::malloc(edited.size()));
         if(!memory)return 2;

@@ -11,8 +11,9 @@ DNG = "50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
 parent, out = map(lambda s: Path(s).resolve(), sys.argv[1:])
 out.mkdir()
 binary = out/"probe"
+subprocess.run([sys.executable, COMMON/"generate-project-catalog.py",out/"ARProjectCatalog.inc"],check=True)
 subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                "-O2", "-fno-fast-math", "-I", COMMON/"include", "-I",
+                "-O2", "-fno-fast-math", "-I", out, "-I", COMMON/"include", "-I",
                 COMMON.parents[1]/"engine/spektra-core/src/main/cpp", COMMON/"ARCameraProject.cpp",
                 COMMON/"ARCameraProjectWriter.cpp", COMMON/"ARCameraProjectEdits.cpp", COMMON/"tests/camera_writer_test.cpp",
                 "-o", binary] + ([] if sys.platform=="darwin" else ["-lcrypto"]), check=True)

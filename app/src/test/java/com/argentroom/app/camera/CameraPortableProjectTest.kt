@@ -232,4 +232,102 @@ class CameraPortableProjectTest {
         assertEquals(expect,fileDigest(fixture))
     }
 
+    /** Actual Android producer for the presently representable native stock/paper subset. */
+    @Test fun actualStandardMaterialFixtureForPortableBridge() {
+        val root=System.getenv("ARGENTROOM_MATERIAL_ROOT")
+        val input=System.getenv("ARGENTROOM_PROJECT_DNG")
+        org.junit.Assume.assumeTrue("licensed material proof not requested",root!=null&&input!=null)
+        val original=File(checkNotNull(input))
+        val sha="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        assertEquals(sha,digest(original.readBytes()))
+        val shot=SpCameraStorage.newCapture(app,1720000123456L)
+        original.inputStream().use{src->shot.dng.outputStream().use{dst->src.copyTo(dst,65536)}}
+        val source=SpCameraStorage.uriFor(app,shot.retainDngOnly())
+        val state=ParamsState().apply{
+            filmProfile="kodak_portra_400";printProfile="kodak_2383"
+            scanFilm=false;digitalIntermediate=false;extendedDynamicRange=false
+            filmDevelopmentSeconds=0;printDevelopmentSeconds=0;paperGrade="2"
+            exposureCompensationEv=.5f;cameraToneShadows=25f;cameraToneHighlights=-15f
+            grainActive=false;halHalationAmount=.75f;halationHeadroomEv=3f
+            rawWhiteBalance=com.argentroom.libraw.WhiteBalance.CUSTOM;rawTemperature=4200f;rawTint=1.15f
+        }
+        val recipe=Presets.toJsonString(state)
+        assertTrue(Recipes.saveJson(app,checkNotNull(Recipes.keyFor(source)),recipe,file(source).name,0))
+        val (pack,uri)=destination("standard-materials.argentroom")
+        assertEquals(CameraProjectCodec.RecipeState.EDITED,CameraPortableProject.export(app,source,uri))
+        val restored=CameraPortableProject.restore(app,uri)
+        assertEquals(sha,digest(file(restored).readBytes()))
+        val live=ParamsState();assertTrue(Recipes.load(app,Recipes.keyFor(restored),live))
+        assertEquals(recipe,Presets.toJsonString(live))
+        val out=File(checkNotNull(root)).apply{mkdirs()}
+        pack.copyTo(File(out,"standard-materials.argentroom"),overwrite=false)
+        assertEquals(sha,digest(original.readBytes()))
+        File(out,"standard-android-recipe.json").writeText(recipe)
+    }
+
+    @Test fun actualPortableMaterialDerivativesRoundTrip() {
+        val root=System.getenv("ARGENTROOM_MATERIAL_ROOT")
+        org.junit.Assume.assumeTrue("licensed material derivatives not requested",root!=null)
+        val dir=File(checkNotNull(root))
+        val sha="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        data class Expect(val name:String,val film:String,val print:String,val scan:Boolean,val frame:Boolean=false)
+        val cases=listOf(
+            Expect("slide","fujifilm_velvia_100","kodak_2383",true),
+            Expect("negative","kodak_vision3_500t","fujifilm_crystal_archive_typeii",false),
+            Expect("silver","kodak_tri_x_400","ilford_multigrade_iv_rc",false),
+            Expect("paper","kodak_portra_400","kodak_portra_endura",false),
+            Expect("frame","kodak_portra_400","kodak_2383",false,true),
+            Expect("frameoff","kodak_portra_400","kodak_2383",false),
+            Expect("slide-to-negative","kodak_portra_400","kodak_portra_endura",false),
+            Expect("lc-exit","fujifilm_velvia_100","kodak_2383",true))
+        val parent=File(dir,"standard-materials.argentroom")
+        val original=parent.readBytes();val parentSha=digest(original)
+        val results=org.json.JSONArray();val seen=mutableSetOf<String>()
+        for(case in cases){
+            val current=File(File(dir,"derived"),case.name+".argentroom")
+            val packageSHA=digest(current.readBytes())
+            val (providerFile,uri)=destination(case.name+".argentroom")
+            current.copyTo(providerFile,overwrite=true)
+            val source=CameraPortableProject.restore(app,uri)
+            assertEquals(sha,digest(file(source).readBytes()))
+            val key=checkNotNull(Recipes.keyFor(source))
+            assertTrue("each derivative has independent source identity",seen.add(key))
+            val st=ParamsState()
+            assertTrue(Recipes.load(app,key,st))
+            assertEquals(case.film,st.filmProfile);assertEquals(case.print,st.printProfile)
+            assertEquals(case.scan,st.scanFilm);assertFalse(st.digitalIntermediate)
+            assertFalse(st.extendedDynamicRange);assertEquals(0,st.filmDevelopmentSeconds)
+            assertEquals(0,st.printDevelopmentSeconds);assertFalse(st.filmicLc)
+            val native=st.toParams()
+            assertEquals(case.film,native.filmProfile);assertEquals(case.print,native.printProfile)
+            assertEquals(case.scan,native.io.scanFilm);assertFalse(native.io.digitalIntermediate)
+            assertEquals(case.frame,native.camera.filmEdge.active)
+            if(case.name=="silver"){
+                assertFalse(native.settings.neutralPrintFiltersFromDatabase)
+                assertEquals(68f,native.enlarger.yFilterNeutral,.00001f)
+                assertEquals(0f,native.enlarger.mFilterNeutral,.00001f)
+                assertEquals(1f,native.enlarger.printExposure,.00001f)
+            }
+            if(case.name=="lc-exit"){
+                val saved=checkNotNull(Recipes.peek(app,key))
+                assertEquals(9007199254740993L,saved.params.getJSONObject("grade")
+                    .getJSONObject("unmappedFuture").getLong("large"))
+            }
+            assertEquals(case.frame,st.filmEdge.active)
+            if(case.frame){
+                assertEquals("120_645",st.filmEdge.format);assertTrue(st.filmEdge.preserveComposition)
+                assertEquals(.6f,st.filmEdge.fog,.00001f);assertEquals(.35f,st.filmEdge.leaks,.00001f)
+            }
+            assertEquals(.5f,st.exposureCompensationEv,.00001f)
+            assertEquals(25f,st.cameraToneShadows,.00001f);assertEquals(-15f,st.cameraToneHighlights,.00001f)
+            assertEquals(4200f,st.rawTemperature,.00001f)
+            assertEquals(1.15f,st.rawTint,.00001f)
+            assertEquals(packageSHA,digest(current.readBytes()))
+            results.put(org.json.JSONObject().put("file",case.name).put("packageSha",packageSHA)
+                .put("sourceSha",sha).put("recipe",Presets.parseImportJson(Presets.toJsonString(st))))
+        }
+        assertEquals(parentSha,digest(parent.readBytes()))
+        File(dir,"android-import-evidence.json").writeText(results.toString(2))
+    }
+
 }

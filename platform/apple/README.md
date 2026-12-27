@@ -15,7 +15,7 @@ film. These are preview prints, not full-resolution final exports.
 
 ## Build
 
-Use Apple Xcode with the iOS 17 or later SDK, XcodeGen, CMake and Ninja.
+Use Apple Xcode with the iOS 17 or later SDK, XcodeGen, CMake, Ninja and Python 3.
 From repository root, run:
 
     bash platform/apple/prepare-assets.sh

@@ -25,6 +25,30 @@ int main(int argc,char** argv) {
         } else if (kind=="b" || kind=="jpeg") {
             c.filmEV=-.75; c.paperEV=1; c.shadows=-12;
             c.crop=Crop{true,.62,.39,.35,.25};
+        } else if (kind=="slide") {
+            c.materials=Materials{"fujifilm_velvia_100",""};
+        } else if (kind=="negative") {
+            c.materials=Materials{"kodak_vision3_500t","fujifilm_crystal_archive_typeii"};
+        } else if (kind=="silver") {
+            c.materials=Materials{"kodak_tri_x_400",""};
+        } else if (kind=="silverbad") {
+            c.materials=Materials{"kodak_tri_x_400","kodak_2383"};
+        } else if (kind=="colouronsilver") {
+            c.materials=Materials{"kodak_portra_400","ilford_multigrade_iv_rc"};
+        } else if (kind=="paper") {
+            c.materials=Materials{"kodak_portra_400","kodak_portra_endura"};
+        } else if (kind=="portra") {
+            c.materials=Materials{"kodak_portra_400",""};
+        } else if (kind=="unknownfilm") {
+            c.materials=Materials{"not_a_real_stock",""};
+        } else if (kind=="wrongstage") {
+            c.materials=Materials{"kodak_2383",""};
+        } else if (kind=="frame") {
+            c.frame=FilmRebate{"120_645",.6,.35};
+        } else if (kind=="frameoff") {
+            c.frame=FilmRebate{"",0,0};
+        } else if (kind=="framebad") {
+            c.frame=FilmRebate{"bad",0,0};
         } else if (kind=="off") {
             c.crop=Crop{false,0,0,0,0};
         } else if (kind=="bad") {

@@ -8,9 +8,20 @@ file(GLOB CORE_FILES CONFIGURE_DEPENDS
     "${CORE}/gpu/*.cpp" "${CORE}/kernels/*.cpp" "${CORE}/io/*.cpp"
     "${CORE}/model/*.cpp" "${CORE}/profiles/*.cpp" "${CORE}/runtime/*.cpp"
     "${CORE}/runtime/stages/*.cpp")
+# Same actual Android and optical metadata. Generate a compact read-only table
+# on the host; no dynamic filesystem lookup or second manual catalog.
+find_program(AR_HOST_PYTHON NAMES python3 REQUIRED NO_CMAKE_FIND_ROOT_PATH)
+set(AR_PROJECT_CATALOG "${CMAKE_CURRENT_BINARY_DIR}/generated/ARProjectCatalog.inc")
+set(AR_PROJECT_CATALOG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/assets/silverphase/stock_catalog.json")
+file(GLOB AR_PROJECT_PROFILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/spektra-core/src/main/assets/spektra/profiles/*.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/generate-project-catalog.py" "${AR_PROJECT_CATALOG_SOURCE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/spektra-core/src/main/assets/spektra/catalog.json" ${AR_PROJECT_PROFILES})
+execute_process(COMMAND "${AR_HOST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/generate-project-catalog.py"
+    "${AR_PROJECT_CATALOG}" COMMAND_ERROR_IS_FATAL ANY)
 add_library(argentroom_portable STATIC ARBridge.cpp ARCameraProject.cpp ARCameraProjectEdits.cpp "${CORE}/spektra.cpp" ${CORE_FILES})
 set_target_properties(argentroom_portable PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(argentroom_portable PUBLIC include PRIVATE "${CORE}")
+target_include_directories(argentroom_portable PUBLIC include PRIVATE "${CORE}" "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_options(argentroom_portable PRIVATE -O3 -ffast-math -fno-finite-math-only)
 set_source_files_properties(ARBridge.cpp ARCameraProject.cpp ARCameraProjectEdits.cpp "${CORE}/kernels/unpack_srgb.cpp" PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
 find_package(Threads REQUIRED)
@@ -78,6 +89,9 @@ if(AR_BUILD_TESTS AND AR_ENABLE_RAW)
     endif()
     add_executable(ar_raw_matrix tests/raw_matrix.cpp)
     target_link_libraries(ar_raw_matrix PRIVATE argentroom_portable)
+    add_executable(ar_material_render_test tests/material_render_test.cpp)
+    target_include_directories(ar_material_render_test PRIVATE "${CORE}" "${RAW_ROOT}/src/main/cpp" "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(ar_material_render_test PRIVATE argentroom_portable)
     add_executable(ar_camera_project_test tests/camera_project_test.cpp)
     target_link_libraries(ar_camera_project_test PRIVATE argentroom_portable)
     add_executable(ar_native_raw_crop_test tests/native_raw_crop_test.cpp)

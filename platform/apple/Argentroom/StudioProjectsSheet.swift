@@ -53,7 +53,7 @@ struct StudioProjectsSheet:View {
                                 Button("传回 Android · 新显影版本",systemImage:"arrow.up.doc"){
                                     Task{originalPackage=await studio.derivedAndroidPackage(active.id)}
                                 }.disabled(studio.projectBusy)
-                                Text("仅回写兼容的曝光、影调、光晕、颗粒、自定义 RAW 白平衡及构图。胶片、相纸、片边的更换不在当前回写范围；Fast/Exact 是本机模式。原始工程始终独立保留。")
+                                Text("可回写兼容的曝光、影调、光晕、颗粒、自定义 RAW 白平衡、构图，以及标准胶片、相纸与保留画面的物理片边。未适配的高级显影路径将拒绝改写；Fast/Exact 是本机模式，原始工程始终独立保留。")
                                     .font(.caption2).foregroundStyle(.secondary)
 
                             }

@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -58,6 +58,45 @@ try{
  assert.equal(clone.manifest.sourceSha256,sourceHash);assert.equal(clone.manifest.recipe.filmEV,-.75);
  assert.equal(clone.manifest.recipe.shadows,-12);assert.equal(clone.manifest.recipe.cropSizeX,.35);
  assert.equal(digest(fs.readFileSync(clone.path)),sourceHash);
+ if(standard&&expectedMaterials){
+   const parentBytes=fs.readFileSync(standard),originalSHA=digest(parentBytes);
+   const standardProject=await store.importURI(standard);
+   const base=standardProject.manifest.recipe;
+   const cases=[
+    ['slide',{...base,film:'fujifilm_velvia_100',paperID:''}],
+    ['negative',{...base,film:'kodak_vision3_500t',paperID:'fujifilm_crystal_archive_typeii'}],
+    ['silver',{...base,film:'kodak_tri_x_400',paperID:''}],
+    ['paper',{...base,paperID:'kodak_portra_endura'}],
+    ['frame',{...base,frameFormat:'120_645',frameFog:.6,frameLeaks:.35}]
+   ];
+   const projects={};
+   async function checkStandard(name,target,from){
+     const prepared=await store.prepareDerived(from.id,target,4032,3024);
+     const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+     await store.exportPrepared(prepared,output);
+     const actual=fs.readFileSync(output);
+     assert.deepEqual(actual,fs.readFileSync(path.join(expectedMaterials,name+'.argentroom')),
+        name+' exact actual Android-importer-validated file');
+     const next=await restarted.importURI(output);
+     assert.equal(next.manifest.sourceSha256,sourceHash);
+     assert.equal(digest(fs.readFileSync(next.path)),sourceHash);
+     projects[name]=next;
+     return {name,sha:digest(actual),bytes:actual.length};
+   }
+   const materialResults=[];
+   for(const [name,target] of cases) materialResults.push(await checkStandard(name,target,standardProject));
+   materialResults.push(await checkStandard('frameoff',base,projects.frame));
+   materialResults.push(await checkStandard('slide-to-negative',{...base,paperID:''},projects.slide));
+   const lcParent=await store.importURI(path.join(expectedMaterials,'..','lc-parent.argentroom'));
+   materialResults.push(await checkStandard('lc-exit',{...base,film:'fujifilm_velvia_100',paperID:''},lcParent));
+   await assert.rejects(store.prepareDerived(standardProject.id,{...base,film:'kodak_tri_x_400',paperID:'kodak_2383'},4032,3024));
+   const copied=path.join(root,'standard-original.argentroom');fs.writeFileSync(copied,'');
+   await store.exportOriginal(standardProject.id,copied);
+   assert.deepEqual(fs.readFileSync(copied),parentBytes);
+   assert.equal(digest(fs.readFileSync(standard)),originalSHA);
+   console.log(JSON.stringify({actualAndroidStandardParent:originalSHA,materialResults,
+     androidImporterValidated:true,originalAndUnknownFieldsRetained:true,independentSourceCopies:true}));
+ }
  console.log(JSON.stringify({parentSHA,sourceSHA:sourceHash,derivedSHA:digest(actual),bytes:actual.length,
    exactToValidatedAndroidWriter:true,originalTransferBytePreserved:true,noOverwrite:true,unsupportedRejected:true,reimportedExactSourceAndRecipe:true}));
 }finally{fs.rmSync(root,{recursive:true,force:true});}

@@ -130,10 +130,12 @@ final class StudioModel: ObservableObject {
         return papers.filter{!film.monochrome || $0.monochrome}
     }
     private func selectingFilm(_ stock:FilmStock,from base:Recipe)->Recipe{
-        var next=base;next.film=stock.id
-        if stock.positive || (stock.monochrome && !papers.contains(where:{$0.id==next.paperID && $0.monochrome})){
-            next.paperID=""
-        }
+        // Same stock: retain the user's deliberate paper choice. A different
+        // stock loads that negative's actual catalog target, as Android does;
+        // the bridge resolves the empty ID from its real optical profile.
+        // Reversal films always use direct scanning.
+        guard base.film != stock.id else{return base}
+        var next=base;next.film=stock.id;next.paperID=""
         return next
     }
     func selectFilm(_ stock:FilmStock){

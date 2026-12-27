@@ -79,6 +79,63 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertNotEqual(originalEdit.pixels,changed.pixels)
         XCTAssertFalse(try changed.jpeg().isEmpty)
     }
+    func testActualAndroidStandardMaterialAndFrameDerivativeContracts()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-standard-materials",
+            withExtension:"argentroom",subdirectory:"Fixtures"))
+        let originalBytes=try Data(contentsOf:fixture)
+        func sha(_ data:Data)->String{SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()}
+        XCTAssertEqual(sha(originalBytes),"b127ea35d3cf135cb046c83688b69d9627f9fe1b047963ac16de789f4abf08c6")
+        let parent=try CameraProjectTransfer.read(fixture)
+        let base=parent.recipe
+        XCTAssertEqual(base.film,"kodak_portra_400");XCTAssertEqual(base.paperID,"kodak_2383")
+        func derived(_ p:CameraProjectTransfer,_ target:Recipe,_ expected:String)throws->CameraProjectTransfer{
+            let changed=try CameraProjectTransfer.derivedManifest(p.manifest,current:target,uprightWidth:4032,uprightHeight:3024)
+            let package=try OriginalCameraPackage.make(manifest:changed,source:p.source,derived:true)
+            XCTAssertEqual(sha(try Data(contentsOf:package.url)),expected,"Exact Android importer-validated native writer artifact")
+            let reopened=try CameraProjectTransfer.read(package.url)
+            XCTAssertEqual(reopened.hash,parent.hash)
+            XCTAssertEqual(reopened.recipe.filmEV,base.filmEV)
+            XCTAssertEqual(reopened.recipe.rawSettings,base.rawSettings)
+            XCTAssertEqual(reopened.recipe.film,target.film)
+            return reopened
+        }
+        var slide=base;slide.film="fujifilm_velvia_100";slide.paperID=""
+        let slideProject=try derived(parent,slide,"a73f1cf3ca7b144a6b3043f612ae4132a3e4b4f8827f5207dafe964526d0521b")
+        var paper=base;paper.paperID="kodak_portra_endura"
+        let paperProject=try derived(parent,paper,"069de3db19ff19e663d25571a8bf1f8689dd4de99583138a8a5d5c306303d4e8")
+        var negative=base;negative.film="kodak_vision3_500t";negative.paperID="fujifilm_crystal_archive_typeii"
+        let negProject=try derived(parent,negative,"6237f2424cf4c5c99938318f5e9e5a97e78ece49a45c2ee55fef40633a50d664")
+        var silver=base;silver.film="kodak_tri_x_400";silver.paperID=""
+        let silverProject=try derived(parent,silver,"be37bb14864265ed9093bef3e0f2c47f5c736b66eaede23f35b5a6a1fe49daec")
+        XCTAssertEqual(silverProject.recipe.paperID,"ilford_multigrade_iv_rc")
+        var edge=base;edge.frame=FilmFrame(format:.medium645,fog:0.6,leaks:0.35)
+        let framed=try derived(parent,edge,"17223eb1761859e37688bfe228de1da00250c5d17ed18a72993e867b0c67517c")
+        XCTAssertEqual(framed.recipe.frame,edge.frame)
+        let off=try derived(framed,base,"89139812bafa1f5ffe52b041d5726949d01f1ac0693e84b776b3331a7d0242d1")
+        XCTAssertNil(off.recipe.frame)
+        var back=paper;back.paperID=""
+        let backProject=try derived(slideProject,back,"069de3db19ff19e663d25571a8bf1f8689dd4de99583138a8a5d5c306303d4e8")
+        XCTAssertEqual(backProject.recipe,paperProject.recipe)
+        var invalid=silver;invalid.paperID="kodak_2383"
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(parent.manifest,current:invalid,uprightWidth:4032,uprightHeight:3024))
+        // The actual shared optical engine must produce different images
+        // for real stock/paper alternatives and exact recovery on frame off.
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:assets)
+        guard case .raw(let document)=try parent.workingSource()else{return XCTFail("Original became JPEG")}
+        let decoded=try await renderer.decodeRaw(document,preview:true,pixelCeiling:240_000,settings:base.rawSettings)
+        let original=try await renderer.renderRaw(decoded,recipe:base)
+        for variant in [slideProject,negProject,silverProject,paperProject,framed]{
+            let rendered=try await renderer.renderRaw(decoded,recipe:variant.recipe)
+            XCTAssertNotEqual(rendered.pixels,original.pixels)
+            if variant.recipe.frame != nil{XCTAssertGreaterThan(rendered.width*rendered.height,original.width*original.height)}
+        }
+        let restored=try await renderer.renderRaw(decoded,recipe:off.recipe)
+        XCTAssertEqual(restored.pixels,original.pixels)
+        XCTAssertEqual(try Data(contentsOf:fixture),originalBytes)
+        XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
     func testTruncatedOrChangedPackageDoesNotReturnOriginal()throws{
         let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",
             withExtension:"argentroom",subdirectory:"Fixtures"))

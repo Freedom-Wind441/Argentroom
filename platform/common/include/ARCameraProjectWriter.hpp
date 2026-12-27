@@ -13,12 +13,16 @@ struct Crop {
     double sizeX, sizeY;     // fractions of the longer side
 };
 struct CustomWB { double kelvin, tint; };
+struct Materials { std::string film, paper; };
+struct FilmRebate { std::string format; double fog, leaks; }; // empty = off
 struct Changes {
     std::optional<double> filmEV, paperEV, highlights, shadows, whites, blacks;
     std::optional<double> halation, headroom;
     std::optional<bool> grain, autoExposure;
     std::optional<CustomWB> customWB;  // DNG only
     std::optional<Crop> crop;
+    std::optional<Materials> materials;
+    std::optional<FilmRebate> frame;
 };
 // Pure exact-token manifest transformation; the caller separately verifies
 // the original receipt and source. No IO, hashing, platform dependency or
