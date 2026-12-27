@@ -18,11 +18,12 @@ namespace spk::jni {
 // or throwable code runs while the source bitmap is locked.
 inline jboolean unpack_opaque_srgb_band(
         JNIEnv* env, jobject bitmap, jobject output, jint width, jint height,
-        jint first_row, jint rows, jfloatArray terms) noexcept {
+        jint first_row, jint rows, jfloatArray terms, jint clockwise_degrees=0, jboolean flip_h=JNI_FALSE) noexcept {
     std::uint64_t bytes = 0;
     if (!bitmap || !output || !terms || !checked_rgb_f32_bytes(width, height, &bytes) ||
         bytes > static_cast<std::uint64_t>(INT32_MAX) || first_row < 0 || rows <= 0 ||
         first_row >= height || rows > height - first_row ||
+        (clockwise_degrees!=0&&clockwise_degrees!=90&&clockwise_degrees!=180&&clockwise_degrees!=270) ||
         env->GetArrayLength(terms) != static_cast<jsize>(kSrgbTerms)) return JNI_FALSE;
 
     void* dst = env->GetDirectBufferAddress(output);
@@ -47,9 +48,9 @@ inline jboolean unpack_opaque_srgb_band(
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
         return JNI_FALSE;
     }
-    const bool converted = unpack_srgb_band(
+    const bool converted = unpack_srgb_oriented_band(
         static_cast<const std::uint8_t*>(pixels), info.stride, width, height, first_row, rows,
-        table, static_cast<float*>(dst), static_cast<std::size_t>(bytes / sizeof(float)));
+        clockwise_degrees,flip_h==JNI_TRUE,table, static_cast<float*>(dst), static_cast<std::size_t>(bytes / sizeof(float)));
     // Balance *every* successful lock, even for a null address or a rejected pixel.
     const int status = AndroidBitmap_unlockPixels(env, bitmap);
     return converted && status == ANDROID_BITMAP_RESULT_SUCCESS ? JNI_TRUE : JNI_FALSE;

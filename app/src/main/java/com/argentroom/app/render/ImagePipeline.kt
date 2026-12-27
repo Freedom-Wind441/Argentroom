@@ -94,6 +94,11 @@ class DecodeTimings {
     /** True when an API 34+ Ultra HDR gainmap was reconstructed into scene-linear ProPhoto RGB. */
     var reconstructedHdrGainMap: Boolean = false
     var cameraBaseOnly: Boolean = false
+    /** True only if actual NDK ingress emitted the final geometry directly. */
+    var fusedOrientation: Boolean = false
+    var orientationDegrees: Int = 0
+    var orientationMirrored: Boolean = false
+    var separateGeometryMs: Long = 0
     /** Framework numeric ID only. Never log user-provided ICC names or source paths. */
     internal var bitmapProfileId: Int? = null
 
@@ -106,7 +111,8 @@ class DecodeTimings {
             else -> "platform-srgb"
         }
         return "bitmapProfile=${bitmapProfileId ?: "unknown"} ingress=$route " +
-            "codecMs=$bitmapDecodeMs ingressMs=$convertMs"
+            "codecMs=$bitmapDecodeMs ingressMs=$convertMs orientDeg=$orientationDegrees " +
+            "orientMirror=$orientationMirrored orientFused=$fusedOrientation geomMs=$separateGeometryMs"
     }
 }
 
@@ -290,6 +296,8 @@ fun decodeToLinearProPhoto(
     cameraPixelLimit: Long? = null,
     cameraSquare: Boolean = false,
     cameraGateRatio: Double? = null,
+    exif: ExifOrientation = ExifOrientation.NONE,
+    manual: SourceRotation = SourceRotation.NONE,
 ): LinearImage {
     val decodeStart = System.nanoTime()
     val src = decodeDownscaled(ctx, uri, maxEdge, cameraPixelLimit, cameraSquare, cameraGateRatio)
@@ -304,14 +312,106 @@ fun decodeToLinearProPhoto(
     try {
         // Export-scale (anything above the preview cap) decodes a full-res photo whose linear
         // float buffer (w*h*3*4) is large — 144 MB at 12 MP — so keep it OFF the managed heap.
-        return bitmapToLinearProPhoto(
-            src,
+        return bitmapToOrientedLinearProPhoto(
+            src, exif, manual,
             offHeap = maxEdge > MAX_EDGE_PX,
             isCancelled = isCancelled,
-            timings = timings,
+            timings = timings,ownsSourceBitmap = true,
         )
     } finally {
-        src.recycle()
+        if (!src.isRecycled) src.recycle()
+    }
+}
+
+/** Exact, bounded fused RGB8 colour + integer geometry. All selected
+ * orientation operations have the same meaning as [orientedForDecode]:
+ * source-horizontal mirror FIRST, then EXIF turn and manual turn.
+ * HDR, transparent, unrecognized profiles, unsupported SDK/native ABI and
+ * rejected bands use the unchanged colour-managed decode + geometry path.
+ */
+internal fun bitmapToOrientedLinearProPhoto(
+    src: Bitmap, exif: ExifOrientation, manual: SourceRotation,
+    offHeap: Boolean = false, isCancelled: () -> Boolean = { false },
+    timings: DecodeTimings? = null, allowFused: Boolean = true,
+    ownsSourceBitmap: Boolean = false,
+): LinearImage {
+    val rotation = exif.rotation.then(manual)
+    val geometry = ExifOrientation(rotation, exif.flipH)
+    timings?.let {
+        it.orientationDegrees = rotation.degrees
+        it.orientationMirrored = exif.flipH
+        it.fusedOrientation = false
+        it.separateGeometryMs = 0
+    }
+    val ordinary = try {
+        if (allowFused && !geometry.isIdentity) {
+            val fused = try {
+                tryBitmapToLinearWithOrientation(src, geometry, isCancelled, timings)
+            } catch (_: LinkageError) {
+                null // host or older native ABI: keep exact fallback
+            } catch (_: OutOfMemoryError) {
+                null // release any private failed allocation before the old path
+            }
+            if (fused != null) return fused
+        }
+        bitmapToLinearProPhoto(src, offHeap, isCancelled, timings)
+    } finally {
+        // Preserve the old fallback peak: the decoded Bitmap must be freed
+        // BEFORE allocating a second full LinearImage for legacy orientation.
+        // The product decoder owns its Bitmap; tests may retain their fixtures.
+        if (ownsSourceBitmap && !src.isRecycled) src.recycle()
+    }
+    val start = System.nanoTime()
+    // This function consumes its exclusively owned input on all paths.
+    return ordinary.orientedForDecode(exif, manual, isCancelled = isCancelled).also {
+        timings?.separateGeometryMs = (System.nanoTime() - start) / 1_000_000L
+    }
+}
+
+private fun tryBitmapToLinearWithOrientation(
+    src: Bitmap, geometry: ExifOrientation, isCancelled: () -> Boolean,
+    timings: DecodeTimings?,
+): LinearImage? {
+    if (Build.VERSION.SDK_INT < 30 || src.isRecycled ||
+        src.config != Bitmap.Config.ARGB_8888 || src.hasAlpha() ||
+        (Build.VERSION.SDK_INT >= 34 && src.hasGainmap())) return null
+    val srgb = src.colorSpace == android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
+    val terms = if (srgb) SRGB_PROPHOTO_TERMS else BitmapInputProfile.table(src.colorSpace) ?: return null
+    val start = System.nanoTime()
+    val w = src.width; val h = src.height
+    val swapped = geometry.rotation == SourceRotation.CW90 || geometry.rotation == SourceRotation.CW270
+    val nw = if (swapped) h else w
+    val nh = if (swapped) w else h
+    val bytes = checkedRgbFloatByteCount(w,h,"oriented bitmap conversion")
+    if (isCancelled()) throw CancellationException("bitmap geometry conversion cancelled")
+    // Native ownership releases a rejected destination immediately, including
+    // successful earlier bands. Never leave a full direct heap buffer pending
+    // GC before the fallback. Caller cannot publish until ALL bands succeed.
+    val lease = NativeBufferOwner.allocate(bytes.toLong()).use { it.acquireDataLease() }
+    val buf = lease.data.order(ByteOrder.nativeOrder())
+    val image = LinearImage.fromDataLease(buf,nw,nh,"ProPhoto RGB",lease)
+    var accepted = false
+    try {
+        val rows = (512 * 1024 / w).coerceIn(1,h)
+        if (!tryOpaqueRows(src,rows,isCancelled) { y,count ->
+                SpektraEngine.unpackOrientedSrgbBand(
+                    src,buf,w,h,y,count,terms,geometry.rotation.degrees,geometry.flipH,
+                )
+            }) return null
+        if (isCancelled()) throw CancellationException("bitmap geometry conversion cancelled")
+        timings?.let {
+            it.bitmapProfileId = src.colorSpace?.id
+            it.usedNativeIngress = true
+            it.preservedWideGamut = !srgb
+            it.reconstructedHdrGainMap = false
+            it.getPixelsMs = 0L
+            it.convertMs = (System.nanoTime() - start) / 1_000_000L
+            it.fusedOrientation = true
+        }
+        accepted = true
+        return image
+    } finally {
+        if (!accepted) image.close()
     }
 }
 

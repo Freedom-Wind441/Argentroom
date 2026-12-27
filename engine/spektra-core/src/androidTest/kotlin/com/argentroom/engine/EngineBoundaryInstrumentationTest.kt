@@ -28,6 +28,7 @@ class EngineBoundaryInstrumentation : Instrumentation() {
         val results = Bundle()
         try {
             TcLutCacheInstrumentationChecks.run(targetContext)
+            OpaqueOrientationInstrumentationChecks.run()
             logicalDirectBufferRangeAndCancellationMapping()
             meterRejectsMismatchedLinearImageColorSpace()
             latestParamsCrossTheActualJniMarshallerAndDefaultsSurviveAbsence()

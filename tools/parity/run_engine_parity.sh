@@ -83,6 +83,7 @@ TESTS=(
   "test_half"
   "test_pack_display"
   "test_unpack_srgb"
+  "test_unpack_srgb_orientation"
   "test_bake_lut|$ASSET"
   "test_params_passthrough|$ASSET|tests/scan_portra_input_rgb.f64"
   "test_highlight_boost_e2e|$ASSET|$G/scan_portra_boost|tests/scan_portra_input_rgb.f64|$G"

@@ -265,6 +265,7 @@ internal suspend fun decodeSourceRequest(
             cameraPixelLimit = request.cameraJpegPixelLimit,
             cameraSquare = request.cameraJpegSquare,
             cameraGateRatio = request.cameraJpegGateRatio,
+            exif = exif,manual = request.rotation,
         )
         SourceKind.DEMO -> syntheticLinearImage(256)
     }
@@ -276,9 +277,13 @@ internal suspend fun decodeSourceRequest(
         val rotW = image.width
         val rotH = image.height
         val rotT0 = if (request.rotation == SourceRotation.NONE) 0L else System.currentTimeMillis()
-        val turned = image.orientedForDecode(baseline, request.rotation, isCancelled = isCancelled)
+        // PHOTO decode consumes the same EXIF + manual integer geometry
+        // internally, fused when eligible and otherwise on the old path.
+        // RAW and the honest platform RAW fallback still enter here.
+        val turned = if (request.kind == SourceKind.PHOTO) image else
+            image.orientedForDecode(baseline, request.rotation, isCancelled = isCancelled)
         ownedImage = turned
-        if (request.rotation != SourceRotation.NONE) {
+        if (request.rotation != SourceRotation.NONE && request.kind != SourceKind.PHOTO) {
             val workers = if (turned === image) 0 else defaultRotWorkers(rotW.toLong() * rotH)
             val operation = if (baseline.isIdentity) "rotate" else "orient"
             Diag.i(

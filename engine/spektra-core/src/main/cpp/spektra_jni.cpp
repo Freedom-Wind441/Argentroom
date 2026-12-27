@@ -2135,6 +2135,20 @@ JNI(jboolean, nativeUnpackSrgbBand)(JNIEnv* env, jclass /*clazz*/,
 #endif
 }
 
+// Private, exact fused EXIF/manual rotation + colour conversion. The
+// dimensions describe the stored bitmap, not the transposed output plane.
+JNI(jboolean, nativeUnpackOrientedSrgbBand)(JNIEnv* env,jclass /*clazz*/,
+    jobject bitmap,jobject output,jint width,jint height,jint firstRow,jint rows,
+    jfloatArray terms,jint clockwiseDegrees,jboolean flipH){
+#ifdef __ANDROID__
+    return spk::jni::unpack_opaque_srgb_band(env,bitmap,output,width,height,firstRow,rows,terms,
+                                            clockwiseDegrees,flipH);
+#else
+    (void)env;(void)bitmap;(void)output;(void)width;(void)height;(void)firstRow;
+    (void)rows;(void)terms;(void)clockwiseDegrees;(void)flipH;return JNI_FALSE;
+#endif
+}
+
 // #289: pack the engine's display-referred float RGB straight into an
 // ARGB_8888 Bitmap's pixels. Replaces the Kotlin strip loop (packToArgb +
 // Bitmap.setPixels): no managed int/float scratch, and no per-frame JVM loop.

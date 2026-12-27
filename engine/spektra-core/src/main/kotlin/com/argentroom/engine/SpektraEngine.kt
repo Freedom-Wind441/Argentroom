@@ -927,6 +927,22 @@ class SpektraEngine private constructor(
             return nativeUnpackSrgbBand(bitmap, output, width, height, firstRow, rows, terms)
         }
 
+        /** Exact opaque RGB8 ingress directly into a private rotated plane.
+         * Source dimensions remain the stored Bitmap geometry; output has the
+         * same pixel count, with swapped axes for 90/270. Caller owns all bands
+         * and discards the whole frame on failure/cancellation.
+         */
+        @JvmStatic fun unpackOrientedSrgbBand(
+            bitmap: android.graphics.Bitmap, output: ByteBuffer,
+            width: Int, height: Int, firstRow: Int, rows: Int, terms: FloatArray,
+            clockwiseDegrees: Int, flipH: Boolean,
+        ): Boolean {
+            if (!output.isDirect || output.isReadOnly || output.position() != 0 ||
+                output.limit() != output.capacity()) return false
+            if (clockwiseDegrees!=0 && clockwiseDegrees!=90 && clockwiseDegrees!=180 && clockwiseDegrees!=270) return false
+            return nativeUnpackOrientedSrgbBand(bitmap,output,width,height,firstRow,rows,terms,clockwiseDegrees,flipH)
+        }
+
         /** Instrumentation-only observation of the real Kotlin -> JNI marshaller. */
         @JvmStatic
         internal fun debugMarshalledParams(params: Any?): String =
@@ -951,6 +967,10 @@ class SpektraEngine private constructor(
             firstRow: Int,
             rows: Int,
             terms: FloatArray,
+        ): Boolean
+        @JvmStatic private external fun nativeUnpackOrientedSrgbBand(
+            bitmap: android.graphics.Bitmap, output: ByteBuffer, width: Int, height: Int,
+            firstRow: Int, rows: Int, terms: FloatArray, clockwiseDegrees: Int, flipH: Boolean,
         ): Boolean
         @JvmStatic private external fun nativePackDisplayToBitmap(
             src: ByteBuffer,
