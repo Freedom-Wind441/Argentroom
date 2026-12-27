@@ -18,6 +18,8 @@ export interface Recipe {
   gradeSaturation?:number;
   gradeVibrance?:number;
   gradeGamut?:number;
+  creativeTemperature?:number;
+  creativeTint?:number;
   rawWhiteBalance?: number;
   rawTemperature?: number;
   rawTint?: number;
@@ -44,6 +46,7 @@ export interface RenderResult {
   referenceEncoding: number;
   sourceWidth: number;
   sourceHeight: number;
+  linearBufferPixels?: number;
   effectiveBits: number;
   processedBits: number;
   storedBits:number;
@@ -73,6 +76,7 @@ export interface CameraProjectProjection {
   stampPending: boolean;
   displayLookPending?:boolean;
   toneCurvePending?:boolean;
+  stockBalancePending?:boolean;
   recipe: Recipe;
 }
 export const inspectProject: (manifest: ArrayBuffer) => CameraProjectProjection;

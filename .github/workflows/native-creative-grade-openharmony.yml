@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Native creative colour OpenHarmony ARM64 HAP
+name: Native creative white balance OpenHarmony ARM64 HAP
 on:
   push:
-    branches: ['research/native-creative-grade']
+    branches: ['research/native-creative-wb']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build-hap:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/native-creative-grade'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/native-creative-wb'
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: native-creative-grade-openharmony-public-hap-${{ github.sha }}
+          name: native-creative-wb-openharmony-public-hap-${{ github.sha }}
           path: ${{ runner.temp }}/oh7-public/evidence/
           retention-days: 7
           if-no-files-found: warn

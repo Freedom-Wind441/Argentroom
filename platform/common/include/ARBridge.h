@@ -50,6 +50,9 @@ typedef struct {
     float grade_saturation,grade_vibrance,grade_gamut;
     /* Non-photographic execution budget; 0 auto ≤3, 1 serial fallback. */
     int32_t grade_worker_limit;
+    /* Relative creative WB in actual linear ProPhoto, before exposure
+     * metering and optical simulation. 0/0 leaves all old paths unchanged. */
+    float creative_temperature,creative_tint;
 } AROptions;
 
 typedef struct {
@@ -98,6 +101,15 @@ int32_t ar_pack_linear_romm(float* rgba, size_t float_count);
 int32_t ar_render_linear_romm(ARContext* context, const float* rgb, size_t float_count,
                               int32_t width, int32_t height, const AROptions* options,
                               ARCancel* cancel, ARImage* output);
+/* Only a disposable exclusive linear source, never a retained reference
+ * or cached input. Caller retains allocation ownership but must discard
+ * it after this call; a selected creative WB transforms it in place. */
+int32_t ar_render_linear_romm_disposable(ARContext* context,float* rgb,size_t count,int32_t w,int32_t h,
+                                        const AROptions* options,ARCancel* cancel,ARImage* out);
+/* Prepare only a fresh private linear RGB buffer for several proofs
+ * sharing the same creative WB. Render the prepared buffer with zero
+ * creative WB to avoid a second application; discard on error. */
+int32_t ar_prepare_linear_romm_creative(float* rgb,size_t count,float temperature,float tint,ARCancel* cancel);
 /* Colour-managed sRGB8 JPEG fallback. Same ownership as ar_render. */
 int32_t ar_render_jpeg_srgb(ARContext* context, const uint8_t* rgba, size_t byte_count,
                             int32_t width, int32_t height, const AROptions* options,
@@ -136,6 +148,17 @@ int32_t ar_raw_available(void);
 int32_t ar_decode_raw_fd(int32_t source_fd, int32_t scratch_fd, const ARRawOptions* options,
                          ARCancel* cancel, ARRawInfo* info, ARLinearRaw** output);
 void ar_linear_raw_destroy(ARLinearRaw* raw);
+/* Actual retained FP32 proxy pixel count after the ceiling/resample, distinct
+ * from ARRawInfo's original decoded dimensions. Zero if unavailable. */
+uint64_t ar_linear_raw_pixel_count(const ARLinearRaw* raw);
+/* Exclusive fresh RAW: applies the creative transform at most once. The
+ * prepared proxy is read-only afterward and may only develop a matching
+ * creative WB. It cannot serve as an unaltered original comparison. */
+int32_t ar_prepare_linear_raw_creative(ARLinearRaw* raw,const AROptions* options,ARCancel* cancel);
+/* Consume decoded disposable storage, even on cancellation/error. The
+ * owning shell remains the caller's and must be destroyed once. */
+int32_t ar_render_linear_raw_consuming(ARContext* context,ARLinearRaw* raw,const AROptions* options,
+                                      ARCancel* cancel,ARImage* output);
 int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const AROptions* options,
                             ARCancel* cancel,ARImage* output);
 /* Colour-managed SDR reference to the actual decoded scene-linear pixels,

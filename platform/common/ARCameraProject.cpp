@@ -130,6 +130,12 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
             out.digital_intermediate=boolean(child(*route,"digitalIntermediate"),false);
             out.di_blue=boolean(child(*route,"diBlue"),false);
         }
+        if(const auto* creative=child(recipe,"creativeWb")){
+            require(creative->is_object());
+            out.creative_temperature=num(child(*creative,"temp"),0,-100,100);
+            out.creative_tint=num(child(*creative,"tint"),0,-100,100);
+            out.has_unmapped_stock_balance=boolean(child(*creative,"balanceToFilmStock"),false);
+        }
         double contrast=0;
         if(const auto* grade=child(recipe,"grade")){
             require(grade->is_object());

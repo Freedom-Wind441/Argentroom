@@ -17,6 +17,7 @@ struct StudioView:View {
     @State private var showLooks=false
     @State private var showContactSheet=false
     @State private var showCreativeGrade=false
+    @State private var showCreativeWB=false
     @State private var showProjects=false
     @State private var stockNotes:FilmStock?
     @State private var comparing=false
@@ -497,6 +498,7 @@ struct StudioView:View {
         VStack(alignment:.leading,spacing:12){
             HStack{Text("光与影").font(.headline);Spacer();Text("DEVELOP").font(.caption2.monospaced()).foregroundStyle(accent)}
             if studio.isRaw {rawInputPanel}
+            creativeWhiteBalancePanel
             dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
             if studio.currentFilm?.positive == true {
                 if studio.recipe.resolvedRoute == .paperPrint{
@@ -558,6 +560,33 @@ struct StudioView:View {
             Button("重置调整（保留胶片与相纸）"){studio.resetAdjustments()}
                 .font(.caption).buttonStyle(.bordered)
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17)).disabled(studio.exporting)
+    }
+    private var creativeWhiteBalancePanel:some View {
+        DisclosureGroup(isExpanded:$showCreativeWB){
+            VStack(alignment:.leading,spacing:9){
+                Text(studio.supportsCreativeWhiteBalance ?
+                    "在真实线性 ProPhoto 上进行 D50 创意色温与绿—品红调整，先于胶片测光与显影；不同于 RAW 传感器白平衡。" :
+                    "当前旧 SDR 路径不支持此项，暂时休眠。色彩管理后的 RAW / JPEG 可用；不会更改原始照片。")
+                    .font(.caption).foregroundStyle(.secondary)
+                dial("创意色温",value:Binding(get:{studio.recipe.resolvedCreativeWB.temperature},
+                    set:{v in studio.updateCreativeWB{$0.temperature=v}}),range:-100...100,suffix:"")
+                    .disabled(!studio.supportsCreativeWhiteBalance)
+                dial("创意色调",value:Binding(get:{studio.recipe.resolvedCreativeWB.tint},
+                    set:{v in studio.updateCreativeWB{$0.tint=v}}),range:-100...100,suffix:"")
+                    .disabled(!studio.supportsCreativeWhiteBalance)
+                Button("创意白平衡恢复中性"){studio.updateCreativeWB{$0=NativeCreativeWB()}}
+                    .font(.caption).buttonStyle(.bordered).disabled(!studio.supportsCreativeWhiteBalance)
+                    .accessibilityIdentifier("reset-native-creative-wb")
+            }.padding(.top,7)
+        }label:{
+            HStack{
+                Label("创意白平衡",systemImage:"thermometer.sun").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(!studio.supportsCreativeWhiteBalance ? "休眠":(studio.recipe.resolvedCreativeWB.neutral ? "中性":"已调整"))
+                    .font(.caption.monospacedDigit()).foregroundStyle(accent)
+            }
+        }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
+         .accessibilityIdentifier("native-creative-wb")
     }
     private var creativeGradePanel:some View {
         DisclosureGroup(isExpanded:$showCreativeGrade){

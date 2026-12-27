@@ -183,6 +183,27 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
             grade+="}";put(r,"grade",grade);
         }
     }
+    const bool oldCreativeWB=std::abs(float(info.creative_temperature))>=1e-3f||
+        std::abs(float(info.creative_tint))>=1e-3f;
+    const bool creativeEdit=c.creativeTemperature.has_value()||c.creativeTint.has_value();
+    check(!oldCreativeWB||c.nativeCreativeWBKnown,
+          "legacy native project did not represent original creative white balance");
+    if(creativeEdit){
+        check(c.nativeCreativeWBKnown,"missing current creative white balance");
+        check(!info.has_unmapped_stock_balance,"unmapped film-stock balance is not creative white balance");
+        if(const auto* existingWB=child(r,"creativeWb")){
+            if(c.creativeTemperature)put(*existingWB,"temp",number(*c.creativeTemperature,-100,100));
+            if(c.creativeTint)put(*existingWB,"tint",number(*c.creativeTint,-100,100));
+        }else{
+            std::string wb="{";
+            if(c.creativeTemperature)wb+="\"temp\":"+number(*c.creativeTemperature,-100,100);
+            if(c.creativeTint){
+                if(wb.size()>1)wb+=",";
+                wb+="\"tint\":"+number(*c.creativeTint,-100,100);
+            }
+            wb+="}";put(r,"creativeWb",wb);
+        }
+    }
     int destinationRoute=0;
     std::string destinationPaper;
     if (c.materials||c.outputRoute||c.diBlue) {
@@ -410,6 +431,9 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
         }
         c.currentNativeRoute=e->output_route;
         c.nativeGradeKnown=flag(e->grade_known);
+        c.nativeCreativeWBKnown=flag(e->creative_wb_known);
+        if(e->mask&AR_PROJECT_EDIT_CREATIVE_TEMP)c.creativeTemperature=e->creative_temperature;
+        if(e->mask&AR_PROJECT_EDIT_CREATIVE_TINT)c.creativeTint=e->creative_tint;
         if(e->mask&AR_PROJECT_EDIT_SATURATION)c.saturation=e->grade_saturation;
         if(e->mask&AR_PROJECT_EDIT_VIBRANCE)c.vibrance=e->grade_vibrance;
         if(e->mask&AR_PROJECT_EDIT_GAMUT)c.gamut=e->grade_gamut;

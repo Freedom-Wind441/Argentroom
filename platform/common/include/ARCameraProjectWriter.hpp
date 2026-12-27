@@ -30,6 +30,8 @@ struct Changes {
     std::optional<bool> diBlue;
     bool nativeGradeKnown=false;
     std::optional<double> saturation,vibrance,gamut;
+    bool nativeCreativeWBKnown=false;
+    std::optional<double> creativeTemperature,creativeTint;
     std::optional<CustomWB> customWB;  // DNG only
     std::optional<Crop> crop;
     std::optional<Materials> materials;

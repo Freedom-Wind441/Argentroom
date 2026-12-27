@@ -37,6 +37,8 @@ typedef struct {
     int32_t scan_film,digital_intermediate,di_blue;
     double grade_saturation,grade_vibrance,grade_gamut;
     int32_t has_unmapped_display_look,has_unmapped_curve;
+    double creative_temperature,creative_tint;
+    int32_t has_unmapped_stock_balance;
 } ARCameraProjectInfo;
 
 /* Validates schema/version, exact bounded source identity and the currently
@@ -67,7 +69,8 @@ enum {
     AR_PROJECT_EDIT_ROUTE=1u<<15, AR_PROJECT_EDIT_DI_BLUE=1u<<16,
     AR_PROJECT_EDIT_SATURATION=1u<<17, AR_PROJECT_EDIT_VIBRANCE=1u<<18,
     AR_PROJECT_EDIT_GAMUT=1u<<19,
-    AR_PROJECT_EDIT_ALL=(1u<<20)-1
+    AR_PROJECT_EDIT_CREATIVE_TEMP=1u<<20, AR_PROJECT_EDIT_CREATIVE_TINT=1u<<21,
+    AR_PROJECT_EDIT_ALL=(1u<<22)-1
 };
 typedef struct {
     uint32_t mask;
@@ -91,6 +94,8 @@ typedef struct {
     int32_t output_route,di_blue;
     int32_t grade_known;
     double grade_saturation,grade_vibrance,grade_gamut;
+    int32_t creative_wb_known;
+    double creative_temperature,creative_tint;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

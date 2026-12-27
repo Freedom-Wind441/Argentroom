@@ -304,4 +304,56 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
     }
 
+    func testActualCreativeWhiteBalanceProjectRoundTripAndRealRAW() async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let sourceData=try Data(contentsOf:fixture)
+        let parent=try CameraProjectTransfer.read(fixture)
+        XCTAssertEqual(parent.recipe.creativeWhiteBalance,NativeCreativeWB())
+        XCTAssertNil(try JSONDecoder().decode(Recipe.self,from:JSONEncoder().encode(Recipe())).creativeWhiteBalance)
+        func sha(_ b:Data)->String{SHA256.hash(data:b).map{String(format:"%02x",$0)}.joined()}
+        func derive(_ p:CameraProjectTransfer,_ r:Recipe,_ hash:String)throws->CameraProjectTransfer{
+            let m=try CameraProjectTransfer.derivedManifest(p.manifest,current:r,uprightWidth:4032,uprightHeight:3024)
+            let pkg=try OriginalCameraPackage.make(manifest:m,source:p.source,derived:true)
+            XCTAssertEqual(sha(try Data(contentsOf:pkg.url)),hash)
+            let next=try CameraProjectTransfer.read(pkg.url)
+            XCTAssertEqual(next.hash,parent.hash)
+            XCTAssertEqual(next.recipe.creativeWhiteBalance,r.creativeWhiteBalance)
+            XCTAssertEqual(next.recipe.rawSettings,parent.recipe.rawSettings)
+            return next
+        }
+        var warm=parent.recipe;warm.creativeWhiteBalance=NativeCreativeWB(temperature:35,tint:-20)
+        let first=try derive(parent,warm,"03d2d312810de069f6edb00510c7cf0ea4b24190a350a697840c553812238725")
+        var cold=first.recipe;cold.creativeWhiteBalance=NativeCreativeWB(temperature:-35,tint:20)
+        let second=try derive(first,cold,"2cf2f35fa56687e72eb43b731aa4092196d0f735d153ffe4971813f7edda6c47")
+        var zero=first.recipe;zero.creativeWhiteBalance=NativeCreativeWB()
+        let reset=try derive(first,zero,"a2716529da4bdf3af5db8841a112a9f76b17e8603969259cc5be2366f5f7dec7")
+        var other=first.recipe;other.shadows = -12
+        _ = try derive(first,other,"d260fe4b682c0e1d0a09c55f25e85f1b434024984ef97df8ad8e3f50b55f6ec1")
+        var old=first.recipe;old.creativeWhiteBalance=nil;old.shadows = -12
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(first.manifest,current:old,uprightWidth:4032,uprightHeight:3024))
+        guard case .raw(let raw)=try parent.workingSource()else{return XCTFail("DNG became JPEG")}
+        let dir=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:dir)
+        let linear=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:350_000,settings:parent.recipe.rawSettings)
+        let ref=try await renderer.reference(linear)
+        let before=try await renderer.renderRaw(linear,recipe:parent.recipe)
+        let a=try await renderer.renderRaw(linear,recipe:first.recipe)
+        let b=try await renderer.renderRaw(linear,recipe:second.recipe)
+        let restored=try await renderer.renderRaw(linear,recipe:reset.recipe)
+        let afterRef=try await renderer.reference(linear)
+        XCTAssertNotEqual(a.pixels,b.pixels);XCTAssertNotEqual(a.pixels,before.pixels)
+        XCTAssertEqual(restored.pixels,before.pixels);XCTAssertEqual(ref.pixels,afterRef.pixels)
+        let dedicated=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:350_000,settings:parent.recipe.rawSettings)
+        try await renderer.prepareCreative(dedicated,recipe:first.recipe)
+        try await renderer.prepareCreative(dedicated,recipe:first.recipe)
+        let prepared=try await renderer.renderRaw(dedicated,recipe:first.recipe)
+        XCTAssertEqual(prepared.pixels,a.pixels)
+        do{_ = try await renderer.reference(dedicated);XCTFail("prepared RAW used as original")}catch{}
+        let once=try await renderer.renderRaw(dedicated,recipe:first.recipe,disposable:true)
+        XCTAssertEqual(once.pixels,a.pixels)
+        do{_ = try await renderer.renderRaw(dedicated,recipe:first.recipe);XCTFail("consumed RAW used again")}catch{}
+        XCTAssertEqual(try Data(contentsOf:fixture),sourceData)
+        XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
 }

@@ -24,12 +24,44 @@ enum StudioError: LocalizedError {
 final class JPEGLinear: @unchecked Sendable {
     private let storage: UnsafeMutableRawPointer
     let count: Int
+    private let ownership=NSLock()
+    private var consumed=false
+    private var prepared:NativeCreativeWB?
     deinit { free(storage) }
-
-    func withRGB<T>(_ body: (UnsafeBufferPointer<Float>) -> T) -> T {
-        withExtendedLifetime(self) {
-            body(UnsafeBufferPointer(start: storage.assumingMemoryBound(to: Float.self), count: count))
+    var available:Bool{
+        ownership.lock();defer{ownership.unlock()}
+        return !consumed
+    }
+    // Serialize an explicit disposable write against every borrow. The
+    // original reference bytes live separately and are never modified.
+    func withRenderBuffer<T>(creative:NativeCreativeWB,disposable:Bool,
+        _ body:(UnsafeMutableBufferPointer<Float>,Bool)->T)throws->T{
+        ownership.lock();defer{ownership.unlock()}
+        guard !consumed else{throw StudioError.invalidImage}
+        if let prepared,prepared != creative{
+            throw StudioError.native("试片线性输入已使用不同创意白平衡。")
         }
+        if disposable && prepared==nil && !creative.neutral{consumed=true}
+        return withExtendedLifetime(self){
+            body(UnsafeMutableBufferPointer(start:storage.assumingMemoryBound(to:Float.self),count:count),prepared != nil)
+        }
+    }
+    // Only on a freshly decoded dedicated contact-sheet source. It will
+    // not be put into the ordinary editor's unadjusted proxy cache.
+    func prepareCreative(_ wb:NativeCreativeWB,flag:CancellationFlag)throws{
+        ownership.lock();defer{ownership.unlock()}
+        guard !consumed else{throw StudioError.invalidImage}
+        if let prepared{
+            guard prepared==wb else{throw StudioError.native("试片白平衡已设定，不能重复施加。")}
+            return
+        }
+        if wb.neutral{return}
+        let rc=ar_prepare_linear_romm_creative(storage.assumingMemoryBound(to:Float.self),count,
+            Float(wb.temperature),Float(wb.tint),flag.pointer)
+        if rc != 0{consumed=true}
+        if rc==7{throw CancellationError()}
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
+        prepared=wb
     }
 
     fileprivate init(_ cg: CGImage) throws {
@@ -94,6 +126,14 @@ struct Raster: Sendable {
     let width: Int
     let height: Int
     private(set) var jpegInput: JPEGInput? = nil
+    var isManagedLinearInput:Bool{jpegInput != nil}
+    var renderInputAvailable:Bool{
+        if case let .linear(frame)?=jpegInput{return frame.available}
+        return true
+    }
+    var usesBorrowedLinearBuffer:Bool{
+        if case .linear(_)?=jpegInput{return true};return false
+    }
     var image: CGImage? {
         guard width>0,height>0,width<=24_000_000/height,
               pixels.count==width*height*4,
@@ -358,6 +398,16 @@ enum NativeOutputRoute:Int32,Codable,CaseIterable,Sendable {
     }
 }
 
+struct NativeCreativeWB:Equatable,Codable,Sendable{
+    var temperature=0.0
+    var tint=0.0
+    var valid:Bool{
+        temperature.isFinite && (-100.0...100.0).contains(temperature) &&
+        tint.isFinite && (-100.0...100.0).contains(tint)
+    }
+    var neutral:Bool{abs(Float(temperature))<0.001 && abs(Float(tint))<0.001}
+}
+
 struct NativeDisplayGrade:Equatable,Codable,Sendable{
     var saturation=0.0
     var vibrance=0.0
@@ -396,6 +446,8 @@ struct Recipe: Equatable, Codable, Sendable {
     // writing over an originally non-neutral foreign grade.
     var displayGrade:NativeDisplayGrade? = nil
     var resolvedDisplayGrade:NativeDisplayGrade{displayGrade ?? NativeDisplayGrade()}
+    var creativeWhiteBalance:NativeCreativeWB?=nil
+    var resolvedCreativeWB:NativeCreativeWB{creativeWhiteBalance ?? NativeCreativeWB()}
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
     var frame:FilmFrame? = nil
     // Source-specific crop; looks without this field remain unchanged.
@@ -404,7 +456,7 @@ struct Recipe: Equatable, Codable, Sendable {
     var rawImport:RawImportSettings? = nil
     var rawSettings:RawImportSettings { rawImport ?? .standard }
 
-    func withNativeOptions<T>(_ body: (inout AROptions)->T)->T{
+    func withNativeOptions<T>(_ body: (inout AROptions)throws->T)rethrows->T{
         var opts=AROptions();ar_default_options(&opts)
         opts.film_ev=Float(filmEV);opts.print_ev=Float(paperEV)
         opts.halation_amount=Float(halo);opts.headroom_ev=Float(headroom)
@@ -415,6 +467,8 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.grade_saturation=Float(resolvedDisplayGrade.saturation)
         opts.grade_vibrance=Float(resolvedDisplayGrade.vibrance)
         opts.grade_gamut=Float(resolvedDisplayGrade.gamut)
+        opts.creative_temperature=Float(resolvedCreativeWB.temperature)
+        opts.creative_tint=Float(resolvedCreativeWB.tint)
         // Runtime power budget is not a recipe parameter. Keep optional
         // large-image display grading serial when the system requests it.
         let process=ProcessInfo.processInfo
@@ -428,13 +482,13 @@ struct Recipe: Equatable, Codable, Sendable {
             opts.crop_active=1;opts.crop_center_x=Float(crop.centerX);opts.crop_center_y=Float(crop.centerY)
             opts.crop_size_x=Float(crop.sizeX);opts.crop_size_y=Float(crop.sizeY)
         }
-        return film.withCString { film in
+        return try film.withCString { film in
             opts.film_id=film
-            return paperID.withCString{paper in
+            return try paperID.withCString{paper in
                 opts.print_id=paper
-                return (frame?.format.rawValue ?? "").withCString{edge in
+                return try (frame?.format.rawValue ?? "").withCString{edge in
                     opts.frame_format=edge
-                    return body(&opts)
+                    return try body(&opts)
                 }
             }
         }
@@ -450,7 +504,8 @@ final class CancellationFlag: @unchecked Sendable {
 final class NativeRaw: @unchecked Sendable {
     let pointer:OpaquePointer
     let info:ARRawInfo
-    init(_ pointer:OpaquePointer,info:ARRawInfo){self.pointer=pointer;self.info=info}
+    let pixelCount:UInt64
+    init(_ pointer:OpaquePointer,info:ARRawInfo){self.pointer=pointer;self.info=info;pixelCount=ar_linear_raw_pixel_count(pointer)}
     deinit{ar_linear_raw_destroy(pointer)}
 }
 extension Raster{
@@ -482,23 +537,32 @@ actor NativeRenderer {
     }
     deinit { ar_destroy(context) }
 
-    nonisolated func render(_ input: Raster, recipe: Recipe) async throws -> Raster {
+    nonisolated func render(_ input: Raster, recipe: Recipe,disposable:Bool=false) async throws -> Raster {
         let flag = CancellationFlag()
         return try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
-            return try await self.renderNow(input, recipe: recipe, flag: flag)
+            return try await self.renderNow(input, recipe: recipe, disposable:disposable, flag: flag)
         }, onCancel: { flag.stop() })
     }
 
-    private func renderNow(_ input: Raster, recipe: Recipe, flag: CancellationFlag) throws -> Raster {
+    private func renderNow(_ input: Raster, recipe: Recipe,disposable:Bool,flag: CancellationFlag) throws -> Raster {
         var image = ARImage()
-        let result: Int32 = recipe.withNativeOptions{opts in
+        defer{ar_image_free(&image)}
+        let result: Int32 = try recipe.withNativeOptions{opts in
             if case let .linear(frame)? = input.jpegInput {
-                return frame.withRGB { rgb in
-                    ar_render_linear_romm(context, rgb.baseAddress, rgb.count,
-                                          Int32(input.width), Int32(input.height), &opts, flag.pointer, &image)
+                return try frame.withRenderBuffer(creative:recipe.resolvedCreativeWB,disposable:disposable){rgb,prepared in
+                    if prepared{opts.creative_temperature=0;opts.creative_tint=0}
+                    if disposable && !prepared && !recipe.resolvedCreativeWB.neutral{
+                        return ar_render_linear_romm_disposable(context,rgb.baseAddress,rgb.count,
+                            Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
+                    }
+                    return ar_render_linear_romm(context,rgb.baseAddress,rgb.count,
+                        Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
                 }
             }
+            // Legacy SDR (including the educational chart) remains the
+            // exact old route; the visible panel explains why WB is dormant.
+            if !input.isManagedLinearInput{opts.creative_temperature=0;opts.creative_tint=0}
             return input.pixels.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int32 in
                 if case .srgb? = input.jpegInput {
                     return ar_render_jpeg_srgb(context, raw.bindMemory(to: UInt8.self).baseAddress,
@@ -509,10 +573,32 @@ actor NativeRenderer {
                           Int32(input.width),Int32(input.height),&opts,flag.pointer,&image)
             }
         }
-        defer { ar_image_free(&image) }
         if result == 7 { throw CancellationError() }
         guard result == 0 else { throw StudioError.native(String(cString:ar_last_error())) }
         return try Raster.takeNative(&image)
+    }
+
+    nonisolated func prepareCreative(_ input:Raster,recipe:Recipe) async throws {
+        let flag=CancellationFlag()
+        try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation()
+            try await self.prepareCreativeRasterNow(input,recipe:recipe,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func prepareCreativeRasterNow(_ input:Raster,recipe:Recipe,flag:CancellationFlag)throws{
+        if case let .linear(frame)?=input.jpegInput{try frame.prepareCreative(recipe.resolvedCreativeWB,flag:flag)}
+    }
+    nonisolated func prepareCreative(_ raw:NativeRaw,recipe:Recipe) async throws{
+        let flag=CancellationFlag()
+        try await withTaskCancellationHandler(operation:{
+            try Task.checkCancellation()
+            try await self.prepareCreativeRawNow(raw,recipe:recipe,flag:flag)
+        },onCancel:{flag.stop()})
+    }
+    private func prepareCreativeRawNow(_ raw:NativeRaw,recipe:Recipe,flag:CancellationFlag)throws{
+        let rc=recipe.withNativeOptions{opts in ar_prepare_linear_raw_creative(raw.pointer,&opts,flag.pointer)}
+        if rc==7{throw CancellationError()}
+        guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
     }
 
     nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int,
@@ -582,16 +668,19 @@ actor NativeRenderer {
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
         return try Raster.takeNative(&result)
     }
-    nonisolated func renderRaw(_ raw:NativeRaw,recipe:Recipe)async throws->Raster{
+    nonisolated func renderRaw(_ raw:NativeRaw,recipe:Recipe,disposable:Bool=false)async throws->Raster{
         let flag=CancellationFlag()
         return try await withTaskCancellationHandler(operation:{
-            try Task.checkCancellation();return try await self.renderRawNow(raw,recipe:recipe,flag:flag)
+            try Task.checkCancellation();return try await self.renderRawNow(raw,recipe:recipe,disposable:disposable,flag:flag)
         },onCancel:{flag.stop()})
     }
-    private func renderRawNow(_ raw:NativeRaw,recipe:Recipe,flag:CancellationFlag)throws->Raster{
+    private func renderRawNow(_ raw:NativeRaw,recipe:Recipe,disposable:Bool,flag:CancellationFlag)throws->Raster{
         var result=ARImage();defer{ar_image_free(&result)}
         let rc=recipe.withNativeOptions{opts in
-            ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
+            if disposable && !recipe.resolvedCreativeWB.neutral{
+                return ar_render_linear_raw_consuming(context,raw.pointer,&opts,flag.pointer,&result)
+            }
+            return ar_render_linear_raw(context,raw.pointer,&opts,flag.pointer,&result)
         }
         if rc==7{throw CancellationError()}
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}

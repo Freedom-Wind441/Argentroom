@@ -53,6 +53,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
             }
             r.digitalBlueCompensation=info.di_blue != 0
             r.displayGrade=NativeDisplayGrade(saturation:info.grade_saturation,vibrance:info.grade_vibrance,gamut:info.grade_gamut)
+            r.creativeWhiteBalance=NativeCreativeWB(temperature:info.creative_temperature,tint:info.creative_tint)
             if info.is_raw != 0,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
                 r.rawImport=RawImportSettings(mode:mode,temperature:info.raw_temperature,tint:info.raw_tint)
             }
@@ -88,6 +89,12 @@ final class CameraProjectTransfer:@unchecked Sendable {
         if current.resolvedRoute == .digitalIntermediate, let blue=current.digitalBlueCompensation,
            blue != (base.digitalBlueCompensation ?? false){
             e.mask |= UInt32(AR_PROJECT_EDIT_DI_BLUE);e.di_blue=blue ? 1:0
+        }
+        if let wb=current.creativeWhiteBalance{
+            e.creative_wb_known=1;e.creative_temperature=wb.temperature;e.creative_tint=wb.tint
+            let prior=base.resolvedCreativeWB
+            if prior.temperature != wb.temperature{e.mask |= UInt32(AR_PROJECT_EDIT_CREATIVE_TEMP)}
+            if prior.tint != wb.tint{e.mask |= UInt32(AR_PROJECT_EDIT_CREATIVE_TINT)}
         }
         if let grade=current.displayGrade{
             e.grade_known=1
@@ -175,6 +182,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
         if info.has_unmapped_stamp != 0{omitted.append("片边文字")}
         if info.has_unmapped_display_look != 0{omitted.append("高级显示调色")}
         if info.has_unmapped_curve != 0{omitted.append("活动自定义曲线/反差")}
+        if info.has_unmapped_stock_balance != 0{omitted.append("胶片专属白平衡补偿")}
         let base=info.recipe_state==2
             ? "Android 工程：原片和完整配方已保留；载入当前支持的显影参数，其他高级控制可能不同。"
             : "Android 工程：完整原片，无已编辑配方；当前使用本机默认显影。"

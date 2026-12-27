@@ -78,6 +78,11 @@ struct Index {
   @State private gradeGamut:number=0;
   @State private showCreativeGrade:boolean=false;
   private gradeExplicit:boolean=false;
+  @State private creativeTemp:number=0;
+  @State private creativeTint:number=0;
+  @State private showCreativeWB:boolean=false;
+  @State private managedLinearInput:boolean=false;
+  private creativeWBExplicit:boolean=false;
   private routeLabels:SelectOption[]=[{value:'光学印放'},{value:'直接扫描'},{value:'数字中间片 · DI'}];
   @State private halo: number = 1;
   @State private headroom: number = 4;
@@ -154,6 +159,7 @@ struct Index {
       if (this.active && lifetime === this.lifecycle) { this.status = '引擎初始化失败：' + String(e); }
     }
   }
+  private supportsCreativeWB():boolean { return this.isRaw||this.managedLinearInput; }
   private recipe(): Recipe {
     return { film: this.film, filmEV: this.filmEV, paperID: this.paperID, paperEV: this.paperEV,
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
@@ -164,6 +170,8 @@ struct Index {
       gradeSaturation:this.gradeExplicit?this.gradeSat:undefined,
       gradeVibrance:this.gradeExplicit?this.gradeVib:undefined,
       gradeGamut:this.gradeExplicit?this.gradeGamut:undefined,
+      creativeTemperature:this.creativeWBExplicit?this.creativeTemp:undefined,
+      creativeTint:this.creativeWBExplicit?this.creativeTint:undefined,
       rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
       frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks,
       cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
@@ -195,7 +203,7 @@ struct Index {
       service.cancel();
       if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
       service.discard(this.document);
-      this.document = doc; this.pixels = undefined; this.showCaptures = false;
+      this.document = doc; this.pixels = undefined; this.managedLinearInput=false; this.showCaptures = false;
       if(kind!==4){this.nativeCaptureNote='';}
       this.original = undefined; this.developed = undefined;this.histogram=undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.captureRecovered ? ' · 恢复后首次封存（旧拍摄未验证）' : (doc.retainedCapture ? ' · 已保全相机原片' : '')); this.isRaw = doc.raw;
@@ -210,6 +218,7 @@ struct Index {
         this.digitalBlueCompensation=r.digitalBlueCompensation??false;
         this.gradeExplicit=r.gradeSaturation!==undefined;
         this.gradeSat=r.gradeSaturation??0;this.gradeVib=r.gradeVibrance??0;this.gradeGamut=r.gradeGamut??0;
+        this.creativeWBExplicit=r.creativeTemperature!==undefined;this.creativeTemp=r.creativeTemperature??0;this.creativeTint=r.creativeTint??0;
         this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
         this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
@@ -226,7 +235,7 @@ struct Index {
         if (!this.active || token !== this.revision) { return; }
         const preview = await service.toPixel(raster);
         if (!this.active || token !== this.revision) { await preview.release(); return; }
-        this.pixels = raster; this.original = preview;this.referenceKey='full';
+        this.pixels = raster;this.managedLinearInput=(raster.encoding??0)>0; this.original = preview;this.referenceKey='full';
         const space = raster.encoding === 2 ? 'JPEG Display P3' : raster.encoding === 3 ? 'JPEG Adobe RGB' :
           raster.encoding === 1 ? 'JPEG sRGB' : 'SDR sRGB';
         this.receipt = space + ' · 原片 SHA-256 ' + doc.sha256.substring(0, 12);
@@ -898,6 +907,30 @@ struct Index {
               .onChange((v:boolean)=>{this.printHighlightExplicit=true;this.printHighlightExpansion=v;this.schedule();})
           }
         }
+        Column({space:8}){
+          Row(){
+            Text('创意白平衡').fontSize(15).fontColor('#F4F0EA')
+            Blank()
+            Text(!this.supportsCreativeWB()?'当前源不支持':(this.creativeTemp===0&&this.creativeTint===0?'中性':'已调整'))
+              .fontSize(12).fontColor(this.accent)
+            Button(this.showCreativeWB?'收起':'展开').height(36).fontSize(12)
+              .backgroundColor('#35302B').accessibilityText('创意白平衡面板')
+              .onClick(()=>{this.showCreativeWB=!this.showCreativeWB;})
+          }.width('100%')
+          if(this.showCreativeWB){
+            Text('在实际线性 ProPhoto 中进行相对色适应，不改变 RAW 传感器校准或拍摄白平衡。')
+              .fontSize(12).fontColor('#AAA49B')
+            if(this.supportsCreativeWB()){
+              this.Dial('冷暖',this.creativeTemp,-100,100,(v:number)=>{this.creativeWBExplicit=true;this.creativeTemp=v;})
+              this.Dial('色调',this.creativeTint,-100,100,(v:number)=>{this.creativeWBExplicit=true;this.creativeTint=v;})
+              Button('恢复创意白平衡中性').height(40).fontSize(12).backgroundColor('#35302B')
+                .onClick(()=>{this.creativeWBExplicit=true;this.creativeTemp=0;this.creativeTint=0;this.schedule();})
+            }else{
+              Text('当前仅支持 RAW 和色彩管理 JPEG；本组配方仍完整保留，不对传统 SDR 输入套用。')
+                .fontSize(12).fontColor('#AAA49B')
+            }
+          }
+        }.padding(10).width('100%').backgroundColor('#292724').borderRadius(12)
         Column({space:8}){
           Row(){
             Text('创意色彩').fontSize(15).fontColor('#F4F0EA')

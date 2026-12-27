@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures,wbFixtures]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -175,6 +175,32 @@ try{
      assert.equal(curve.manifest.toneCurvePending,true);
      await assert.rejects(store.prepareDerived(curve.id,{...curve.manifest.recipe,gradeSaturation:28},4032,3024));
      console.log(JSON.stringify({actualNativeColorGradeWriters:proof,sourcePreserved:true,unmappedCurveRefused:true,oldNativeGradeMismatchRefused:true}));
+   }
+   if(wbFixtures){
+     const proof=[];
+     async function checkWB(name,source,recipe){
+       const transfer=await store.prepareDerived(source.id,recipe,4032,3024);
+       const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+       await store.exportPrepared(transfer,output);
+       const bytes=fs.readFileSync(output);
+       assert.deepEqual(bytes,fs.readFileSync(path.join(wbFixtures,name+'.argentroom')));
+       const fresh=await restarted.importURI(output);
+       for(const k of ['creativeTemperature','creativeTint','rawWhiteBalance','rawTemperature','rawTint'])
+         assert.equal(fresh.manifest.recipe[k],recipe[k]);
+       assert.equal(digest(fs.readFileSync(fresh.path)),sourceHash);
+       proof.push({name,sha:digest(bytes)});
+       return fresh;
+     }
+     const a=project.manifest.recipe;
+     const warm=await checkWB('wb-warm',project,{...a,creativeTemperature:35,creativeTint:-20});
+     await checkWB('wb-cold',warm,{...warm.manifest.recipe,creativeTemperature:-35,creativeTint:20});
+     await checkWB('wb-neutral',warm,{...warm.manifest.recipe,creativeTemperature:0,creativeTint:0});
+     await checkWB('wb-other',warm,{...warm.manifest.recipe,shadows:-12});
+     await assert.rejects(store.prepareDerived(warm.id,{...warm.manifest.recipe,creativeTemperature:undefined,creativeTint:undefined,shadows:-12},4032,3024));
+     const stock=await store.importURI(path.join(wbFixtures,'controlled-stock-balance-parent.argentroom'));
+     assert.equal(stock.manifest.stockBalancePending,true);
+     await assert.rejects(store.prepareDerived(stock.id,{...stock.manifest.recipe,creativeTemperature:35,creativeTint:-20},4032,3024));
+     console.log(JSON.stringify({actualNativeCreativeWBWriters:proof,sourcePreserved:true,unmappedStockBalanceRefused:true,oldNativeWBMismatchRefused:true}));
    }
    console.log(JSON.stringify({actualAndroidStandardParent:originalSHA,materialResults,
      androidImporterValidated:true,originalAndUnknownFieldsRetained:true,independentSourceCopies:true}));

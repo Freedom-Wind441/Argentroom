@@ -192,6 +192,20 @@ final class StudioAdaptiveTests:XCTestCase {
         reset.tap()
         XCTAssertTrue(app.staticTexts["中性"].firstMatch.waitForExistence(timeout:8))
     }
+    @MainActor func testIPhoneCreativeWhiteBalanceDormantOnLegacySDRSample()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone creative WB")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let label=app.staticTexts["创意白平衡"].firstMatch
+        for _ in 0..<5 where !label.exists || !label.isHittable{app.swipeUp()}
+        XCTAssertTrue(label.waitForExistence(timeout:10));XCTAssertTrue(label.isHittable);label.tap()
+        let reset=app.buttons["reset-native-creative-wb"].firstMatch
+        for _ in 0..<4 where !reset.exists || !reset.isHittable{app.swipeUp()}
+        XCTAssertTrue(reset.waitForExistence(timeout:10));XCTAssertFalse(reset.isEnabled)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","当前旧 SDR 路径不支持")).firstMatch.exists)
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot());proof.name="iPhone-creative-WB-dormant-legacy";proof.lifetime = .keepAlways;add(proof)
+    }
     @MainActor func testIPhonePersonalLookPersistsAcrossLaunch() throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone looks test")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()

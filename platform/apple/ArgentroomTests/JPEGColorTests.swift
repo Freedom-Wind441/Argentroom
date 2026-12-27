@@ -43,7 +43,8 @@ final class JPEGColorTests: XCTestCase {
                         XCTFail("P3 profile lost or silently clipped")
                         return
                     }
-                    frame.withRGB { rgb in
+                    try frame.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,prepared in
+                        XCTAssertFalse(prepared)
                         let red = 3*((raster.height/4)*raster.width + raster.width/2)
                         let gray = 3*((3*raster.height/4)*raster.width + raster.width/2)
                         guard gray+2 < rgb.count else { return XCTFail("short frame") }
@@ -88,8 +89,8 @@ final class JPEGColorTests: XCTestCase {
         XCTAssertNotNil(visible.image);XCTAssertTrue(renderOnly.pixels.isEmpty);XCTAssertNil(renderOnly.image)
         XCTAssertThrowsError(try renderOnly.jpeg()) // never publish an absent reference
         guard case .linear(let a)?=visible.jpegInput,case .linear(let b)?=renderOnly.jpegInput else{XCTFail("wide input lost");return}
-        let x=a.withRGB{Data(bytes:$0.baseAddress!,count:$0.count*MemoryLayout<Float>.size)}
-        let y=b.withRGB{Data(bytes:$0.baseAddress!,count:$0.count*MemoryLayout<Float>.size)}
+        let x=try a.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,_ in Data(bytes:rgb.baseAddress!,count:rgb.count*MemoryLayout<Float>.size)}
+        let y=try b.withRenderBuffer(creative:NativeCreativeWB(),disposable:false){rgb,_ in Data(bytes:rgb.baseAddress!,count:rgb.count*MemoryLayout<Float>.size)}
         XCTAssertEqual(x,y) // actual FP32 bits, including out-of-sRGB red
         for fast in [true,false]{
             var recipe=Recipe();recipe.fast=fast;recipe.autoExposure=false
@@ -103,6 +104,44 @@ final class JPEGColorTests: XCTestCase {
         XCTAssertEqual(s1.pixels,s2.pixels);XCTAssertNotNil(s2.image) // required actual byte input is retained
         let old=try await renderer.render(s1,recipe:Recipe()),new=try await renderer.render(s2,recipe:Recipe())
         XCTAssertEqual(old.pixels,new.pixels)
+    }
+
+    func testCreativeWhiteBalanceColorManagedJPEGAndDisposableProof() async throws {
+        let dir=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:dir)
+        for name in [CGColorSpace.sRGB,CGColorSpace.displayP3] {
+            let image=try fixture(name)
+            let visible=try Raster.decode(image,pixelCeiling:4608,edgeCeiling:96)
+            let reference=visible.pixels
+            var neutral=Recipe();neutral.creativeWhiteBalance=NativeCreativeWB();neutral.autoExposure=false
+            var warm=neutral;warm.creativeWhiteBalance=NativeCreativeWB(temperature:35,tint:-20)
+            let before=try await renderer.render(visible,recipe:neutral)
+            let adjusted=try await renderer.render(visible,recipe:warm)
+            XCTAssertNotEqual(before.pixels,adjusted.pixels)
+            XCTAssertEqual(visible.pixels,reference)
+            let after=try await renderer.render(visible,recipe:neutral)
+            XCTAssertEqual(before.pixels,after.pixels)
+            let dedicated=try Raster.decode(image,pixelCeiling:4608,edgeCeiling:96,includeReference:false)
+            try await renderer.prepareCreative(dedicated,recipe:warm)
+            try await renderer.prepareCreative(dedicated,recipe:warm)
+            let prepared=try await renderer.render(dedicated,recipe:warm)
+            XCTAssertEqual(adjusted.pixels,prepared.pixels)
+            if dedicated.usesBorrowedLinearBuffer{
+                do{_ = try await renderer.render(dedicated,recipe:neutral);XCTFail("prepared mismatched input reused")}
+                catch{}
+                let disposable=try Raster.decode(image,pixelCeiling:4608,edgeCeiling:96,includeReference:false)
+                let once=try await renderer.render(disposable,recipe:warm,disposable:true)
+                XCTAssertEqual(once.pixels,adjusted.pixels)
+                XCTAssertFalse(disposable.renderInputAvailable)
+                do{_ = try await renderer.render(disposable,recipe:warm);XCTFail("consumed input reused")}
+                catch{}
+            }
+        }
+        let legacy=Raster.sampleChart()
+        let base=try await renderer.render(legacy,recipe:Recipe())
+        var w=Recipe();w.creativeWhiteBalance=NativeCreativeWB(temperature:35,tint:-20)
+        let dormant=try await renderer.render(legacy,recipe:w)
+        XCTAssertEqual(base.pixels,dormant.pixels)
     }
 
 }

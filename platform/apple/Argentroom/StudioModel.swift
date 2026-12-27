@@ -56,6 +56,7 @@ final class StudioModel: ObservableObject {
     @Published private(set) var projectError:String?
     private var sourceName="照片"
     private var suppressRecipePreview=false
+    var supportsCreativeWhiteBalance:Bool{isRaw || proxy?.isManagedLinearInput == true}
     var canSaveProject:Bool{!exporting && !importingRaw && !projectBusy && proxy != nil && (sourceData != nil || rawDocument != nil)}
     @Published private(set) var canUndo=false
     @Published private(set) var canRedo=false
@@ -80,6 +81,7 @@ final class StudioModel: ObservableObject {
     private var rawProxyBalance:RawImportSettings?
     private var rawProxyShape:CropShape?
     private var jpegProxyShape:CropShape?
+    private var jpegProxyDiscarded=false
     @Published private(set) var uncroppedReference:UIImage?
     @Published private(set) var sourceReceipt=""
     @Published private(set) var isRaw=false
@@ -184,6 +186,10 @@ final class StudioModel: ObservableObject {
                 smallRaw=nil
             }else if let demo{smallRaster=demo;smallRaw=nil}
             else{return}
+            if !base.resolvedCreativeWB.neutral{
+                if let smallRaw{try await renderer.prepareCreative(smallRaw,recipe:base)}
+                else if let smallRaster{try await renderer.prepareCreative(smallRaster,recipe:base)}
+            }
         }catch is CancellationError{return}
         catch{
             guard currentContactRequest(request),!Task.isCancelled else{return}
@@ -296,7 +302,7 @@ final class StudioModel: ObservableObject {
             try Task.checkCancellation();guard revision==token else{return false}
             photoIdentity=token;activeProject=nil;sourceName=entry.url.lastPathComponent
             sourceData=data;rawDocument=raw;rawProxy=linear;rawProxyBalance=linear==nil ? nil:.standard
-            rawProxyShape=nil;jpegProxyShape=nil;sample=nil;proxy=raster;isRaw=raw != nil
+            rawProxyShape=nil;jpegProxyShape=nil;jpegProxyDiscarded=false;sample=nil;proxy=raster;isRaw=raw != nil
             clearSourceCalibration();clearHistory()
             original=raster.image.map{UIImage(cgImage:$0)};uncroppedReference=original;developed=nil;displayHistogram=nil
             if let doc=raw,let linear{
@@ -374,7 +380,7 @@ final class StudioModel: ObservableObject {
             photoIdentity=token
             sourceData=data;sourceName=project.originalName;rawDocument=raw;rawProxy=linear
             rawProxyBalance=linear == nil ? nil:.standard
-            rawProxyShape=nil;jpegProxyShape=nil
+            rawProxyShape=nil;jpegProxyShape=nil;jpegProxyDiscarded=false
             sample=nil;proxy=raster;isRaw=project.isRaw
             original=raster.image.map{UIImage(cgImage:$0)};uncroppedReference=original;developed=nil;displayHistogram=nil
             if let linear{
@@ -456,7 +462,7 @@ final class StudioModel: ObservableObject {
         // Calibration belongs to the sensor/scene, not the next unrelated
         // photograph. A saved project restores its own setting separately.
         suppressRecipePreview=true;historyRestoring=true
-        recipe.rawImport=nil;recipe.crop=nil;jpegProxyShape=nil;uncroppedReference=nil
+        recipe.rawImport=nil;recipe.crop=nil;jpegProxyShape=nil;jpegProxyDiscarded=false;uncroppedReference=nil
         suppressRecipePreview=false;historyRestoring=false
     }
     func changeRawImport(_ edit:(inout RawImportSettings)->Void){
@@ -464,6 +470,11 @@ final class StudioModel: ObservableObject {
         var value=recipe.rawSettings;edit(&value)
         guard value.valid else{return}
         recipe.rawImport=value == .standard ? nil:value
+    }
+    func updateCreativeWB(_ edit:(inout NativeCreativeWB)->Void){
+        guard !exporting,supportsCreativeWhiteBalance else{return}
+        var next=recipe.resolvedCreativeWB;edit(&next)
+        if next.valid{recipe.creativeWhiteBalance=next}
     }
     func updateDisplayGrade(_ edit:(inout NativeDisplayGrade)->Void){
         guard !exporting else{return}
@@ -475,6 +486,7 @@ final class StudioModel: ObservableObject {
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
         next.outputRoute=recipe.outputRoute
         if recipe.displayGrade != nil{next.displayGrade=NativeDisplayGrade()}
+        if recipe.creativeWhiteBalance != nil{next.creativeWhiteBalance=NativeCreativeWB()}
         next.printHighlightExpansion=canExpandPrintHighlights && recipe.printHighlightExpansion != nil ? false:recipe.printHighlightExpansion
         next.digitalBlueCompensation=recipe.resolvedRoute == .digitalIntermediate && recipe.digitalBlueCompensation != nil ? false:recipe.digitalBlueCompensation
         recipe=next
@@ -645,7 +657,7 @@ final class StudioModel: ObservableObject {
         let linear=rawProxyBalance==balance && rawProxyShape==shape ? rawProxy:nil
         if linear == nil {rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil}
         let document=rawDocument;let sourceIsRaw=isRaw
-        let data=sourceData;let cachedJPEG=jpegProxyShape==shape ? proxy:nil
+        let data=sourceData;let cachedJPEG=jpegProxyShape==shape && !jpegProxyDiscarded && proxy.renderInputAvailable ? proxy:nil
         busy=true;status="光谱显影 · \(target.fast ? "Fast":"Exact") · CPU"
         previewTask=Task {
             do {
@@ -669,7 +681,16 @@ final class StudioModel: ObservableObject {
                         croppedReference=try await renderer.reference(raw,crop:target.crop).image
                     }
                     fullReference=proxy.image
-                    r=try await renderer.renderRaw(raw,recipe:target)
+                    try Task.checkCancellation();guard token==revision,target==recipe else{return}
+                    let consume = !target.resolvedCreativeWB.neutral && raw.pixelCount>2_000_000
+                    if consume{
+                        // The large/deep proxy has already supplied the
+                        // untouched reference. Do not retain a second full
+                        // linear buffer or let the consumed cache be reused.
+                        if rawProxy===raw{rawProxy=nil;rawProxyBalance=nil;rawProxyShape=nil}
+                        status="创意白平衡 · 深裁线性代理"
+                    }
+                    r=try await renderer.renderRaw(raw,recipe:target,disposable:consume)
                 }else{
                     let source:Raster
                     if let cachedJPEG{source=cachedJPEG}
@@ -678,10 +699,14 @@ final class StudioModel: ObservableObject {
                             try Raster.decode(data,pixelCeiling:2_000_000,edgeCeiling:1400,crop:target.crop,preview:true)
                         }
                         try Task.checkCancellation();guard token==revision,target==recipe else{return}
-                        self.proxy=source;jpegProxyShape=shape
+                        self.proxy=source;jpegProxyShape=shape;jpegProxyDiscarded=false
                     }else{source=proxy}
                     fullReference=source.image
-                    r=try await renderer.render(source,recipe:target)
+                    try Task.checkCancellation();guard token==revision,target==recipe else{return}
+                    let consume = !target.resolvedCreativeWB.neutral && source.usesBorrowedLinearBuffer &&
+                        Int64(source.width)*Int64(source.height)>2_000_000
+                    if consume{jpegProxyDiscarded=true;status="创意白平衡 · 深裁线性代理"}
+                    r=try await renderer.render(source,recipe:target,disposable:consume)
                 }
                 let stats=try await cancellableWork{r.displayHistogram()}
                 try Task.checkCancellation()
@@ -722,7 +747,7 @@ final class StudioModel: ObservableObject {
                         let linear=try await renderer.decodeRaw(raw,preview:false,pixelCeiling:maxPixels,settings:target.rawSettings,crop:target.crop)
                         try Task.checkCancellation()
                         status="原始解码 \(linear.info.width) × \(linear.info.height) · 光谱显影"
-                        result=try await renderer.renderRaw(linear,recipe:target)
+                        result=try await renderer.renderRaw(linear,recipe:target,disposable:true)
                     }else{
                         let r=try await cancellableWork{() throws -> Raster in
                             if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000,crop:target.crop,includeReference:false)}
@@ -731,7 +756,7 @@ final class StudioModel: ObservableObject {
                         }
                         try Task.checkCancellation()
                         status="光谱显影 · \(r.width) × \(r.height) · \(target.fast ? "Fast":"Exact")"
-                        result=try await renderer.render(r,recipe:target)
+                        result=try await renderer.render(r,recipe:target,disposable:true)
                     }
                     try Task.checkCancellation()
                     status="系统 JPEG 编码 · \(result.width) × \(result.height)"

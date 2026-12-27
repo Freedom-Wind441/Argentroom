@@ -55,8 +55,8 @@ struct Task {
     std::string assets,film,paper,frame,path,scratch;
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
-    uint64_t budget=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false;
+    uint64_t budget=0,retainedPixels=0;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -123,6 +123,13 @@ void recipe(napi_env e,napi_value v,Task& t){
             throw std::runtime_error("invalid creative display grade");
         t.gradeSpecified=true;t.options.grade_saturation=float(s);t.options.grade_vibrance=float(vibValue);t.options.grade_gamut=float(g);
     }
+    const napi_value temperature=optional("creativeTemperature"),tint=optional("creativeTint");
+    if(temperature||tint){
+        if(!temperature||!tint)throw std::runtime_error("incomplete creative white balance");
+        const double temp=num(e,temperature),tintValue=num(e,tint);
+        if(std::abs(temp)>100||std::abs(tintValue)>100)throw std::runtime_error("invalid creative white balance");
+        t.creativeWBSpecified=true;t.options.creative_temperature=float(temp);t.options.creative_tint=float(tintValue);
+    }
     if(t.options.output_route==AR_ROUTE_DI&&ar_camera_project_default_route(t.film.c_str())==AR_ROUTE_DIRECT_SCAN)
         throw std::runtime_error("positive film has no DI route");
     if(t.raw){
@@ -181,10 +188,13 @@ void execute(napi_env,void* data){
         int rc=0;
         if(!t.raw){
             state.preview.reset();state.cachedPath.clear();
+            // Only actual JPEG color-managed linear ingress supports creative
+            // WB. A legacy SDR document keeps its saved control dormant.
+            if(!t.encoding){t.options.creative_temperature=0;t.options.creative_tint=0;}
             rc=t.encoding ? ar_render_jpeg_color(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,t.encoding,
                     &t.options,t.cancel.get(),&t.output)
                 : ar_render(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.output);
-            t.info.width=t.w;t.info.height=t.h;
+            t.info.width=t.w;t.info.height=t.h;t.retainedPixels=uint64_t(t.w)*t.h;
             if(!rc&&t.includeReference){
                 int x=0,y=0,w=t.w,h=t.h;
                 if(t.options.crop_active&&ar_crop_rect(t.w,t.h,t.options.crop_center_x,t.options.crop_center_y,
@@ -222,8 +232,23 @@ void execute(napi_env,void* data){
                 if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.cachedBalance=t.balance;state.cachedCrop=t.options.crop_active!=0;
                     state.cachedCropX=t.options.crop_size_x;state.cachedCropY=t.options.crop_size_y;state.previewInfo=t.info;}
             }
-            rc=ar_render_linear_raw(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
-            if(!rc&&t.proxy&&t.includeReference)rc=ar_linear_raw_reference_crop(decoded.get(),&t.options,t.cancel.get(),&t.reference);
+            const bool creative=std::abs(t.options.creative_temperature)>=0.001f||
+                std::abs(t.options.creative_tint)>=0.001f;
+            // A large deep-crop proxy and a full export belong exclusively
+            // to this render. Preserve original comparison before consuming;
+            // remove the cache alias before ownership is changed.
+            t.retainedPixels=ar_linear_raw_pixel_count(decoded.get());
+            const bool consume=creative&&(!t.proxy||t.retainedPixels>2'000'000);
+            if(consume){
+                if(t.proxy&&t.includeReference)
+                    rc=ar_linear_raw_reference_crop(decoded.get(),&t.options,t.cancel.get(),&t.reference);
+                if(state.preview==decoded){state.preview.reset();state.cachedPath.clear();}
+                if(!rc)rc=ar_render_linear_raw_consuming(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
+            }else{
+                rc=ar_render_linear_raw(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
+                if(!rc&&t.proxy&&t.includeReference)
+                    rc=ar_linear_raw_reference_crop(decoded.get(),&t.options,t.cancel.get(),&t.reference);
+            }
         }
         if(rc){t.error=ar_last_error();return;}
         if(t.analyzeDisplay)
@@ -338,6 +363,7 @@ void complete(napi_env e,napi_status status,void* data){
             setInt(e,result,"refWidth",t->reference.width);setInt(e,result,"refHeight",t->reference.height);
             setInt(e,result,"referenceEncoding",t->raw?0:t->encoding);
             setInt(e,result,"sourceWidth",t->info.width);setInt(e,result,"sourceHeight",t->info.height);
+            setInt(e,result,"linearBufferPixels",int(t->retainedPixels));
             setInt(e,result,"effectiveBits",t->info.effective_bits);setInt(e,result,"processedBits",t->info.processed_bits);
             setInt(e,result,"storedBits",t->info.stored_bits);setInt(e,result,"linearizationValues",t->info.linearization_distinct_values);
             setInt(e,result,"linearizedMaximum",t->info.linearized_maximum);
@@ -454,6 +480,7 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         setBool(e,result,"stampPending",info.has_unmapped_stamp!=0);
         setBool(e,result,"displayLookPending",info.has_unmapped_display_look!=0);
         setBool(e,result,"toneCurvePending",info.has_unmapped_curve!=0);
+        setBool(e,result,"stockBalancePending",info.has_unmapped_stock_balance!=0);
         setString(look,"film",info.film_id);setString(look,"paperID",info.print_id);
         setNumber(look,"filmEV",info.film_ev);setNumber(look,"paperEV",info.paper_ev);
         setNumber(look,"highlights",info.highlights);setNumber(look,"shadows",info.shadows);
@@ -468,6 +495,8 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
             setNumber(look,"gradeSaturation",info.grade_saturation);
             setNumber(look,"gradeVibrance",info.grade_vibrance);
             setNumber(look,"gradeGamut",info.grade_gamut);
+            setNumber(look,"creativeTemperature",info.creative_temperature);
+            setNumber(look,"creativeTint",info.creative_tint);
         }
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
@@ -544,6 +573,13 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
             if(edits.grade_saturation!=info.grade_saturation)edits.mask|=AR_PROJECT_EDIT_SATURATION;
             if(edits.grade_vibrance!=info.grade_vibrance)edits.mask|=AR_PROJECT_EDIT_VIBRANCE;
             if(edits.grade_gamut!=info.grade_gamut)edits.mask|=AR_PROJECT_EDIT_GAMUT;
+        }
+        if(t.creativeWBSpecified){
+            edits.creative_wb_known=1;
+            edits.creative_temperature=num(e,prop(e,target,"creativeTemperature"));
+            edits.creative_tint=num(e,prop(e,target,"creativeTint"));
+            if(edits.creative_temperature!=info.creative_temperature)edits.mask|=AR_PROJECT_EDIT_CREATIVE_TEMP;
+            if(edits.creative_tint!=info.creative_tint)edits.mask|=AR_PROJECT_EDIT_CREATIVE_TINT;
         }
         if(changedMaterials){
             edits.mask|=AR_PROJECT_EDIT_MATERIALS;edits.film_id=t.film.c_str();edits.print_id=t.paper.c_str();

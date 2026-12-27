@@ -34,6 +34,7 @@ export function proofVariant(base:Recipe,stock:ProofStock,currentPositive:boolea
     printHighlightExpansion:base.printHighlightExpansion,
     outputRoute:selectedRoute(base,stock,currentPositive),digitalBlueCompensation:base.digitalBlueCompensation,
     gradeSaturation:base.gradeSaturation,gradeVibrance:base.gradeVibrance,gradeGamut:base.gradeGamut,
+    creativeTemperature:base.creativeTemperature,creativeTint:base.creativeTint,
     rawWhiteBalance:base.rawWhiteBalance,rawTemperature:base.rawTemperature,rawTint:base.rawTint,
     cropActive:base.cropActive,cropCenterX:base.cropCenterX,cropCenterY:base.cropCenterY,cropSizeX:base.cropSizeX,cropSizeY:base.cropSizeY,
     frameFormat:'',frameFog:0,frameLeaks:0};

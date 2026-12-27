@@ -61,6 +61,7 @@ struct StudioLookStore {
               recipe.frame.map({inRange($0.fog,0...4) && inRange($0.leaks,0...4)}) ?? true,
               recipe.crop?.valid ?? true,
               recipe.displayGrade?.valid ?? true,
+              recipe.creativeWhiteBalance?.valid ?? true,
               recipe.outputRoute != .digitalIntermediate || NativeOutputRoute.auto(recipe.film) != .directScan
         else{throw StudioLookError.invalidRecipe}
     }

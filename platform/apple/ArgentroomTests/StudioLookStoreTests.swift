@@ -9,6 +9,7 @@ final class StudioLookStoreTests:XCTestCase{
         let a=StudioModel(lookStore:store),b=StudioModel(lookStore:store)
         a.recipe.film="kodak_portra_400";a.recipe.filmEV=0.65;a.recipe.shadows=44
         a.recipe.displayGrade=NativeDisplayGrade(saturation:28,vibrance:15,gamut:33)
+        a.recipe.creativeWhiteBalance=NativeCreativeWB(temperature:35,tint:-20)
         XCTAssertTrue(a.saveLook("傍晚"))
         b.recipe.filmEV = -0.5
         XCTAssertTrue(b.saveLook("清晨"))
@@ -22,6 +23,7 @@ final class StudioLookStoreTests:XCTestCase{
         XCTAssertTrue(b.applyLook(saved.id))
         XCTAssertEqual(b.recipe,a.recipe)
         XCTAssertEqual(b.recipe.displayGrade,a.recipe.displayGrade)
+        XCTAssertEqual(b.recipe.creativeWhiteBalance,a.recipe.creativeWhiteBalance)
         b.undo();XCTAssertEqual(b.recipe,before)
         XCTAssertFalse(b.saveLook("清晨"))
         XCTAssertEqual(try store.load().count,2)
@@ -35,6 +37,10 @@ final class StudioLookStoreTests:XCTestCase{
         XCTAssertFalse(model.saveLook("cannot save invalid numeric values"))
         XCTAssertTrue(try store.load().isEmpty)
         model.recipe.filmEV=0
+        model.recipe.creativeWhiteBalance=NativeCreativeWB(temperature:101,tint:-20)
+        XCTAssertFalse(model.saveLook("invalid creative temperature"))
+        XCTAssertTrue(try store.load().isEmpty)
+        model.recipe.creativeWhiteBalance=nil
         XCTAssertTrue(model.saveLook("Valid"))
         let file=try XCTUnwrap(store.file)
         let corrupted=Data("{broken:".utf8)

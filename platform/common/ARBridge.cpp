@@ -2,6 +2,7 @@
 #include "ARBridge.h"
 #include "DisplayPacking.h"
 #include "CreativeGradeParallel.h"
+#include "CreativeWhiteBalance.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -40,6 +41,10 @@ struct ARCancel { std::atomic<bool> cancelled{false}; };
 struct ARLinearRaw {
 #if defined(AR_ENABLE_RAW)
     argentroom::DecodedFloatBuffer rgb;
+    enum class State { Original, CreativePrepared, Consumed };
+    State state=State::Original;
+    float preparedTemperature=0,preparedTint=0;
+    mutable std::mutex ownership;
 #endif
     int width=0,height=0;
 };
@@ -92,7 +97,8 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         (o.print_extended_range!=0&&o.print_extended_range!=1)||
         o.output_route<AR_ROUTE_LEGACY_AUTO||o.output_route>AR_ROUTE_DI||
         (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1)||
-        !ar_grade::valid(o.grade_saturation,o.grade_vibrance,o.grade_gamut)||o.grade_worker_limit<0||o.grade_worker_limit>3)
+        !ar_grade::valid(o.grade_saturation,o.grade_vibrance,o.grade_gamut)||o.grade_worker_limit<0||o.grade_worker_limit>3||
+        !ar_wb::valid(o.creative_temperature,o.creative_tint))
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
@@ -274,23 +280,62 @@ int32_t ar_pack_linear_romm(float* rgba,size_t count){
     last_error.clear();
     return SPK_OK;
 }
+static int32_t validate_linear_input(ARContext* context,const float* rgb,size_t count,int32_t w,int32_t h,
+                                     const AROptions* options,ARCancel* cancel){
+    if(!context||!rgb||!options||w<1||h<1||count>3*max_pixels||uint64_t(w)*h*3!=count)
+        return fail(SPK_ERR_BAD_ARGS,"invalid linear RGB buffer");
+    if(!ar_wb::valid(options->creative_temperature,options->creative_tint))
+        return fail(SPK_ERR_BAD_ARGS,"invalid creative white balance");
+    for(size_t i=0;i<count;++i){
+        if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+        if(!std::isfinite(rgb[i]))return fail(SPK_ERR_BAD_ARGS,"nonfinite linear sample");
+    }
+    return SPK_OK;
+}
 int32_t ar_render_linear_romm(ARContext* context,const float* rgb,size_t count,int32_t w,int32_t h,
                               const AROptions* options,ARCancel* cancel,ARImage* out){
     if(!out)return fail(SPK_ERR_BAD_ARGS,"missing output");
     *out=ARImage{};
-    if(!context||!rgb||!options||w<1||h<1||count>3*max_pixels||uint64_t(w)*h*3!=count)
-        return fail(SPK_ERR_BAD_ARGS,"invalid linear RGB buffer");
     try {
-        for(size_t i=0;i<count;++i){
-            if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
-            if(!std::isfinite(rgb[i]))return fail(SPK_ERR_BAD_ARGS,"nonfinite linear sample");
+        const auto rc=validate_linear_input(context,rgb,count,w,h,options,cancel);
+        if(rc!=SPK_OK)return rc;
+        if(ar_wb::neutral(options->creative_temperature,options->creative_tint)){
+            // The legacy engine descriptor has a mutable pointer but reads the input only.
+            return render_rgb(context,spk_image{const_cast<float*>(rgb),w,h,SPK_CS_PROPHOTO},
+                              *options,false,cancel,out);
         }
-        // The legacy engine descriptor has a mutable pointer but reads the input only.
-        return render_rgb(context,spk_image{const_cast<float*>(rgb),w,h,SPK_CS_PROPHOTO},
-                          *options,false,cancel,out);
+        if(count/3>ar_wb::max_borrowed_pixels)
+            return fail(SPK_ERR_OOM,"creative white balance requires disposable storage for a large source");
+        std::unique_ptr<float,decltype(&std::free)> scratch(static_cast<float*>(std::malloc(count*sizeof(float))),&std::free);
+        if(!scratch)return fail(SPK_ERR_OOM,"creative white balance proxy allocation failed");
+        std::memcpy(scratch.get(),rgb,count*sizeof(float));
+        if(!ar_wb::apply(scratch.get(),count/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
+            return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
+        return render_rgb(context,spk_image{scratch.get(),w,h,SPK_CS_PROPHOTO},*options,false,cancel,out);
     }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"linear RGB allocation failed");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"linear RGB development failed");}
+}
+int32_t ar_render_linear_romm_disposable(ARContext* context,float* rgb,size_t count,int32_t w,int32_t h,
+                                        const AROptions* options,ARCancel* cancel,ARImage* out){
+    if(!out)return fail(SPK_ERR_BAD_ARGS,"missing output");
+    *out={};
+    try{
+        const auto rc=validate_linear_input(context,rgb,count,w,h,options,cancel);
+        if(rc!=SPK_OK)return rc;
+        if(!ar_wb::apply(rgb,count/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
+            return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
+        return render_rgb(context,spk_image{rgb,w,h,SPK_CS_PROPHOTO},*options,false,cancel,out);
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"linear RGB allocation failed");}
+    catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
+    catch(...){return fail(SPK_ERR_INTERNAL,"disposable linear RGB development failed");}
+}
+int32_t ar_prepare_linear_romm_creative(float* rgb,size_t count,float temperature,float tint,ARCancel* cancel){
+    if(!rgb||!count||count%3||count/3>max_pixels||!ar_wb::valid(temperature,tint))
+        return fail(SPK_ERR_BAD_ARGS,"invalid private linear creative white balance buffer");
+    if(!ar_wb::apply(rgb,count/3,temperature,tint,cancelled,cancel))
+        return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
+    last_error.clear();return SPK_OK;
 }
 // Source primaries composed into extended-linear sRGB D65, following the
 // primary chromaticities and transfer functions in W3C CSS Color 4 §19.
@@ -312,6 +357,10 @@ static int32_t render_bytes(int encoding,ARContext* context,const uint8_t* rgba,
     if(!context||!rgba||!options||w<1||h<1||encoding<0||encoding>3)
         return fail(SPK_ERR_BAD_ARGS,"invalid input image or encoding");
     const bool jpeg=encoding!=0;
+    if(!ar_wb::valid(options->creative_temperature,options->creative_tint))
+        return fail(SPK_ERR_BAD_ARGS,"invalid creative white balance");
+    if(!jpeg&&!ar_wb::neutral(options->creative_temperature,options->creative_tint))
+        return fail(SPK_ERR_BAD_ARGS,"creative white balance requires actual color-managed linear RAW or JPEG");
     const uint64_t pixels=static_cast<uint64_t>(w)*static_cast<uint64_t>(h);
     if(pixels>max_pixels||pixels*4u!=bytes)
         return fail(SPK_ERR_BAD_ARGS,"invalid or excessive pixel count; choose a smaller output size");
@@ -333,7 +382,7 @@ static int32_t render_bytes(int encoding,ARContext* context,const uint8_t* rgba,
             }
             rgb[3*i]=rgba[4*i]/255.f;rgb[3*i+1]=rgba[4*i+1]/255.f;rgb[3*i+2]=rgba[4*i+2]/255.f;
         }
-        if(jpeg)return ar_render_linear_romm(context,rgb.data(),rgb.size(),w,h,options,cancel,out);
+        if(jpeg)return ar_render_linear_romm_disposable(context,rgb.data(),rgb.size(),w,h,options,cancel,out);
         return render_rgb(context,spk_image{rgb.data(),w,h,SPK_CS_SRGB},*options,true,cancel,out);
     } catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for this photo size");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
@@ -498,19 +547,113 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
 #endif
 }
 void ar_linear_raw_destroy(ARLinearRaw* raw){delete raw;}
+#if defined(AR_ENABLE_RAW)
+static bool prepared_matches(const ARLinearRaw* raw,const AROptions* o)noexcept{
+    return raw->preparedTemperature==o->creative_temperature&&raw->preparedTint==o->creative_tint;
+}
+static bool valid_raw_storage(const ARLinearRaw* raw)noexcept{
+    return raw->state!=ARLinearRaw::State::Consumed&&raw->width>0&&raw->height>0&&
+        raw->rgb.data()&&raw->rgb.size()==size_t(raw->width)*raw->height*3;
+}
+#endif
+uint64_t ar_linear_raw_pixel_count(const ARLinearRaw* raw){
+#if defined(AR_ENABLE_RAW)
+    if(!raw)return 0u;
+    try{
+        const std::lock_guard<std::mutex> owner(raw->ownership);
+        return valid_raw_storage(raw)?uint64_t(raw->width)*raw->height:0u;
+    }catch(...){return 0u;}
+#else
+    (void)raw;return 0u;
+#endif
+}
+int32_t ar_prepare_linear_raw_creative(ARLinearRaw* raw,const AROptions* options,ARCancel* cancel){
+#if defined(AR_ENABLE_RAW)
+    if(!raw||!options||!ar_wb::valid(options->creative_temperature,options->creative_tint))
+        return fail(SPK_ERR_BAD_ARGS,"invalid creative RAW preparation");
+    try{
+        std::lock_guard<std::mutex> owner(raw->ownership);
+        if(!valid_raw_storage(raw))return fail(SPK_ERR_BAD_ARGS,"unavailable RAW storage");
+        if(raw->state==ARLinearRaw::State::CreativePrepared){
+            if(!prepared_matches(raw,options))return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different creative white balance");
+            return cancelled(cancel)?fail(SPK_ERR_CANCELLED,"render cancelled"):SPK_OK;
+        }
+        if(ar_wb::neutral(options->creative_temperature,options->creative_tint))
+            return cancelled(cancel)?fail(SPK_ERR_CANCELLED,"render cancelled"):SPK_OK;
+        if(!ar_wb::apply(raw->rgb.data(),raw->rgb.size()/3,options->creative_temperature,options->creative_tint,cancelled,cancel)){
+            // A partially transformed scratch buffer is never reusable.
+            raw->rgb.reset();raw->state=ARLinearRaw::State::Consumed;
+            return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
+        }
+        raw->preparedTemperature=options->creative_temperature;raw->preparedTint=options->creative_tint;
+        raw->state=ARLinearRaw::State::CreativePrepared;last_error.clear();return SPK_OK;
+    }catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
+    catch(...){return fail(SPK_ERR_INTERNAL,"creative RAW preparation failed");}
+#else
+    (void)raw;(void)options;(void)cancel;
+    return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
+#endif
+}
 int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const AROptions* options,
                             ARCancel* cancel,ARImage* output){
     if(!output)return fail(SPK_ERR_BAD_ARGS,"missing image output");
     *output=ARImage{};
 #if defined(AR_ENABLE_RAW)
-    if(!context||!raw||!options)return fail(SPK_ERR_BAD_ARGS,"missing decoded RAW or recipe");
+    if(!context||!raw||!options||!ar_wb::valid(options->creative_temperature,options->creative_tint))
+        return fail(SPK_ERR_BAD_ARGS,"missing decoded RAW or invalid recipe");
     try{
-        // Engine input is read-only, despite its legacy mutable data pointer.
-        return render_rgb(context,spk_image{const_cast<float*>(raw->rgb.data()),raw->width,raw->height,SPK_CS_PROPHOTO},
-                          *options,false,cancel,output);
+        const std::lock_guard<std::mutex> owner(raw->ownership);
+        if(!valid_raw_storage(raw))return fail(SPK_ERR_BAD_ARGS,"unavailable RAW storage");
+        if(raw->state==ARLinearRaw::State::CreativePrepared){
+            if(!prepared_matches(raw,options))return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different creative white balance");
+            return render_rgb(context,spk_image{const_cast<float*>(raw->rgb.data()),raw->width,raw->height,SPK_CS_PROPHOTO},
+                              *options,false,cancel,output);
+        }
+        if(ar_wb::neutral(options->creative_temperature,options->creative_tint)){
+            return render_rgb(context,spk_image{const_cast<float*>(raw->rgb.data()),raw->width,raw->height,SPK_CS_PROPHOTO},
+                              *options,false,cancel,output);
+        }
+        if(raw->rgb.size()/3>ar_wb::max_borrowed_pixels)
+            return fail(SPK_ERR_OOM,"creative white balance requires disposable storage for a large RAW proxy");
+        // Same immutable decoded source, bounded extra proxy only when asked.
+        std::unique_ptr<float,decltype(&std::free)> scratch(static_cast<float*>(std::malloc(raw->rgb.size()*sizeof(float))),&std::free);
+        if(!scratch)return fail(SPK_ERR_OOM,"creative white balance proxy allocation failed");
+        std::memcpy(scratch.get(),raw->rgb.data(),raw->rgb.size()*sizeof(float));
+        if(!ar_wb::apply(scratch.get(),raw->rgb.size()/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
+            return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
+        return render_rgb(context,spk_image{scratch.get(),raw->width,raw->height,SPK_CS_PROPHOTO},*options,false,cancel,output);
     }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for RAW development");}
     catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
     catch(...){return fail(SPK_ERR_INTERNAL,"RAW development failed");}
+#else
+    (void)context;(void)raw;(void)options;(void)cancel;
+    return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
+#endif
+}
+int32_t ar_render_linear_raw_consuming(ARContext* context,ARLinearRaw* raw,const AROptions* options,
+                                      ARCancel* cancel,ARImage* output){
+    if(output)*output={};
+#if defined(AR_ENABLE_RAW)
+    if(!raw)return fail(SPK_ERR_BAD_ARGS,"missing disposable RAW");
+    try{
+        std::lock_guard<std::mutex> owner(raw->ownership);
+        if(!valid_raw_storage(raw))return fail(SPK_ERR_BAD_ARGS,"unavailable disposable RAW");
+        // Release the unique decoder-owned full frame on every return.
+        // The opaque shell is still caller-owned, and can be destroyed once.
+        struct Discard {
+            ARLinearRaw* raw;
+            ~Discard(){raw->rgb.reset();raw->state=ARLinearRaw::State::Consumed;}
+        } discard{raw};
+        if(!context||!options||!output||!ar_wb::valid(options->creative_temperature,options->creative_tint))
+            return fail(SPK_ERR_BAD_ARGS,"invalid disposable RAW recipe");
+        if(raw->state==ARLinearRaw::State::CreativePrepared){
+            if(!prepared_matches(raw,options))return fail(SPK_ERR_BAD_ARGS,"prepared RAW uses a different creative white balance");
+        }else if(!ar_wb::apply(raw->rgb.data(),raw->rgb.size()/3,options->creative_temperature,options->creative_tint,cancelled,cancel))
+            return fail(SPK_ERR_CANCELLED,"creative white balance cancelled");
+        return render_rgb(context,spk_image{raw->rgb.data(),raw->width,raw->height,SPK_CS_PROPHOTO},*options,false,cancel,output);
+    }catch(const std::bad_alloc&){return fail(SPK_ERR_OOM,"insufficient memory for disposable RAW development");}
+    catch(const std::exception& e){return fail(SPK_ERR_INTERNAL,e.what());}
+    catch(...){return fail(SPK_ERR_INTERNAL,"disposable RAW development failed");}
 #else
     (void)context;(void)raw;(void)options;(void)cancel;
     return fail(SPK_ERR_INTERNAL,"native RAW support is not compiled in this build");
@@ -523,7 +666,10 @@ int32_t ar_linear_raw_reference_crop(const ARLinearRaw* raw,const AROptions* cro
     if(!output)return fail(SPK_ERR_BAD_ARGS,"missing reference output");
     *output=ARImage{};
 #if defined(AR_ENABLE_RAW)
-    if(!raw||raw->width<1||raw->height<1)return fail(SPK_ERR_BAD_ARGS,"missing RAW buffer");
+    if(!raw)return fail(SPK_ERR_BAD_ARGS,"missing RAW buffer");
+    const std::lock_guard<std::mutex> owner(raw->ownership);
+    if(!valid_raw_storage(raw)||raw->state!=ARLinearRaw::State::Original)
+        return fail(SPK_ERR_BAD_ARGS,"original reference unavailable on prepared or consumed RAW");
     int32_t ox=0,oy=0,w=raw->width,h=raw->height;
     if(crop&&crop->crop_active&&ar_crop_rect(raw->width,raw->height,crop->crop_center_x,crop->crop_center_y,
         crop->crop_size_x,crop->crop_size_y,&ox,&oy,&w,&h))
@@ -561,6 +707,9 @@ int32_t ar_render_raw_fd(ARContext* context,int32_t source_fd,int32_t scratch_fd
     ARLinearRaw* decoded=nullptr;
     int32_t status=ar_decode_raw_fd(source_fd,scratch_fd,raw,cancel,info,&decoded);
     std::unique_ptr<ARLinearRaw> guard(decoded);
-    return status==SPK_OK?ar_render_linear_raw(context,decoded,options,cancel,out):status;
+    if(status!=SPK_OK)return status;
+    if(options&&!ar_wb::neutral(options->creative_temperature,options->creative_tint))
+        return ar_render_linear_raw_consuming(context,decoded,options,cancel,out);
+    return ar_render_linear_raw(context,decoded,options,cancel,out);
 }
 }
