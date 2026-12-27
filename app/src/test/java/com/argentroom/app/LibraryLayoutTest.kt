@@ -127,4 +127,56 @@ class LibraryLayoutTest {
         assertTrue(slow.shouldPublish(1000,420,true)) // final pending update
     }
 
+    @Test fun bulkIntervalsPreserveEveryLazyIndexAndFrameKey() {
+        val entries = List(5000) { e("frame$it", (10_000L - it / 70) * day + it) }
+        val aspects = entries.associate { it.documentUri to (0.5f + (it.name.length % 3) * 0.4f) }
+        for (sort in LibrarySort.entries) for (view in LibraryView.entries) {
+            val request = LibraryLayoutRequest(entries, sort, view, aspects, utc, 720f, 3f, 120f, 104f)
+            val snapshot = request.pack()
+            val flattened = snapshot.intervals.flatMap { interval ->
+                when (interval) {
+                    is LibraryInterval.Header -> listOf(interval.line)
+                    is LibraryInterval.Frames -> {
+                        val rows = snapshot.lines.subList(interval.start, interval.start + interval.count)
+                        assertTrue(rows.all { it is LibraryLine.Frames })
+                        rows
+                    }
+                }
+            }
+            assertEquals(libraryLines(entries,sort,view,aspects,utc,720f,3f,120f,104f),flattened)
+            assertEquals(entries.map { it.documentUri }, flattened.filterIsInstance<LibraryLine.Frames>()
+                .flatMap { it.row.entries }.map { it.documentUri })
+            assertTrue(snapshot.intervals.size < 150)
+            for (i in flattened.indices) if (flattened[i] is LibraryLine.Frames)
+                assertEquals((flattened[i] as LibraryLine.Frames).row,
+                    visibleLibraryRow(snapshot.lines, i, flattened[i].key))
+        }
+    }
+
+    @Test fun previousPackIsUsableOnlyForSameListingAndGeometry() {
+        val entries = List(3000) { e("frame$it") }
+        fun request(rows: List<LibraryEntry> = entries, view: LibraryView = LibraryView.JUSTIFIED,
+            width: Float = 360f, aspects: Map<String, Float> = emptyMap()) =
+            LibraryLayoutRequest(rows, LibrarySort.DATE, view, aspects, utc,width,3f,120f,104f)
+        val before=request()
+        assertTrue(request(aspects=mapOf(entries.first().documentUri to 0.5f)).canShowPrevious(before))
+        assertTrue(!request(rows=entries.toList()).canShowPrevious(before))
+        assertTrue(!request(view=LibraryView.SQUARE).canShowPrevious(before))
+        assertTrue(!request(width=720f).canShowPrevious(before))
+    }
+
+    @Test fun packCanBeCancelledWhileScanningLargeFolders() {
+        val entries=List(25_000) { e("frame$it") }
+        for (sort in LibrarySort.entries) for (view in LibraryView.entries) {
+            val request=LibraryLayoutRequest(entries,sort,view,emptyMap(),utc,360f,3f,120f,104f)
+            var checks=0
+            try {
+                request.pack { if (++checks==6) throw java.util.concurrent.CancellationException() }
+                org.junit.Assert.fail("cancelled pack must not publish partial rows")
+            } catch (_: java.util.concurrent.CancellationException) {
+                assertEquals(6, checks)
+            }
+        }
+    }
+
 }

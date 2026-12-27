@@ -116,6 +116,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 private val GRID_GAP = 2.dp
 private val GRID_SIDE = 6.dp
@@ -125,7 +128,7 @@ private val SQUARE_MIN_CELL = 104.dp
 /**
  * The frames as one LazyColumn: sticky day headers when sorted by date, and under each either
  * justified rows (the photo-book look of the Pen board) or the square grid. Rows are packed
- * off the composition's hot path with remember, keyed on what changes them.
+ * on a background dispatcher for large folders; each day uses a single lazy row interval.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -153,9 +156,26 @@ internal fun LibraryGrid(
         val minCellPx = with(density) { SQUARE_MIN_CELL.toPx() }
         val zone = remember { java.util.TimeZone.getDefault() }
         val layoutAspects = gridAspects(query.view, aspects)
-        val lines = remember(entries, query.sort, query.view, layoutAspects, widthPx, gapPx, rowPx, minCellPx, zone) {
-            libraryLines(entries, query.sort, query.view, layoutAspects, zone, widthPx, gapPx, rowPx, minCellPx)
+        val request = remember(entries, query.sort, query.view, layoutAspects, widthPx, gapPx, rowPx, minCellPx, zone) {
+            LibraryLayoutRequest(entries, query.sort, query.view, layoutAspects, zone, widthPx, gapPx, rowPx, minCellPx)
         }
+        val immediate = remember(request) { if (entries.size <= 2048) request.pack() else null }
+        var completed by remember { mutableStateOf<CompletedLibraryLayout?>(null) }
+        LaunchedEffect(request) {
+            // Cancel promptly when the user changes folder, filter, orientation or
+            // the next aspect snapshot arrives. Only complete immutable layouts
+            // reach the UI, and one pending pack never queues a second pack.
+            val snapshot = immediate ?: withContext(Dispatchers.Default) {
+                request.pack { coroutineContext.ensureActive() }
+            }
+            coroutineContext.ensureActive()
+            completed = CompletedLibraryLayout(request, snapshot)
+        }
+        val snapshot = immediate ?: completed?.takeIf { request.canShowPrevious(it.request) }?.snapshot
+        val lines = snapshot?.lines.orEmpty()
+        // Keep the list state and drag lifecycle alive until an exact new pack
+        // arrives. Its interim empty list cannot expose a stale photo.
+        val intervals = snapshot?.intervals.orEmpty()
         // Find the user's place in the shoot: scroll to the frame open in the editor, once per
         // visit, so a Refresh or a reflow does not yank the list back.
         var placed by remember { mutableStateOf(false) }
@@ -295,9 +315,10 @@ internal fun LibraryGrid(
             ),
             verticalArrangement = Arrangement.spacedBy(GRID_GAP),
         ) {
-            lines.forEach { line ->
-                when (line) {
-                    is LibraryLine.Header -> stickyHeader(key = line.key, contentType = "header") {
+            intervals.forEach { interval ->
+                when (interval) {
+                    is LibraryInterval.Header -> stickyHeader(key = interval.line.key, contentType = "header") {
+                        val line = interval.line
                         LibraryDayHeader(
                             line.section,
                             selecting = selecting,
@@ -305,7 +326,12 @@ internal fun LibraryGrid(
                             onToggleDay = { onToggleDay(line.section.entries.map { it.documentUri }) },
                         )
                     }
-                    is LibraryLine.Frames -> item(key = line.key, contentType = "row") {
+                    is LibraryInterval.Frames -> items(
+                        count = interval.count,
+                        key = { index -> lines[interval.start + index].key },
+                        contentType = { "row" },
+                    ) { index ->
+                        val line = lines[interval.start + index] as LibraryLine.Frames
                         Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP)) {
                             line.row.entries.forEachIndexed { i, entry ->
                                 val w = with(density) { line.row.widths[i].toDp() }
@@ -332,6 +358,13 @@ internal fun LibraryGrid(
                         }
                     }
                 }
+            }
+        }
+        if (snapshot == null && entries.isNotEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val loading = stringResource(R.string.library_loading)
+                SpectraLoadingIndicator(color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { contentDescription = loading })
             }
         }
     }

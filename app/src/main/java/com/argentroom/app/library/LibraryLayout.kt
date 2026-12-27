@@ -40,6 +40,7 @@ internal fun librarySections(
     entries: List<LibraryEntry>,
     sort: LibrarySort,
     zone: TimeZone,
+    checkActive: () -> Unit = {},
 ): List<LibrarySection> {
     if (entries.isEmpty()) return emptyList()
     if (sort != LibrarySort.DATE) return listOf(LibrarySection(null, entries))
@@ -51,7 +52,9 @@ internal fun librarySections(
         if (run.isNotEmpty()) out += LibrarySection(day, run, undated)
         run = ArrayList()
     }
+    var processed = 0
     for (entry in entries) {
+        if ((processed++ and 127) == 0) checkActive()
         val isUndated = entry.modifiedMs <= 0L
         val entryDay = if (isUndated) null else localEpochDay(entry.modifiedMs, zone)
         if (run.isNotEmpty() && (entryDay != day || isUndated != undated)) close()
@@ -92,13 +95,16 @@ internal fun justifyRows(
     width: Float,
     targetHeight: Float,
     gap: Float,
+    checkActive: () -> Unit = {},
 ): List<LibraryRow> {
     if (entries.isEmpty() || width <= 0f || targetHeight <= 0f) return emptyList()
     val rows = ArrayList<LibraryRow>()
     var row = ArrayList<LibraryEntry>()
     var aspects = ArrayList<Float>()
     var aspectSum = 0f
+    var processed = 0
     for (entry in entries) {
+        if ((processed++ and 127) == 0) checkActive()
         val raw = aspectOf(entry)
         val aspect = if (raw.isFinite() && raw > 0f) raw.coerceIn(MIN_ROW_ASPECT, MAX_ROW_ASPECT) else DEFAULT_FRAME_ASPECT
         row += entry
@@ -121,11 +127,23 @@ internal fun justifyRows(
 }
 
 /** Square cells, [columns] to a row, filling [width]. A short last row stays left-aligned. */
-internal fun squareRows(entries: List<LibraryEntry>, columns: Int, width: Float, gap: Float): List<LibraryRow> {
+internal fun squareRows(entries: List<LibraryEntry>, columns: Int, width: Float, gap: Float,
+    checkActive: () -> Unit = {},
+): List<LibraryRow> {
     if (entries.isEmpty() || width <= 0f) return emptyList()
     val n = columns.coerceAtLeast(1)
     val side = (width - gap * (n - 1)) / n
-    return entries.chunked(n).map { chunk -> LibraryRow(chunk, List(chunk.size) { side }, side) }
+    // Emit the rows directly rather than first allocating a list of all chunks.
+    val rows = ArrayList<LibraryRow>(1 + (entries.size - 1) / n)
+    var start = 0
+    while (start < entries.size) {
+        checkActive()
+        val end = start + minOf(n, entries.size - start)
+        val chunk = ArrayList(entries.subList(start, end))
+        rows += LibraryRow(chunk, List(chunk.size) { side }, side)
+        start = end
+    }
+    return rows
 }
 
 /** How many square columns fit [width] with cells at least [minCell] wide. */
@@ -151,18 +169,67 @@ internal fun libraryLines(
     entries: List<LibraryEntry>, sort: LibrarySort, view: LibraryView,
     aspects: Map<String, Float>, zone: TimeZone,
     width: Float, gap: Float, rowHeight: Float, minCell: Float,
+    checkActive: () -> Unit = {},
 ): List<LibraryLine> = buildList {
     val columns = squareColumns(width, minCell, gap)
-    for (section in librarySections(entries, sort, zone)) {
+    for (section in librarySections(entries, sort, zone, checkActive)) {
+        checkActive()
         if (sort == LibrarySort.DATE) add(LibraryLine.Header(section))
         val rows = when (view) {
             LibraryView.JUSTIFIED -> justifyRows(section.entries,
-                { aspects[it.documentUri] ?: DEFAULT_FRAME_ASPECT }, width, rowHeight, gap)
-            LibraryView.SQUARE -> squareRows(section.entries, columns, width, gap)
+                { aspects[it.documentUri] ?: DEFAULT_FRAME_ASPECT }, width, rowHeight, gap, checkActive)
+            LibraryView.SQUARE -> squareRows(section.entries, columns, width, gap, checkActive)
         }
-        rows.forEach { add(LibraryLine.Frames(it)) }
+        rows.forEachIndexed { index, row ->
+            if ((index and 127) == 0) checkActive()
+            add(LibraryLine.Frames(row))
+        }
     }
 }
+
+/** A lazy item interval can hold thousands of rows without allocating a distinct
+ * Compose DSL interval for every row. Header and frame indices remain the same
+ * as [LibraryLayoutSnapshot.lines] for scroll restoration and pointer hit tests. */
+internal sealed interface LibraryInterval {
+    data class Header(val line: LibraryLine.Header) : LibraryInterval
+    data class Frames(val start: Int, val count: Int) : LibraryInterval
+}
+
+internal data class LibraryLayoutSnapshot(val lines: List<LibraryLine>, val intervals: List<LibraryInterval>)
+
+internal class LibraryLayoutRequest(
+    private val entries: List<LibraryEntry>, private val sort: LibrarySort, private val view: LibraryView,
+    private val aspects: Map<String, Float>, private val zone: TimeZone,
+    private val width: Float, private val gap: Float, private val rowHeight: Float, private val minCell: Float,
+) {
+    // During aspect-only refinement, the last completed layout is still valid
+    // for opening and selection. Never reuse rows from a changed source listing,
+    // query, screen geometry, or mode (even equal-looking names can be new URIs).
+    fun canShowPrevious(previous: LibraryLayoutRequest): Boolean =
+        entries === previous.entries && sort == previous.sort && view == previous.view &&
+            zone == previous.zone && width == previous.width && gap == previous.gap &&
+            rowHeight == previous.rowHeight && minCell == previous.minCell
+
+    fun pack(checkActive: () -> Unit = {}): LibraryLayoutSnapshot {
+        val lines = libraryLines(entries, sort, view, aspects, zone, width, gap, rowHeight, minCell, checkActive)
+        val intervals = buildList {
+            var start = 0
+            lines.forEachIndexed { index, line ->
+                if ((index and 127) == 0) checkActive()
+                if (line is LibraryLine.Header) {
+                    if (index > start) add(LibraryInterval.Frames(start, index - start))
+                    add(LibraryInterval.Header(line))
+                    start = index + 1
+                }
+            }
+            if (lines.size > start) add(LibraryInterval.Frames(start, lines.size - start))
+        }
+        return LibraryLayoutSnapshot(lines, intervals)
+    }
+}
+
+internal data class CompletedLibraryLayout(val request: LibraryLayoutRequest, val snapshot: LibraryLayoutSnapshot)
+
 
 /** A visible LazyListItemInfo supplies the item index and key: verify both so a
  * stale layout snapshot while rows are re-justifying cannot select another photo.
