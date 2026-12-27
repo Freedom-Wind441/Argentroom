@@ -84,7 +84,7 @@ struct StudioView:View {
                             ScrollView{
                                 VStack(alignment:.leading,spacing:13){
                                     if mobilePanel==0 {filmShelf}
-                                    else if mobilePanel==1 {VStack(spacing:12){cropPanel;tonePanel;framePanel}}
+                                    else if mobilePanel==1 {VStack(spacing:12){histogramPanel;cropPanel;tonePanel;framePanel}}
                                     else {exportPanel}
                                 }.padding(12)
                             }.scrollDismissesKeyboard(.interactively)
@@ -416,7 +416,12 @@ struct StudioView:View {
             .accessibilityLabel(title).accessibilityIdentifier("mobile-panel-\(index)")
     }
     private var inspector:some View {
-        VStack(alignment:.leading,spacing:13){cropPanel;tonePanel;framePanel;exportPanel}.disabled(studio.exporting)
+        VStack(alignment:.leading,spacing:13){histogramPanel;cropPanel;tonePanel;framePanel;exportPanel}.disabled(studio.exporting)
+    }
+    @ViewBuilder private var histogramPanel:some View{
+        if let histogram=studio.displayHistogram{
+            DisplayHistogramPanel(histogram:histogram,includesFrame:studio.histogramIncludesFrame)
+        }
     }
     private func cropValue(_ key:WritableKeyPath<NativeCrop,Double>)->Binding<Double>{
         Binding(get:{studio.recipe.crop?[keyPath:key] ?? NativeCrop()[keyPath:key]},

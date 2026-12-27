@@ -9,6 +9,28 @@ final class NativeRendererTests: XCTestCase {
         XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool,true)
         XCTAssertEqual((info["UILaunchScreen"] as? [String:Any])?["UIColorName"] as? String,"LaunchBackground")
     }
+    func testDisplayHistogramCountsActualPreviewPixels()throws{
+        let source=Raster(pixels:Data([0,0,0,255,255,255,255,255,255,0,0,255,0,255,0,255]),width:2,height:2)
+        let h=try XCTUnwrap(source.displayHistogram())
+        XCTAssertEqual(h.samples,4);XCTAssertEqual(h.nearBlack,1);XCTAssertEqual(h.nearWhite,1)
+        XCTAssertEqual(h.anyHighChannel,3);XCTAssertEqual(h.red[63],2);XCTAssertEqual(h.green[63],2)
+        XCTAssertEqual(h.blue[63],1);XCTAssertEqual(h.luma[0],1);XCTAssertEqual(h.luma[63],1)
+        XCTAssertEqual(h.luma.reduce(0,+),4)
+        XCTAssertEqual(source.displayHistogram(maxSamples:2)?.samples,2)
+    }
+    func testSystemJPEGFileMatchesMemoryAndReleasesPrivateFile() throws {
+        let source=Raster.sampleChart()
+        let memory=try source.jpeg()
+        var output:EncodedJPEG?=try source.encodePrivateJPEG()
+        let url=try XCTUnwrap(output?.url)
+        let file=try Data(contentsOf:url)
+        XCTAssertEqual(file,memory,"File destination must preserve the existing JPEG settings and bytes")
+        XCTAssertEqual(output?.width,source.width)
+        XCTAssertEqual(output?.height,source.height)
+        XCTAssertEqual(output?.bytes,file.count)
+        output=nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath:url.path))
+    }
     func testRealFilmPipelineAndEncodedExport() async throws {
         let directory = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
         let engine = try NativeRenderer(directory: directory)
@@ -61,7 +83,9 @@ extension NativeRendererTests {
         XCTAssertGreaterThan(developed.width,reference.width)
         let saved=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".jpg")
         defer{try? FileManager.default.removeItem(at:saved)}
-        try developed.jpeg().write(to:saved)
+        let direct=try developed.encodePrivateJPEG()
+        XCTAssertEqual(try Data(contentsOf:direct.url),try developed.jpeg())
+        try FileManager.default.copyItem(at:direct.url,to:saved)
         let reopened=try Raster.decode(Data(contentsOf:saved),pixelCeiling:3_000_000,edgeCeiling:9000)
         XCTAssertEqual(reopened.width,developed.width);XCTAssertEqual(reopened.height,developed.height)
         print("RAW_ACCEPTANCE stage=encoded-jpeg-verified width=\(reopened.width) height=\(reopened.height)")

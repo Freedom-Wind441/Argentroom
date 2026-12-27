@@ -12,7 +12,10 @@ permissions:
 jobs:
   apple:
     if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/platform/cross-platform-1.4.7'
-    runs-on: macos-15
+    # Official standard ARM64 runner, not an expanded/paid label.
+    # macos-15 repeatedly cancelled before execution; macos-26 has the
+    # same ARM64 simulator/device toolchain and current iPhone/iPad images.
+    runs-on: macos-26
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +41,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uname -m
           xcodebuild -version
+          xcrun simctl list runtimes
           command -v xcodegen || brew install xcodegen
           command -v cmake || brew install cmake
           command -v ninja || brew install ninja
@@ -58,7 +63,7 @@ jobs:
           DEVICE="$(python3 -c 'import json; d=json.load(open("build/devices.json"))["devices"]; print(next(x["udid"] for k in sorted(d,reverse=True) for x in d[k] if "iOS" in k and "iPhone" in x["name"] and x.get("isAvailable",False)))')"
           xcrun simctl boot "$DEVICE" || true
           xcrun simctl bootstatus "$DEVICE" -b
-          xcodebuild test -project Argentroom.xcodeproj -scheme Argentroom             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData             -resultBundlePath build/AppleTests.xcresult -parallel-testing-enabled NO -only-testing:ArgentroomTests -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneDockRetainsSelectedStock -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhonePersonalLookPersistsAcrossLaunch CODE_SIGNING_ALLOWED=NO | tee build/simulator-test.log
+          xcodebuild test -project Argentroom.xcodeproj -scheme Argentroom             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData             -resultBundlePath build/AppleTests.xcresult -parallel-testing-enabled NO -only-testing:ArgentroomTests -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneDockRetainsSelectedStock -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhonePersonalLookPersistsAcrossLaunch -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneHistogramUsesRealRenderedSample CODE_SIGNING_ALLOWED=NO | tee build/simulator-test.log
           SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
           test -n "$SIM_APP"
           python3 verify-bundle.py "$SIM_APP"

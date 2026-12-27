@@ -10,6 +10,7 @@ import { buffer, util } from '@kit.ArkTS';
 import native from 'libentry.so';
 import { Recipe, RenderResult, CameraProjectProjection } from 'libentry.so';
 import { CameraProjects, PortableCameraDocument } from './CameraProjects';
+import { NativeProjects, LocalProject, LocalSource } from './NativeProjects';
 import { jpegOrientation } from './JPEGOrientation';
 import { mustUseRAW } from './PhotoKind';
 
@@ -42,6 +43,9 @@ export interface Document {
   portable?: CameraProjectProjection;
   portableNote?: string;
   portableID?: string;
+  localID?: string;
+  localRecipe?: Recipe;
+  localPixelCeiling?: number;
 }
 export interface CaptureEntry {
   id: string;
@@ -108,9 +112,10 @@ export class NativeStudio {
   private root = '';
   private prepared = false;
   private projects: CameraProjects;
+  private localProjects: NativeProjects;
   private cropRaster?: Raster;
   private cropRasterKey: string = '';
-  constructor(context: common.UIAbilityContext) { this.context = context; this.projects=new CameraProjects(context.filesDir); }
+  constructor(context: common.UIAbilityContext) { this.context = context; this.projects=new CameraProjects(context.filesDir);this.localProjects=new NativeProjects(context.filesDir); }
   async prepare(): Promise<Materials> {
     const rm = this.context.resourceManager;
     let manifest = JSON.parse(buffer.from(await rm.getRawFileContent('asset-manifest.json')).toString('utf8')) as AssetManifest;
@@ -187,6 +192,8 @@ export class NativeStudio {
     const dir = this.context.filesDir + '/camera-originals';
     const names = fileIo.accessSync(dir) ? await fileIo.listFile(dir):[];
     const entries: CaptureEntry[] = [];
+    const local = await this.localProjects.list();
+    for (const p of local) { entries.push({id:'native:'+p.id,name:'本机暗房 · '+p.name,bytes:p.bytes,modified:p.modified}); }
     const projects = await this.projects.list();
     for (const p of projects) { entries.push({id:'project:'+p.id,name:'Android 工程 · '+p.name,bytes:p.bytes,modified:p.modified}); }
     for (const id of names) {
@@ -198,7 +205,29 @@ export class NativeStudio {
     }
     return entries.sort((a: CaptureEntry, b: CaptureEntry) => b.modified - a.modified);
   }
+  private async localProjectDocument(project:LocalProject):Promise<Document>{
+    const document:Document={path:this.localProjects.sourcePath(project),name:project.name,sha256:project.sha256,
+      raw:project.raw,retainedCapture:false,localID:project.id,localRecipe:project.recipe,localPixelCeiling:project.pixelCeiling,
+      portableID:project.portableID.length>0?project.portableID:undefined};
+    if(project.portableID.length>0){
+      try{
+        const foreign=await this.projects.reopen(project.portableID);
+        if(foreign.manifest.sourceSha256!==project.sha256||foreign.manifest.sourceBytes!==project.bytes){
+          throw new Error('原 Android 工程来源不匹配');
+        }
+        document.portable=foreign.manifest;document.portableID=foreign.id;
+        document.portableNote='本机调整单独保存 · 原 Android 配方未被覆盖';
+      }catch(e){document.portableNote='本机工程原片和配方完整；原 Android 工程凭证暂不可用';}
+    }
+    return document;
+  }
+  async saveLocalProject(document:Document,recipe:Recipe,pixelCeiling:number,copy:boolean):Promise<Document>{
+    const source:LocalSource={path:document.path,name:document.name,sha256:document.sha256,raw:document.raw,portableID:document.portableID};
+    const project=await this.localProjects.save(source,recipe,pixelCeiling,copy?'':document.localID??'');
+    return this.localProjectDocument(project);
+  }
   async openCaptured(id: string): Promise<Document> {
+    if (id.startsWith('native:')) { return this.localProjectDocument(await this.localProjects.reopen(id.substring(7))); }
     if (id.startsWith('project:')) { return this.projectDocument(await this.projects.reopen(id.substring(8))); }
     if (!/^[a-zA-Z0-9._-]{1,200}$/.test(id) || id === '.' || id === '..') { throw new Error('非法原片标识'); }
     const path = this.context.filesDir + '/camera-originals/' + id;
@@ -441,7 +470,7 @@ export class NativeStudio {
   async render(document: Document, cached: Raster | undefined, preview: boolean, cap: number, recipe: Recipe, includeReference: boolean = true): Promise<RenderResult> {
     if (!this.prepared) { throw new Error('光谱数据尚未准备'); }
     if (document.raw) {
-      return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference);
+      return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference, preview);
     }
     let raster:Raster;
     if (preview && recipe.cropActive) {
@@ -453,7 +482,7 @@ export class NativeStudio {
       }
     } else if (preview && cached) { raster=cached;this.cropRaster=undefined;this.cropRasterKey=''; }
     else { raster=await this.decodeSDR(document,cap,preview?1400:9000,recipe,preview); }
-    return await native.renderRgba(raster.rgba,raster.width,raster.height,recipe,raster.encoding??0,preview&&includeReference);
+    return await native.renderRgba(raster.rgba,raster.width,raster.height,recipe,raster.encoding??0,preview&&includeReference,preview);
   }
   cancel(): void { native.cancel(); }
   async saveToGallery(result: RenderResult, onStage: (stage: string) => void): Promise<void> {

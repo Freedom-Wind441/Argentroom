@@ -44,6 +44,16 @@ typedef struct {
     size_t byte_count;
 } ARImage;
 
+/* Actual encoded display-preview histogram, never sensor RAW clipping.
+ * 64 bins per channel and encoded Rec.709-like luma; counts include any
+ * printed scene edge. A bounded sample is used only above max_samples. */
+typedef struct {
+    uint32_t red[64],green[64],blue[64],luma[64];
+    uint32_t samples,near_black,near_white,any_high_channel;
+} ARDisplayHistogram;
+int32_t ar_display_histogram(const uint8_t* rgba,size_t byte_count,int32_t width,int32_t height,
+                            uint32_t max_samples,ARDisplayHistogram* histogram);
+
 /* Context owns an engine and its immutable bundled assets. Use one context per
  * serialized render service. Destroy only after all its renders have completed. */
 ARContext* ar_create(const char* assets_directory);

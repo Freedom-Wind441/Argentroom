@@ -120,6 +120,18 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertFalse(app.buttons["切换胶片目录"].exists,"Hidden third column must not expose a dead toolbar toggle")
         let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-native-portrait-selected";portrait.lifetime = .keepAlways;add(portrait)
     }
+    @MainActor func testIPhoneHistogramUsesRealRenderedSample() throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone dock test")}
+        let app=XCUIApplication();app.launch()
+        let sample=app.buttons["打开色彩测试图"]
+        XCTAssertTrue(sample.waitForExistence(timeout:15));sample.tap()
+        let panel=app.buttons["mobile-panel-1"]
+        XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let histogram=app.descendants(matching:.any)["native-display-histogram"].firstMatch
+        XCTAssertTrue(histogram.waitForExistence(timeout:60),"Only an actual completed display render may create the histogram")
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        proof.name="iPhone-real-sample-display-histogram";proof.lifetime = .keepAlways;add(proof)
+    }
     @MainActor func testIPadSystemFilesRealRAW() throws{
         guard UIDevice.current.userInterfaceIdiom == .pad else{throw XCTSkip("iPad Files test")}
         let app=XCUIApplication()
@@ -195,6 +207,8 @@ final class StudioAdaptiveTests:XCTestCase {
             XCTFail("Actual original RAW digest must be shown after the Files picker dismissed")
             return
         }
+        let histogram=app.descendants(matching:.any)["native-display-histogram"].firstMatch
+        XCTAssertTrue(histogram.waitForExistence(timeout:90),"Real decoded/processed RAW must produce the displayed preview histogram")
         let portrait=XCTAttachment(screenshot:XCUIScreen.main.screenshot());portrait.name="iPad-real-RAW-from-system-Files-portrait";portrait.lifetime = .keepAlways;add(portrait)
         // Actual user workflow: save a nondestructive project, restart the
         // app, restore the original sensor-file digest and then print it.

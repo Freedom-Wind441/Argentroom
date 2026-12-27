@@ -3,7 +3,7 @@ import { common, appManager } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/NativeStudio';
 import { filmCover } from '../model/FilmCovers';
-import { Recipe, RenderResult } from 'libentry.so';
+import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
 
 @Entry
 @Component
@@ -18,6 +18,10 @@ struct Index {
   @State private viewportHeight: number = 800;
   @State private original: image.PixelMap | undefined = undefined;
   @State private developed: image.PixelMap | undefined = undefined;
+  @State private histogram:DisplayHistogram|undefined=undefined;
+  @State private histogramIncludesFrame:boolean=false;
+  private histogramCanvasReady:boolean=false;
+  private histogramContext:CanvasRenderingContext2D=new CanvasRenderingContext2D(new RenderingContextSettings(true));
   @State private sourceName: string = '';
   @State private receipt: string = '';
   @State private status: string = '正在核验本地光谱数据';
@@ -68,6 +72,7 @@ struct Index {
   @State private glass: boolean = false;
   private studio?: NativeStudio;
   private document?: Document;
+  private projectSaveSource?:Document;
   private pixels?: Raster;
   private revision: number = 0;
   private lifecycle: number = 0;
@@ -82,11 +87,11 @@ struct Index {
     this.active = false; this.lifecycle++; this.revision++;
     if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     this.studio?.cancel();
-    this.studio?.discard(this.document);
+    if(this.document!==this.projectSaveSource){this.studio?.discard(this.document);}
     this.document = undefined; this.pixels = undefined;
     // ArkUI Image manages its displayed PixelMap. Do not manually release
     // an object still referenced by the native renderer; clear the UI state.
-    this.original = undefined; this.developed = undefined;
+    this.original = undefined; this.developed = undefined;this.histogram=undefined;
   }
   private async start(): Promise<void> {
     const lifetime = ++this.lifecycle;
@@ -130,8 +135,9 @@ struct Index {
       else { doc = await service.openCaptured(savedID); }
       if (!doc) { return; }
       if (!this.active || lifetime !== this.lifecycle) { service.discard(doc); return; }
-      if (doc.portable) {
-        const r=doc.portable.recipe;
+      const requestedRecipe=doc.localRecipe??doc.portable?.recipe;
+      if (requestedRecipe) {
+        const r=requestedRecipe;
         if (!this.films.some((stock:Film)=>stock.id===r.film) ||
             (r.paperID.length>0 && !this.papers.some((paper:Film)=>paper.id===r.paperID))) {
           throw new Error('工程原片已保留；当前没有所需胶片或相纸');
@@ -142,12 +148,12 @@ struct Index {
       if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
       service.discard(this.document);
       this.document = doc; this.pixels = undefined; this.showCaptures = false;
-      this.original = undefined; this.developed = undefined; this.comparing = false;
+      this.original = undefined; this.developed = undefined;this.histogram=undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
       this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';
-      if (doc.portable) {
-        const r=doc.portable.recipe;
+      if (requestedRecipe) {
+        const r=requestedRecipe;
         this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
         this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
@@ -156,6 +162,7 @@ struct Index {
         this.cropActive=r.cropActive??false;this.cropCenterX=r.cropCenterX??0.5;this.cropCenterY=r.cropCenterY??0.5;
         this.cropSizeX=r.cropActive?r.cropSizeX??0.7:0.7;this.cropSizeY=r.cropActive?r.cropSizeY??0.5:0.5;
       }
+      if(doc.localPixelCeiling){this.cap=doc.localPixelCeiling;}
       this.receipt = '原片 SHA-256 ' + doc.sha256.substring(0, 12);
       this.status = doc.raw ? 'LibRaw · 原始传感器解码' : '系统色彩管理 · SDR 解码';
       this.busy = true;
@@ -199,6 +206,35 @@ struct Index {
       if (this.active && lifetime === this.lifecycle) { this.status = '原片保存失败：' + String(e); }
     } finally {
       if (this.active && lifetime === this.lifecycle) { this.importing = false; }
+    }
+  }
+  private async saveProject(copy:boolean=false):Promise<void>{
+    const service=this.studio;const doc=this.document;const lifetime=this.lifecycle;
+    if(!this.active||!service||!doc||this.importing||this.exporting){return;}
+    // Capture the recipe at the explicit user action, rather than taking a
+    // later live mutable slider value after an asynchronous file copy.
+    const recipe=this.recipe();const cap=this.cap;
+    this.importing=true;this.projectSaveSource=doc;
+    try{
+      const project=await service.saveLocalProject(doc,recipe,cap,copy);
+      if(this.active&&lifetime===this.lifecycle&&this.document===doc){
+        this.document=project;
+        // Original import path may be a temporary staging copy; the durable
+        // project now owns independent original bytes. Release obsolete
+        // native proxy and this temporary source only after commit.
+        const needsPreview=this.busy;
+        service.cancel();this.revision++;
+        service.discard(doc);this.referenceKey='';
+        this.sourceName=doc.name+' · 已保存暗房工程';
+        this.status=copy?'新暗房版本已保存 · 共用原片':'暗房工程已校验保存 · 原片与配方';
+        if(needsPreview){this.schedule();}
+      }
+    }catch(e){
+      if(this.active&&lifetime===this.lifecycle){this.status='工程保存未完成：'+String(e);}
+    }finally{
+      this.projectSaveSource=undefined;
+      if(this.active&&lifetime===this.lifecycle){this.importing=false;}
+      else{service.discard(doc);}
     }
   }
   private async copyPortableOriginal(): Promise<void> {
@@ -269,7 +305,8 @@ struct Index {
       const refKey=this.cropActive?'crop:'+this.cropCenterX+':'+this.cropCenterY+':'+this.cropSizeX+':'+this.cropSizeY+
         ':'+this.rawWhiteBalance+':'+this.rawTemperature+':'+this.rawTint:'full';
       const needReference=this.original===undefined||this.referenceKey!==refKey;
-      const r = await service.render(doc, this.pixels, true, 2_000_000, this.recipe(), needReference);
+      const target=this.recipe();
+      const r = await service.render(doc, this.pixels, true, 2_000_000, target, needReference);
       if (!this.active || token !== this.revision) { return; }
       output = await service.toPixel({ rgba: r.rgba, width: r.width, height: r.height });
       if (!this.active || token !== this.revision) { return; }
@@ -278,6 +315,8 @@ struct Index {
       }
       if (!this.active || token !== this.revision) { return; }
       this.developed = output; output = undefined;
+      this.histogram=r.histogram;this.histogramIncludesFrame=(target.frameFormat??'').length>0;
+      this.drawHistogram();
       if (reference) { this.original = reference;reference=undefined;this.referenceKey=refKey; }
       if (doc.raw) {
         this.receipt = (r.linearizationValues>0?'RAW '+r.storedBits+'bit 压扩码 / '+r.linearizationValues+' 种重建值':'RAW '+r.effectiveBits+'bit')
@@ -352,7 +391,7 @@ struct Index {
         if (this.showCaptures) {
           Column({ space: 10 }) {
             Text('原片与工程').fontSize(19).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
-            Text('保留相机原片和导入的 Android 工程，可重新显影。').fontSize(12).fontColor('#AAA49B')
+            Text('保留相机原片、导入的 Android 工程和本机独立显影版本。').fontSize(12).fontColor('#AAA49B')
             if (this.captured.length === 0) {
               Blank()
               Text('还没有保留的原片或工程').fontSize(14).fontColor('#AAA49B')
@@ -403,10 +442,21 @@ struct Index {
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
         if (this.document?.portableNote) {
           Text(this.document?.portableNote ?? '').fontSize(11).fontColor(this.accent).maxLines(3);
-          Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
-            .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
+          if(this.document?.portable){
+            Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
+              .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
+          }
         }
         if (this.document) {
+          Row({space:6}){
+            Button(this.document?.localID?'更新工程':'保存暗房工程').fontSize(12).height(38)
+              .backgroundColor(this.accent).fontColor('#211A13').layoutWeight(1)
+              .enabled(!this.exporting&&!this.importing).onClick(()=>this.saveProject())
+            if(this.document?.localID){
+              Button('另存版本').fontSize(12).height(38).backgroundColor('#35302B')
+                .enabled(!this.exporting&&!this.importing).onClick(()=>this.saveProject(true))
+            }
+          }.width('100%')
           Button('保存原片副本').fontSize(12).height(36).backgroundColor('#35302B')
             .enabled(!this.exporting && !this.importing).onClick(() => this.saveOriginal())
         }
@@ -482,6 +532,61 @@ struct Index {
         })
     }
   }
+  private histogramPercent(count:number,samples:number):string{
+    return (samples>0?count*100/samples:0).toFixed(1)+'%';
+  }
+  private drawHistogram():void{
+    if(!this.histogramCanvasReady){return;}
+    const h=this.histogram;const ctx=this.histogramContext;
+    const w=ctx.width,height=ctx.height;
+    if(!h||w<=0||height<=0){return;}
+    let peak=1;
+    for(let channel of [h.red,h.green,h.blue,h.luma]){
+      for(let value of channel){peak=Math.max(peak,value);}
+    }
+    ctx.clearRect(0,0,w,height);
+    ctx.strokeStyle='#3D3A35';ctx.lineWidth=0.5;
+    for(let i=1;i<4;i++){
+      ctx.beginPath();ctx.moveTo(w*i/4,0);ctx.lineTo(w*i/4,height);ctx.stroke();
+    }
+    const draw=(values:number[],color:string,fill:boolean):void=>{
+      if(values.length!==64){return;}
+      ctx.beginPath();
+      for(let i=0;i<64;i++){
+        const x=w*i/63,y=height*(1-values[i]/peak);
+        if(i===0){ctx.moveTo(x,y);}else{ctx.lineTo(x,y);}
+      }
+      if(fill){
+        ctx.lineTo(w,height);ctx.lineTo(0,height);ctx.closePath();
+        ctx.fillStyle=color;ctx.fill();
+      }else{ctx.strokeStyle=color;ctx.lineWidth=1;ctx.stroke();}
+    };
+    draw(h.luma,'rgba(255,255,255,0.2)',true);
+    draw(h.red,'#F06A69',false);draw(h.green,'#59D88A',false);draw(h.blue,'#659BFF',false);
+  }
+  @Builder
+  private HistogramPanel(){
+    if(this.histogram){
+      Column({space:7}){
+        Row(){
+          Text('成片直方图').fontSize(15).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
+          Blank()
+          Text('RGB / LUMA').fontSize(10).fontColor('#AAA49B')
+        }.width('100%')
+        Canvas(this.histogramContext).width('100%').height(82).backgroundColor('#121110').borderRadius(8)
+          .onReady(()=>{this.histogramCanvasReady=true;this.drawHistogram();})
+          .onDisAppear(()=>{this.histogramCanvasReady=false;}).accessibilityText('真实成片显影预览的RGB和亮度分布')
+        Row(){
+          Text('近黑 '+this.histogramPercent(this.histogram.nearBlack,this.histogram.samples)).fontSize(11).fontColor('#AAA49B')
+          Blank()
+          Text('近白 '+this.histogramPercent(this.histogram.nearWhite,this.histogram.samples)).fontSize(11).fontColor('#AAA49B')
+        }.width('100%')
+        Text('任一高值通道 '+this.histogramPercent(this.histogram.anyHighChannel,this.histogram.samples)+
+          ' · 显影SDR预览'+(this.histogramIncludesFrame?'含片边':'')+' · 非RAW传感器警示')
+          .fontSize(11).fontColor('#AAA49B').width('100%')
+      }.width('100%').padding(10).backgroundColor('#2B2723').borderRadius(12)
+    }
+  }
   @Builder
   private Inspector() {
     Scroll() {
@@ -491,6 +596,7 @@ struct Index {
           Blank()
           Text('DEVELOP').fontSize(10).fontColor(this.accent).letterSpacing(2)
         }
+        this.HistogramPanel()
         Row() {
           Text('非破坏式裁切').fontSize(15).fontColor('#F4F0EA')
           Blank()

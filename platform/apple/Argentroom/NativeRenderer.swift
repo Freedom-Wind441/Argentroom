@@ -63,6 +63,20 @@ final class JPEGLinear: @unchecked Sendable {
     }
 }
 
+/// Unique private owner; the URL remains valid through the asynchronous
+/// PhotoKit transaction, cancellation or error. Never removes user files.
+final class EncodedJPEG:@unchecked Sendable{
+    let url:URL
+    private let directory:URL
+    let width:Int
+    let height:Int
+    let bytes:Int
+    fileprivate init(url:URL,directory:URL,width:Int,height:Int,bytes:Int){
+        self.url=url;self.directory=directory;self.width=width;self.height=height;self.bytes=bytes
+    }
+    deinit{try? FileManager.default.removeItem(at:directory)}
+}
+
 enum JPEGInput: Sendable {
     case srgb
     case linear(JPEGLinear)
@@ -186,6 +200,34 @@ struct Raster: Sendable {
         ] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw StudioError.invalidImage }
         return out as Data
+    }
+
+    /// Use the same system encoder and quality as jpeg(), but write the
+    /// compressed image straight to a private file. The entire encoded JPEG
+    /// never needs to become a second resident Data allocation.
+    func encodePrivateJPEG() throws -> EncodedJPEG {
+        try Task.checkCancellation()
+        guard let image else {throw StudioError.invalidImage}
+        let directory=FileManager.default.temporaryDirectory
+            .appendingPathComponent("Argentroom-Print-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+        let url=directory.appendingPathComponent("Argentroom.jpg")
+        var published=false
+        defer{if !published{try? FileManager.default.removeItem(at:directory)}}
+        guard let destination=CGImageDestinationCreateWithURL(url as CFURL,UTType.jpeg.identifier as CFString,1,nil)
+        else{throw StudioError.invalidImage}
+        CGImageDestinationAddImage(destination,image,[kCGImageDestinationLossyCompressionQuality:0.96] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else{throw StudioError.invalidImage}
+        try Task.checkCancellation()
+        let bytes=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
+        guard bytes>0,let check=CGImageSourceCreateWithURL(url as CFURL,[kCGImageSourceShouldCache:false] as CFDictionary),
+              CGImageSourceGetCount(check)==1,
+              let properties=CGImageSourceCopyPropertiesAtIndex(check,0,nil) as? [CFString:Any],
+              properties[kCGImagePropertyPixelWidth] as? Int==width,
+              properties[kCGImagePropertyPixelHeight] as? Int==height else{throw StudioError.invalidImage}
+        try Task.checkCancellation()
+        published=true
+        return EncodedJPEG(url:url,directory:directory,width:width,height:height,bytes:bytes)
     }
 
     /// A generated, labelled colour/wedge fixture, not a photograph or substitute for a sensor.
