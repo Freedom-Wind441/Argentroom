@@ -71,9 +71,13 @@ internal fun StudioSetup(
         if (reviewed) return onFinish()
         val request = pendingStudioPermissions(access, grants(), skipped)
         if (request.isEmpty()) return onFinish()
+        failed = false
         reviewed = true // A second tap cannot queue a second batch of dialogs.
         val launched = runCatching { launcher.launch(request.toTypedArray()) }.isSuccess
-        if (launched) onRequested(request) else failed = true
+        if (launched) onRequested(request) else {
+            reviewed = false
+            failed = true
+        }
     }
     val colors = MaterialTheme.colorScheme
     Box(
@@ -101,7 +105,7 @@ internal fun StudioSetup(
                     .padding(top = 12.dp, bottom = 16.dp),
             ) {
                 Text(
-                    stringResource(R.string.studio_access), style = MaterialTheme.typography.titleLarge,
+                    stringResource(R.string.studio_access), style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() },
                 )
                 Spacer(Modifier.height(6.dp))
@@ -110,7 +114,7 @@ internal fun StudioSetup(
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(18.dp))
-                Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(22.dp)) {
+                Surface(color = colors.surfaceContainer, shape = RoundedCornerShape(com.argentroom.app.silverphase.SpDesign.groupRadius)) {
                     Column {
                         access.forEachIndexed { index, row ->
                             if (index != 0) HorizontalDivider(

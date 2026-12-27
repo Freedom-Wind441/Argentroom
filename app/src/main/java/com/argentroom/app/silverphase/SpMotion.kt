@@ -83,9 +83,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.withContext
 import kotlin.math.PI
 
 internal object SpMotion {
@@ -129,31 +127,22 @@ internal object SpMotion {
         return (slideInHorizontally(slide) { direction * it / 5 } + enter) togetherWith outgoing
     }
 
-    /** Opacity transitions keep a short real-time fade when Android disables animation. */
+    /** Never substitute a real-time clock for the system animator scale. */
     suspend fun animateOpacity(
         animation: Animatable<Float, AnimationVector1D>,
         target: Float,
         reduce: Boolean,
         durationMillis: Int,
     ) {
-        if (reduce) withContext(RealTime) {
-            animation.animateTo(target, easeOut(REDUCED_FADE_MS))
-        } else {
-            animation.animateTo(target, easeOut(durationMillis))
-        }
+        if (reduce) animation.snapTo(target)
+        else animation.animateTo(target, easeOut(durationMillis))
     }
 
-    /** Reduce Motion cross-fade (iOS swaps move for opacity): ~0.2 s easeOut. */
-    const val REDUCED_FADE_MS = 200
-
-    /**
-     * Compose scales every animation by the system animator scale and jumps to the end when it
-     * is 0. Under "remove animations" iOS still cross-fades, so the reduced fade runs with this
-     * scale in its coroutine context to keep its real 0.2 s duration.
-     */
-    val RealTime: MotionDurationScale = object : MotionDurationScale {
-        override val scaleFactor: Float get() = 1f
-    }
+    const val REDUCED_FADE_MS = 0
+    fun <T> dockPress() = spring<T>(dampingRatio = .78f, stiffness = 900f)
+    fun dockTravel() = spring(dampingRatio = .87f, stiffness = 740f, visibilityThreshold = .25f)
+    const val PANE_ENTER_MS = 160
+    const val CAPTURE_STAGE_MS = 185
 
     // ---- C05 motion tokens (press feedback, value swaps, list entrance) ----
 

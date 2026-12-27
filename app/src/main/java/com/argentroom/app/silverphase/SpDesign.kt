@@ -74,6 +74,14 @@ internal object SpDesign {
     val browserHeight = cardInset * 2 + panelHeader + browserGap + cardHeight
     val labelWidth = 92.dp
     val valueWidth = 48.dp
+    // Capture, browsing and editing share the same optical baseline and inset.
+    val dockGlyph = 26.dp
+    val dockGap = 2.dp
+    val dockInset = 4.dp
+    val groupRadius = 20.dp
+    val panelRadius = 24.dp
+    val dockLabel = TextStyle(fontSize = 10.sp, lineHeight = 13.sp, letterSpacing = 0.sp,
+        fontWeight = FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     val tabsHeight = 56.dp
     val panelMaxHeight = 520.dp
     const val panelMaxFraction = 0.72f

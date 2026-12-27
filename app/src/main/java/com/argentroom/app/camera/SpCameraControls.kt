@@ -301,19 +301,9 @@ internal fun CompositionMenu(
                 Text(stringResource(R.string.camera_lenses), style = SpDesign.help,
                     color = glassPalette().ink.copy(alpha = .74f),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                for (choice in listOf<CameraHardwareLens?>(null) + lenses) {
-                    val label = when {
-                        choice == null -> stringResource(R.string.camera_lens_auto)
-                        choice.equivalentMm != null -> stringResource(R.string.camera_lens_mm,
-                            choice.equivalentMm, choice.physicalId ?: choice.logicalId)
-                        else -> stringResource(R.string.camera_lens_id, choice.physicalId ?: choice.logicalId)
-                    }
-                    DropdownMenuItem(
-                        text = { Text(label, style = SpDesign.parameter, color = glassPalette().ink) },
-                        leadingIcon = { CheckSlot(choice == selectedLens) },
-                        modifier = Modifier.semantics { selected = choice == selectedLens },
-                        onClick = { open = false; if (enabled && choice != selectedLens) onLens(choice) },
-                    )
+                LensOptions(lenses, selectedLens) { choice ->
+                    open = false
+                    if (enabled) onLens(choice)
                 }
                 HorizontalDivider(color = glassPalette().ink.copy(alpha = .12f))
             }
@@ -791,6 +781,58 @@ private fun FilmBank(
                 )
               }
               if (stock != null) StockNoteButton(stock) { noteId = stock.id }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LensOptions(
+    lenses: List<CameraHardwareLens>,
+    selectedLens: CameraHardwareLens?,
+    onSelect: (CameraHardwareLens?) -> Unit,
+) {
+    for (choice in listOf<CameraHardwareLens?>(null) + lenses) {
+        val label = when {
+            choice == null -> stringResource(R.string.camera_lens_auto)
+            choice.equivalentMm != null -> stringResource(R.string.camera_lens_mm,
+                choice.equivalentMm, choice.physicalId ?: choice.logicalId)
+            else -> stringResource(R.string.camera_lens_id, choice.physicalId ?: choice.logicalId)
+        }
+        DropdownMenuItem(
+            text = { Text(label, style = SpDesign.parameter, color = glassPalette().ink) },
+            leadingIcon = { CheckSlot(choice == selectedLens) },
+            modifier = Modifier.semantics { selected = choice == selectedLens },
+            onClick = { onSelect(choice) },
+        )
+    }
+}
+
+@Composable
+internal fun CameraLensDial(
+    lenses: List<CameraHardwareLens>,
+    current: CameraHardwareLens?,
+    enabled: Boolean,
+    select: (CameraHardwareLens?) -> Unit,
+) {
+    var open by remember(enabled, current) { mutableStateOf(false) }
+    val short = current?.equivalentMm?.let { "$it mm" } ?: current?.physicalId ?: current?.logicalId
+        ?: stringResource(R.string.studio_auto)
+    val description = stringResource(R.string.camera_lenses) + " · " + short
+    StudioMenuAnchor {
+        Box(
+            Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp, max = 100.dp)
+                .spClickable(enabled) { open = true }
+                .semantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("$short  ▾", style = SpDesign.parameter, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (current != null) SpStyle.accent else SpStyle.primary)
+        }
+        StudioDropdown(expanded = enabled && open, onDismissRequest = { open = false }) {
+            LensOptions(lenses, current) { choice ->
+                open = false
+                if (enabled) select(choice)
             }
         }
     }

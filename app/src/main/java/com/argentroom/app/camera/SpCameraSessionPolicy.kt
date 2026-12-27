@@ -49,6 +49,7 @@ internal fun planCameraSession(
         rawBindRefused -> CameraDevelopSource.CAMERA_JPEG to "raw_bind_refused"
         bound != CameraCaptureFormat.RAW_JPEG -> CameraDevelopSource.CAMERA_JPEG to "bound_jpeg"
         zoomAdjusting || !zoomConfirmed || confirmedRatio == null ||
+            !requestedRatio.isFinite() || !confirmedRatio.isFinite() || requestedRatio <= 0f || confirmedRatio <= 0f ||
             kotlin.math.abs(requestedRatio - confirmedRatio) > 0.0001f ||
             (requestedRatio == 1f) != (confirmedRatio == 1f) -> CameraDevelopSource.CAMERA_JPEG to "zoom_unconfirmed"
         !unityConfirmed && fixedRawFieldOfView && confirmedRatio!! in 1f..100f ->

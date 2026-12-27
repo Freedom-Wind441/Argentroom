@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.argentroom.app.camera
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import com.argentroom.app.silverphase.SpStyle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -148,6 +156,7 @@ internal fun CameraStatus(
     sensor: SensorExposure?, filmEv: Float, dragging: Boolean, hints: Boolean,
     onResetSensor: (() -> Unit)?, onResetFilm: (() -> Unit)?, reviewHint: Boolean = false,
     sourceLabel: String? = null,
+    lensControl: @Composable () -> Unit = {},
 ) {
     val percent = drive.processPercent
     val status = when {
@@ -165,15 +174,38 @@ internal fun CameraStatus(
         pending > 0 -> stringResource(R.string.spcam_developing)
         reviewHint -> stringResource(R.string.camera_drive_inspect_hint)
         hints -> stringResource(R.string.camera_drive_camera_hint)
-        else -> sourceLabel ?: stringResource(R.string.spcam_preview_raw)
+        else -> sourceLabel ?: "…"
     }
     val reduce = LocalSpReduceMotion.current
     val pillEnter = if (reduce) EnterTransition.None else fadeIn(SpMotion.easeOut(140)) + expandHorizontally(SpMotion.smooth028())
     val pillExit = if (reduce) ExitTransition.None else fadeOut(SpMotion.easeOut(100)) + shrinkHorizontally(SpMotion.smooth028())
+    // The underline follows capture, durable filing, then actual worker progress.
+    // Never extrapolate a successful save from a shutter press or a queued job.
+    val stage = when {
+        drive.phase == SpDrivePhase.FILING -> 1
+        drive.busy -> 0
+        active != null -> 2
+        pending > 0 -> 1
+        else -> -1
+    }
+    val currentMark by animateFloatAsState(stage.toFloat(),
+        if (reduce || stage < 0) snap() else SpMotion.easeOut(165), label = "captureStage")
+    val accent = SpStyle.accent
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp)
+            .drawBehind {
+                if (stage < 0) return@drawBehind
+                val step = size.width / 3
+                val x = currentMark.coerceIn(0f, 2f) * step
+                val y = size.height - 2.dp.toPx()
+                val fraction = if (stage == 2 && progress != null && progress.isFinite())
+                    progress.coerceIn(0f, 1f) else 1f
+                drawLine(accent.copy(alpha = .25f), Offset(x, y), Offset(x + step, y), 2.dp.toPx())
+                drawLine(accent, Offset(x, y), Offset(x + step * fraction, y), 2.dp.toPx())
+            }.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
+        lensControl()
         AnimatedContent(
             // Carry the old and new keys with their text. Percentages and zoom
             // update in place, but a change of stage still gets a transition.
@@ -186,7 +218,7 @@ internal fun CameraStatus(
                 else -> "format"
             } to status,
             contentKey = { it.first },
-            modifier = Modifier.weight(1f, fill = false),
+            modifier = Modifier,
             transitionSpec = spSwapTransition(reduce),
             label = "cameraStatus",
         ) { currentStatus ->
@@ -201,7 +233,7 @@ internal fun CameraStatus(
                 SpPill(
                     stringResource(R.string.camera_drive_sensor_badge, formatSensorEv(sensor.ev)),
                     accent = true,
-                    modifier = Modifier.widthIn(max = 124.dp),
+                    modifier = Modifier,
                     description = stringResource(R.string.camera_drive_sensor_reset),
                     onClick = onResetSensor,
                 )
@@ -215,7 +247,7 @@ internal fun CameraStatus(
             SpPill(
                 stringResource(R.string.spcam_ev_badge, formatEv(filmEv)),
                 accent = true,
-                modifier = Modifier.widthIn(max = 115.dp),
+                modifier = Modifier,
                 description = stringResource(R.string.spcam_ev_reset),
                 onClick = onResetFilm,
             )

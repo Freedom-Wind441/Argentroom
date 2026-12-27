@@ -21,6 +21,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -116,6 +119,13 @@ internal fun Modifier.studioFrostedDock(allowUnsampledTransparency: Boolean = fa
     val origin = remember { mutableStateOf(Offset.Unspecified) }
     return then(Modifier.onGloballyPositioned { origin.value = it.positionInRoot() }.drawWithCache {
         val px = 1.dp.toPx()
+        // More of the photograph at the rim, a quiet background behind the label.
+        val veil = Brush.verticalGradient(
+            0f to foundation.copy(alpha = tintAlpha - .13f),
+            .38f to foundation.copy(alpha = tintAlpha),
+            .78f to foundation.copy(alpha = tintAlpha + .03f),
+            1f to foundation.copy(alpha = tintAlpha - .08f),
+        )
         val bounds = if (source != null && chrome.blurDock)
             DockSample.fitting(size.width.roundToInt(), size.height.roundToInt(), 16f * px) else null
         val effect = if (bounds != null && Build.VERSION.SDK_INT >= 31)
@@ -142,7 +152,7 @@ internal fun Modifier.studioFrostedDock(allowUnsampledTransparency: Boolean = fa
                         translate(shift.x, shift.y) { drawLayer(source.scene) }
                     }
                     translate(-margin, -margin) { drawLayer(layer) }
-                    drawRect(foundation.copy(alpha = tintAlpha))
+                    drawRect(veil)
                 }.isSuccess
                 if (!sampled) failed = true
             }
@@ -390,3 +400,23 @@ half4 main(float2 p) {
     return half4(color, 1.0) * half(smoothstep(-0.6, 0.6, inset));
 }
 """
+
+/** Draw-time deformation only. Slot pitch, semantics and pointer coordinates never move. */
+internal fun DrawScope.drawStudioIndicator(
+    left: Float, pitch: Float, rtl: Boolean, motion: DockMotion, tint: Color,
+    alpha: Float, collapse: Float = 1f,
+) {
+    if (alpha <= 0f || pitch <= 0f) return
+    val inset = SpDesign.dockInset.toPx()
+    val lift = motion.lift().coerceIn(0f, 1f)
+    val strain = motion.stretch().coerceIn(-.08f, .12f)
+    val w = ((pitch - 2f * inset) * (1f + strain * .68f + .035f * lift))
+        .coerceIn(1f, size.width.coerceAtLeast(1f))
+    val h = ((size.height - 2f * inset) * collapse * (1f - strain * .32f + .05f * lift))
+        .coerceIn(1f, size.height.coerceAtLeast(1f))
+    val center = left + pitch * .5f
+    val start = ((if (rtl) size.width - center else center) - w * .5f)
+        .coerceIn(0f, (size.width - w).coerceAtLeast(0f))
+    drawRoundRect(tint.copy(alpha = alpha.coerceIn(0f, 1f)),
+        Offset(start, (size.height - h) * .5f), Size(w, h), CornerRadius(h * .5f))
+}

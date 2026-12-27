@@ -27,6 +27,7 @@ internal data class CameraHardwareLens(
     val jpegSizes: List<Size>,
     /** Camera2 maximum-mode streams are separate from the normal CameraX session. */
     val maximumModeRaw: Size?,
+    val maximumReadout: MaximumReadout? = null,
     /** Exact match to the default logical camera optics, not a focal-length guess. */
     val mainMatch: Boolean = false,
 ) {
@@ -64,9 +65,13 @@ internal fun cameraHardwareCatalog(context: Context, provider: ProcessCameraProv
             c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(
                 CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) == true
         ) runCatching {
-            c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
-                ?.getOutputSizes(ImageFormat.RAW_SENSOR)
-                ?.maxByOrNull { it.width.toLong() * it.height }
+            val maximum = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+            // The slow high-resolution list can be separate on BURST_CAPTURE devices.
+            // Neither list belongs to CameraX's ordinary-pixel-mode session.
+            buildList {
+                addAll(runCatching { maximum?.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty() }.getOrDefault(emptyList()))
+                addAll(runCatching { maximum?.getHighResolutionOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty() }.getOrDefault(emptyList()))
+            }.filter { it.width > 0 && it.height > 0 }.maxByOrNull { it.width.toLong() * it.height }
         }.getOrNull() else null
         return CameraHardwareLens(
             id = if (physicalId == null) "camera:$logicalId" else "camera:$logicalId/physical:$physicalId",
@@ -74,6 +79,9 @@ internal fun cameraHardwareCatalog(context: Context, provider: ProcessCameraProv
             actualFocalMm = focal?.takeIf { it.isFinite() && it > 0f },
             rawSizes = ordinary(ImageFormat.RAW_SENSOR), jpegSizes = ordinary(ImageFormat.JPEG),
             maximumModeRaw = maxRaw,
+            maximumReadout = if (Build.VERSION.SDK_INT >= 31 && maxRaw != null) {
+                maximumReadout(c, maxRaw)
+            } else null,
         )
     }
 
@@ -136,3 +144,39 @@ internal fun cameraFixedRawGeometry(context: Context, provider: ProcessCameraPro
             ?.takeIf { it.isFinite() && it > 0f }
     }
 }.getOrNull()
+
+/** Evidence for a separate Camera2 session. A reported combination count never
+ * proves that a given physical RAW + JPEG pair can be opened or delivered. */
+internal data class MaximumReadout(
+    val pixels: Size?,
+    val active: String?,
+    val preCorrection: String?,
+    val frameNs: Long?,
+    val stallNs: Long?,
+    val combinations: Int?,
+    val pixelModeKey: Boolean?,
+    val rawCapability: Boolean?,
+)
+
+@androidx.annotation.RequiresApi(31)
+private fun maximumReadout(c: CameraCharacteristics, raw: Size): MaximumReadout {
+    // Read optional characteristics independently. One broken vendor key must
+    // not remove otherwise working ordinary lenses from the catalogue.
+    val map = runCatching { c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION) }.getOrNull()
+    return MaximumReadout(
+        pixels = runCatching { c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION) }.getOrNull(),
+        active = runCatching { c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)?.toShortString() }.getOrNull(),
+        preCorrection = runCatching {
+            c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE_MAXIMUM_RESOLUTION)?.toShortString()
+        }.getOrNull(),
+        frameNs = runCatching { map?.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, raw) }.getOrNull(),
+        stallNs = runCatching { map?.getOutputStallDuration(ImageFormat.RAW_SENSOR, raw) }.getOrNull(),
+        combinations = runCatching { c.get(CameraCharacteristics.SCALER_MANDATORY_MAXIMUM_RESOLUTION_STREAM_COMBINATIONS)?.size }.getOrNull(),
+        pixelModeKey = runCatching {
+            android.hardware.camera2.CaptureRequest.SENSOR_PIXEL_MODE in c.availableCaptureRequestKeys
+        }.getOrNull(),
+        rawCapability = runCatching {
+            c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+        }.getOrNull(),
+    )
+}

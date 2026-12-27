@@ -47,12 +47,12 @@ import com.argentroom.app.ui.SpectraIcons
 // marker is only a migration hint: an explicit workspace always wins.
 internal fun simpleByDefault(saved: Boolean?, usedEditor: Boolean) = saved ?: !usedEditor
 
-/** Project the open tools onto four visible tabs. Never write this projection back to the
+/** Project the open tools onto the visible tabs. Never write this projection back to the
  * underlying tool cursor: Pro → Simple → Pro must reopen a hidden stage unchanged. */
-internal val simpleStages = listOf(SpStage.FILM, SpStage.CAMERA, SpStage.OUTPUT, SpStage.GEOMETRY)
+internal val simpleStages = listOf(SpStage.FILM, SpStage.CAMERA, SpStage.OUTPUT, SpStage.GEOMETRY, SpStage.FILM_EDGE)
 
 internal fun SpStage?.onDesk(simple: Boolean): SpStage? = if (!simple) this else when (this) {
-    SpStage.PRINT, SpStage.DEVELOPMENT, SpStage.FILM_EDGE -> SpStage.FILM
+    SpStage.PRINT, SpStage.DEVELOPMENT -> SpStage.FILM
     else -> this
 }
 
@@ -63,10 +63,10 @@ internal fun SpStage.labelOnDesk(simple: Boolean, short: Boolean = false): Int =
     else -> titleRes
 }
 
-internal val simpleTools = listOf(Category.SIMULATION, Category.EXPOSURE, Category.SAT_VIB)
+internal val simpleTools = listOf(Category.SIMULATION, Category.EXPOSURE, Category.SAT_VIB, Category.FRAME)
 
 internal fun Category?.onDesk(simple: Boolean): Category? = if (!simple || this == null) this else when (this) {
-    Category.PAPER, Category.PRESETS -> this
+    Category.PAPER, Category.PRESETS, Category.FRAME -> this
     else -> when (stage) {
         Stage.LIGHT -> Category.EXPOSURE
         Stage.COLOR, Stage.OUTPUT -> Category.SAT_VIB

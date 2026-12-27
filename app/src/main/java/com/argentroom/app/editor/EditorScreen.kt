@@ -1146,7 +1146,7 @@ internal fun EditorScreen(
     val comparison = viewerUi.comparison(
         hasFilm = preview != null,
         hasOriginal = beforePreview != null,
-        reserved = toolUi.cropOpen || (activeCategory == Category.FRAME && !exportOptions.frameSpec.isNone),
+        reserved = toolUi.cropOpen || (activeCategory == Category.FRAME && !exportOptions.effectiveFrame(state.filmEdge.active).isNone),
         busy = exportInFlight || decoding,
     )
     // Hardware keyboard shortcuts + Back handling (EditorBackAndShortcuts.kt).
@@ -1191,7 +1191,7 @@ internal fun EditorScreen(
     }
     val photoDateStamp = state.filmEdgeCapture.legacyDate
     // Worded only while the Frame tab is open; the export words its own from the same facts.
-    val frameCaption = if (activeCategory == Category.FRAME) {
+    val frameCaption = if (activeCategory == Category.FRAME && !state.filmEdge.active) {
         rememberFrameCaption(exportOptions.frameSpec.captionLook, sourceUri, state.filmProfile)
     } else null
     // RAW cleanup acts inside the RAW decode, so it is only offered for a RAW.
@@ -1201,6 +1201,8 @@ internal fun EditorScreen(
     // is not duplicated.
     val toolContent: @Composable ColumnScope.(Category) -> Unit = { tool ->
         EditorToolContent(
+            frameCaption = frameCaption,
+            edgeEnabled = sourceRenderAllowed && engine != null && !exportInFlight,
             tool = tool,
             ctx = ctx,
             scope = scope,
@@ -1257,7 +1259,6 @@ internal fun EditorScreen(
                 if (state.cameraOutputFrame != null && !options.useGlobalFrame) state.cameraOutputFrame = options.frameSpec
                 exportVm.onAction(ExportAction.SetOptions(options))
             },
-            frameCaption = frameCaption,
         )
     }
     // The Crop tab draws its frame on the photo only once the preview on screen is the
@@ -1272,7 +1273,7 @@ internal fun EditorScreen(
     SideEffect { cropDraftRef.value = if (toolUi.cropOpen) cropDraft else null }
     // The Frame tab shows the photo with its frame, painted by the export's own renderer.
     val frameCanvasBmp = preview?.takeIf {
-        activeCategory == Category.FRAME && !it.isRecycled && !exportOptions.frameSpec.isNone
+        activeCategory == Category.FRAME && !it.isRecycled && !exportOptions.effectiveFrame(state.filmEdge.active).isNone
     }
     val ownCanvas = cropDraft != null || frameCanvasBmp != null
     val previewRegion: @Composable (controlsBottomInset: Dp, editOpen: Boolean) -> Unit = { panelInset, editOpen ->
@@ -1585,7 +1586,7 @@ internal fun EditorScreen(
     val spQuickHelp = LocalQuickHelp.current
     val spPhoneBody: @Composable () -> Unit = {
         // Entering / leaving 构图 opens / closes the Android crop tool on the canvas.
-        // The export frame remains in the separate tools drawer.
+        // Both workspaces mount the same film and paper controls in the edge desk.
         LaunchedEffect(spStage) {
             if (spStage == com.argentroom.app.silverphase.SpStage.GEOMETRY) {
                 if (!toolVm.current.cropOpen) toolVm.onAction(EditorToolAction.OpenCrop)
@@ -1595,6 +1596,7 @@ internal fun EditorScreen(
         LaunchedEffect(spStage, spTool, spToolsOpen) {
             val want = when {
                 spToolsOpen && spTool != null -> spTool
+                !spToolsOpen && spStage == com.argentroom.app.silverphase.SpStage.FILM_EDGE -> Category.FRAME
                 else -> null
             }
             if (!spCategorySyncPrimed) {
@@ -1752,7 +1754,11 @@ internal fun EditorScreen(
                     )
                 },
                 panelContent = { st ->
-                    SpProcessControls(st, spHost, spUi) { kind ->
+                    if (st == com.argentroom.app.silverphase.SpStage.FILM_EDGE) {
+                        CompositionLocalProvider(LocalSliderInteraction provides sliderInteraction) {
+                            toolContent(Category.FRAME)
+                        }
+                    } else SpProcessControls(st, spHost, spUi) { kind ->
                         val photo = sourceUri?.toString() ?: return@SpProcessControls null
                         val frame = screen.beforePreviewState.value?.proofFrame(photo, previewRevision)
                         val displayed = preview
@@ -1832,7 +1838,7 @@ internal fun EditorScreen(
                     } else {
                         com.argentroom.app.silverphase.SpHelp(stringResource(R.string.sp_more_tools_caption))
                         for (section in Stage.entries) {
-                            val cats = categoriesOf(section).filter(::toolShown)
+                            val cats = categoriesOf(section).filter { it != Category.FRAME && toolShown(it) }
                             if (cats.isEmpty()) continue
                             com.argentroom.app.silverphase.SpSectionTitle(stringResource(section.labelRes))
                             for (c in cats) {

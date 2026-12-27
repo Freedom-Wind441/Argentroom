@@ -93,7 +93,7 @@ private fun rememberPlates(): LightTable? {
  * the same physical orientation as the comparison divider. */
 @Composable
 private fun ProofWindow(plates: LightTable?, lesson: Lesson, selected: Boolean, modifier: Modifier) {
-    val frame = RoundedCornerShape(18.dp)
+    val frame = RoundedCornerShape(SpDesign.cardRadius)
     Box(
         modifier.aspectRatio(PLATE_RATIO)
             .clip(frame).background(MaterialTheme.colorScheme.surfaceContainer)
@@ -110,7 +110,7 @@ private fun ProofWindow(plates: LightTable?, lesson: Lesson, selected: Boolean, 
             val b = rememberLeasedImage(plates.film) ?: return@Box
             val reveal = animateFloatAsState(
                 targetValue = if (lesson == Lesson.EXPORT || selected) 1f else 0f,
-                animationSpec = if (LocalSpReduceMotion.current) snap() else tween(320),
+                animationSpec = if (LocalSpReduceMotion.current) snap() else com.argentroom.app.silverphase.SpMotion.easeInOut(260),
                 label = "firstLightReveal",
             )
             val caption = stringResource(R.string.guide_neon)
@@ -257,6 +257,7 @@ internal fun WelcomeFlow(
                     val minPlateHeight = if (font >= 1.4f) 104.dp else 138.dp
                     val maxPlateHeight = maxOf(minPlateHeight, minOf(maxHeight * .58f, maxHeight - copyRoom))
                     val scroll = rememberScrollState()
+                    LaunchedEffect(lesson) { scroll.scrollTo(0) }
                     val controls: @Composable () -> Unit = {
                         FirstLightControls(
                             lesson, { lesson = it }, selected, { selected = it }, format, { format = it },
@@ -283,12 +284,12 @@ internal fun WelcomeFlow(
                         // Keep a small top inset on short/large-type devices; no fixed text
                         // heights, and the whole panel still scrolls past the pinned actions.
                         val plateHeight = minOf(minOf(maxWidth, 486.dp) / PLATE_RATIO, maxPlateHeight)
-                        val reserve = 260.dp * font
+                        val reserve = (if (startScreen == null) 248.dp else 334.dp) * font
                         val inset = ((maxHeight - plateHeight - reserve) / 2).coerceIn(if (font >= 1.4f) 4.dp else 8.dp, 68.dp)
                         Column(
                             Modifier.widthIn(max = 486.dp).fillMaxSize().verticalScroll(scroll)
                                 .padding(top = inset, bottom = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (font >= 1.4f) 8.dp else 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (font >= 1.4f) 8.dp else 14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             ProofWindow(plates, lesson, selected, Modifier.heightIn(max = maxPlateHeight))

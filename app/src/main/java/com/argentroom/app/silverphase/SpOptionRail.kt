@@ -178,16 +178,8 @@ internal fun <T> SpOptionRail(
                     .selectableGroup().then(
                         if (homeNavigation) Modifier.drawBehind {
                             if (selectedIndex >= 0 || spring.page != null) {
-                                val iw = (width.toFloat() - 8.dp.toPx()).coerceAtLeast(1f)
-                                val ih = (size.height - 8.dp.toPx()).coerceAtLeast(1f)
-                                val center = left() + width * .5f
-                                val physical = if (rtl) size.width - center else center
-                                drawRoundRect(
-                                    colors.surfaceContainerHighest.copy(alpha = if (enabled) .78f else .45f),
-                                    topLeft = Offset(physical - iw * .5f, 4.dp.toPx()),
-                                    size = Size(iw, ih),
-                                    cornerRadius = CornerRadius(ih * .5f),
-                                )
+                                drawStudioIndicator(left(), width.toFloat(), rtl, dock, colors.surfaceContainerHighest,
+                                    if (enabled) .82f else .45f)
                             }
                         } else Modifier.studioLens(
                             segment,
@@ -211,7 +203,7 @@ internal fun <T> SpOptionRail(
                     val isPressed = enabled && spring.pressedSlot == index
                     val slotPress by animateFloatAsState(
                         if (isPressed && (!reduce || homeNavigation)) 1f else 0f,
-                        if (reduce) SpMotion.snap() else spring(dampingRatio = .72f, stiffness = 900f),
+                        if (reduce) SpMotion.snap() else SpMotion.dockPress<Float>(),
                         label = "slotPress",
                     )
                     val description = actionLabel(item)
@@ -279,8 +271,8 @@ internal fun <T> SpOptionRail(
                         // Feedback is strictly owned by the physically pressed slot, never by lens coverage.
                         val pressScale = Modifier.graphicsLayer {
                             val s = if (reduce) 1f else 1f - 0.055f * slotPress
-                            scaleX = s
-                            scaleY = s
+                            scaleX = if (homeNavigation && !reduce) 1f - .032f * slotPress else s
+                            scaleY = if (homeNavigation && !reduce) 1f - .064f * slotPress else s
                             if (homeNavigation && reduce) alpha = 1f - .14f * slotPress
                         }
                         Column(
@@ -290,14 +282,14 @@ internal fun <T> SpOptionRail(
                             if (showGlyph) {
                                 val painter = rememberVectorPainter(glyph(item))
                                 Box(
-                                    Modifier.height(if (homeNavigation) 26.dp else 20.dp),
+                                    Modifier.height(if (homeNavigation) SpDesign.dockGlyph else 20.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Canvas(Modifier.size(if (homeNavigation) 26.dp else 20.dp)) {
+                                    Canvas(Modifier.size(if (homeNavigation) SpDesign.dockGlyph else 20.dp)) {
                                         with(painter) { draw(size, colorFilter = ColorFilter.tint(ink())) }
                                     }
                                 }
-                                Spacer(Modifier.height(if (homeNavigation) 2.dp else 1.dp))
+                                Spacer(Modifier.height(if (homeNavigation) SpDesign.dockGap else 1.dp))
                             }
                             BasicText(
                                 label,

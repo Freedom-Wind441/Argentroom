@@ -51,7 +51,7 @@ internal enum class Category(val label: String, @StringRes val labelRes: Int) {
     SCANNER("Scan", R.string.editor_category_scanner),
     RAW_CLEANUP("RAW cleanup", R.string.editor_category_raw_cleanup),
     // Frame
-    FRAME("Frame", R.string.editor_category_frame),
+    FRAME("Frame", R.string.studio_edge),
     // Output
     OUTPUT("Output", R.string.editor_sim_tab_output),
     DISPLAY("Display", R.string.editor_category_display),

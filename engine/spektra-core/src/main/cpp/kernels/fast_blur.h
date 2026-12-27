@@ -27,6 +27,8 @@
 #ifndef SPK_KERNELS_FAST_BLUR_H
 #define SPK_KERNELS_FAST_BLUR_H
 
+#include <memory>
+
 namespace spk {
 namespace fast {
 
@@ -57,6 +59,9 @@ void fast_dir_gauss_rows(int w, int h, const GaussTerm* terms, int nterms,
 
 // In-place single Gaussian (same dispatch as above).
 void fast_gauss_plane(float* img, int w, int h, double sigma);
+
+// The scanner owns this buffer. FIR may replace it instead of copying the input.
+void fast_gauss_owned(std::unique_ptr<float[]>& img, int w, int h, double sigma);
 
 // In-place per-channel Gaussian on an interleaved (h, w, channels) float image.
 void fast_gauss_interleaved(float* img, int w, int h, int channels, double sigma);

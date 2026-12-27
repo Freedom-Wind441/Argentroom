@@ -32,6 +32,16 @@ class CameraCaptureQualityTest {
                 }
     }
 
+    @Test fun limitUsesBothCroppedAxesAndIgnoresOrientation() {
+        assertEquals(4096L * 3072, cameraCropPixels(8193, 6145, 2f, false))
+        assertEquals(3072L * 3072, cameraCropPixels(6145, 8193, 2f, true))
+        assertEquals(3000L * 3000, cameraCropPixels(4000, 3000, 1f, true))
+        assertEquals(0L, cameraCropPixels(8192, 6144, Float.NaN, false))
+        for (ratio in listOf(Float.NaN, Float.POSITIVE_INFINITY, 0f, -2f)) {
+            assertFalse(planCameraSession(false, true, true, false, ratio, 2f, true, false, true).usesRawDevelop)
+        }
+    }
+
     @Test fun optionsDependOnReportedRouteCapacity() {
         assertEquals(listOf(CameraPixelLimit.MP12, CameraPixelLimit.MAX), CameraPixelLimit.available(8_000_000))
         assertEquals(listOf(CameraPixelLimit.MP12, CameraPixelLimit.MP24, CameraPixelLimit.MAX),

@@ -89,8 +89,8 @@ import com.argentroom.app.silverphase.spPressable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-private val ALBUM_CARD_MIN = 148.dp
-private val ALBUM_CORNER = 16.dp
+private val ALBUM_CARD_MIN = 130.dp
+private val ALBUM_CORNER = 12.dp
 
 /** A single-row Library switcher; each tab has a full 48dp hit area. */
 @Composable
@@ -139,45 +139,26 @@ internal fun AlbumsTab(albums: List<Album>, onOpenAlbum: (String) -> Unit, onNew
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = 14.dp,
+            top = 4.dp,
             bottom = libraryGridBottomPadding(),
         ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item(key = "new", span = { GridItemSpan(1) }) { NewAlbumCard(onNewAlbum) }
-        items(albums, key = { it.id }) { album -> AlbumCard(album, onClick = { onOpenAlbum(album.id) }) }
-    }
-}
-
-@Composable
-private fun NewAlbumCard(onClick: () -> Unit) {
-    Column(
-        Modifier
-            .spPressable(onClick = onClick),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(ALBUM_CORNER))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f), RoundedCornerShape(ALBUM_CORNER)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                SpectraIcons.Add,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp),
-            )
+        item(key = "new", span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.library_tab_albums),
+                    style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.FilledTonalButton(onClick = onNewAlbum) {
+                    Icon(SpectraIcons.Add, null, Modifier.size(18.dp))
+                    Text(stringResource(R.string.album_new), modifier = Modifier.padding(start = 6.dp))
+                }
+            }
         }
-        Text(
-            stringResource(R.string.album_new),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(top = 8.dp, start = 4.dp),
-        )
+        items(albums, key = { it.id }) { album -> AlbumCard(album, onClick = { onOpenAlbum(album.id) }) }
     }
 }
 
@@ -193,7 +174,7 @@ private fun AlbumCard(album: Album, onClick: () -> Unit) {
                 contentDescription = description
             },
     ) {
-        AlbumCover(album.cover, Modifier.fillMaxWidth().aspectRatio(1f))
+        AlbumCover(album.cover, Modifier.fillMaxWidth().aspectRatio(1.25f))
         Text(
             album.name,
             style = MaterialTheme.typography.titleSmall,

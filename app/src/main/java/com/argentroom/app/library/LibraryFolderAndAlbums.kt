@@ -436,7 +436,7 @@ internal fun LibraryFolderAndAlbums(
                         }
                         LaunchedEffect(enter) {
                             last.value = tab
-                            if (enter.value < 1f) enter.animateTo(1f, SpMotion.easeOut(165))
+                            if (enter.value < 1f) enter.animateTo(1f, SpMotion.easeOut(SpMotion.PANE_ENTER_MS))
                         }
                         Box(Modifier.fillMaxSize().graphicsLayer {
                             alpha = .38f + .62f * enter.value

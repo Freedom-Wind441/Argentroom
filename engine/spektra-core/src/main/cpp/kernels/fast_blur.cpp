@@ -438,10 +438,23 @@ void fast_gauss_plane(float* img, int w, int h, double sigma) {
         fir_multi_strip(src.get(), w, h, 0.0f, {{sigma, 1.0}}, StripInit::ScaleSource, img);
         return;
     }
-    std::unique_ptr<float[]> src(new float[static_cast<size_t>(w) * h]);
-    std::memcpy(src.get(), img, sizeof(float) * static_cast<size_t>(w) * h);
+    // A single coarse term finishes down2 before the first level-zero write.
+    // There are no level-zero FIR readers, only dst[i] = alpha * src[i].
+    // Multi-term callers still require disjoint buffers.
     const GaussTerm t{sigma, 1.0};
-    fast_multi_gauss_plane(src.get(), w, h, 0.0f, &t, 1, img);
+    multi_gauss_plane(false, img, w, h, 0.0f, &t, 1, img);
+}
+
+void fast_gauss_owned(std::unique_ptr<float[]>& img, int w, int h, double sigma) {
+    if (!(sigma > 0.0) || w <= 0 || h <= 0) return;
+    if (pick_level(sigma, w, h) > 0) {
+        fast_gauss_plane(img.get(), w, h, sigma);
+        return;
+    }
+    // Strip boundaries still read their neighbours, so FIR cannot run in place.
+    std::unique_ptr<float[]> output(new float[static_cast<size_t>(w) * h]);
+    fir_multi_strip(img.get(), w, h, 0.0f, {{sigma, 1.0}}, StripInit::ScaleSource, output.get());
+    img.swap(output);
 }
 
 void fast_gauss_interleaved(float* img, int w, int h, int channels, double sigma) {

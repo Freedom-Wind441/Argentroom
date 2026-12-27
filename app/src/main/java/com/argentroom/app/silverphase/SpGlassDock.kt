@@ -334,7 +334,7 @@ internal fun rememberDockMotion(state: PageSpring, target: Float, reduce: Boolea
         } else {
             travel.animateTo(
                 destination,
-                spring(dampingRatio = .84f, stiffness = 680f, visibilityThreshold = .25f),
+                SpMotion.dockTravel(),
             )
         }
     }

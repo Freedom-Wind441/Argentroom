@@ -22,7 +22,7 @@ class EditorWorkspaceTest {
         val closed: SpStage? = null
         assertNull(closed.onDesk(true))
         assertNull(closed.onDesk(false))
-        assertEquals(listOf(SpStage.FILM, SpStage.CAMERA, SpStage.OUTPUT, SpStage.GEOMETRY), simpleStages)
+        assertEquals(listOf(SpStage.FILM, SpStage.CAMERA, SpStage.OUTPUT, SpStage.GEOMETRY, SpStage.FILM_EDGE), simpleStages)
         for (cursor in SpStage.entries) {
             val projected = cursor.onDesk(true)
             assertTrue(projected in simpleStages)
@@ -30,7 +30,7 @@ class EditorWorkspaceTest {
             assertSame(cursor, cursor.onDesk(false))
         }
         assertSame(SpStage.FILM, SpStage.PRINT.onDesk(true))
-        assertSame(SpStage.FILM, SpStage.FILM_EDGE.onDesk(true))
+        assertSame(SpStage.FILM_EDGE, SpStage.FILM_EDGE.onDesk(true))
     }
 
     @Test fun everyWidePanelProjectsIntoTheSameWorkspace() {
@@ -43,6 +43,7 @@ class EditorWorkspaceTest {
             assertSame(projected, projected.onDesk(true))
             assertSame(cursor, cursor.onDesk(false))
         }
+        assertSame(Category.FRAME, Category.FRAME.onDesk(true))
         assertSame(Category.EXPOSURE, Category.TONE_CURVE.onDesk(true))
         assertSame(Category.SAT_VIB, Category.PRINT_COLOR.onDesk(true))
     }

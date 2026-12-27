@@ -77,7 +77,7 @@ internal fun ColumnScope.SpProcessControls(
     ui: SpUiKeys,
     proof: (@Composable (SpPhotoProof) -> LiveContact?)? = null,
 ) {
-    if (LocalEditorWorkspace.current?.simple == true) {
+    if (LocalEditorWorkspace.current?.simple == true && stage != SpStage.FILM_EDGE) {
         SpSimpleControls(stage, host, proof)
         return
     }

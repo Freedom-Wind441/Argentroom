@@ -130,8 +130,8 @@ private sealed interface LibraryLine {
     }
 }
 
-private val GRID_GAP = 3.dp
-private val GRID_SIDE = 8.dp
+private val GRID_GAP = 2.dp
+private val GRID_SIDE = 6.dp
 private val JUSTIFIED_ROW_HEIGHT = 128.dp
 private val SQUARE_MIN_CELL = 104.dp
 
@@ -411,12 +411,12 @@ private fun LibraryDayHeader(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 6.dp)
+            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
             .heightIn(min = 36.dp)
             .semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+        Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
         AnimatedContent(
             targetState = selecting to daySelected,
             transitionSpec = spSwapTransition(reduceMotion),

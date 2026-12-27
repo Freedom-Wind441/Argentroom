@@ -29,6 +29,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.stateDescription
 import com.argentroom.app.silverphase.LocalSpReduceMotion
 import com.argentroom.app.silverphase.SpMotion
+import com.argentroom.app.silverphase.SpDesign
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.argentroom.app.silverphase.rememberSpHaptics
 import com.argentroom.app.R
 import com.argentroom.app.*
@@ -128,6 +135,11 @@ internal fun SettingsScreen(
     val startScreenLabels = StartScreen.entries.associateWith { stringResource(it.labelRes) }
     val formatLabels = ExportFormat.entries.associateWith { stringResource(it.labelRes) }
 
+    val scope = rememberCoroutineScope()
+    val reduceMotion = LocalSpReduceMotion.current
+    val anchors = remember { mutableMapOf<Int, Int>() }
+    val shortcuts = listOf(R.string.screen_settings_export, R.string.screen_settings_render_defaults,
+        R.string.studio_feedback, R.string.screen_settings_help_heading)
     val opensInBrowser = stringResource(R.string.screen_opens_in_browser)
     // Label only: each link row keeps its own click action (null action merges).
     val linkSemantics = Modifier.semantics { onClick(label = opensInBrowser, action = null) }
@@ -142,6 +154,21 @@ internal fun SettingsScreen(
             .padding(horizontal = 16.dp)
             .padding(bottom = 24.dp),
     ) {
+        // Locations are measured after wrapping, including changed permissions or font scale.
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (id in shortcuts) androidx.compose.material3.FilledTonalButton(
+                onClick = {
+                    anchors[id]?.let { y ->
+                        scope.launch {
+                            if (reduceMotion) scrollState.scrollTo(y)
+                            else scrollState.animateScrollTo(y, SpMotion.easeOut(260))
+                        }
+                    }
+                },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp),
+            ) { Text(stringResource(id), style = MaterialTheme.typography.labelLarge) }
+        }
         // The direct channel's first Settings group is visible even while networking is off.
         if (updateUi.enabled) SettingsGroup(
             stringResource(R.string.github_update_heading),
@@ -277,6 +304,7 @@ internal fun SettingsScreen(
                     )
                 }
             },
+            anchor = Modifier.onGloballyPositioned { anchors[R.string.studio_feedback] = it.positionInParent().y.roundToInt().coerceAtLeast(0) },
         )
 
         // --- Export (what people change most, so it comes before the render internals) ---
@@ -372,6 +400,7 @@ internal fun SettingsScreen(
                     )
                 }
             },
+            anchor = Modifier.onGloballyPositioned { anchors[R.string.screen_settings_export] = it.positionInParent().y.roundToInt().coerceAtLeast(0) },
         )
 
         // --- Render defaults ---
@@ -468,6 +497,7 @@ internal fun SettingsScreen(
                 }
             },
             note = stringResource(R.string.screen_settings_render_defaults_note),
+            anchor = Modifier.onGloballyPositioned { anchors[R.string.screen_settings_render_defaults] = it.positionInParent().y.roundToInt().coerceAtLeast(0) },
         )
 
         // --- 1.0.1: Performance (which GPU renders) ---
@@ -573,6 +603,7 @@ internal fun SettingsScreen(
                     )
                 },
             ),
+            anchor = Modifier.onGloballyPositioned { anchors[R.string.screen_settings_help_heading] = it.positionInParent().y.roundToInt().coerceAtLeast(0) },
         )
     }
 }
@@ -587,34 +618,25 @@ private fun SettingsGroup(
     title: String,
     rows: List<@Composable () -> Unit>,
     note: String? = null,
+    anchor: Modifier = Modifier,
 ) {
     Text(
         title,
         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .padding(start = 12.dp, top = 20.dp, bottom = 8.dp)
+        modifier = anchor
+            .padding(start = 6.dp, top = 22.dp, bottom = 8.dp)
             .semantics { heading() },
     )
-    if (LocalStudioChrome.current.glass) {
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(22.dp)) {
-            Column(Modifier.fillMaxWidth()) {
-                rows.forEachIndexed { i, row ->
-                    if (i > 0) androidx.compose.material3.HorizontalDivider(
-                        modifier = Modifier.padding(start = 52.dp, end = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .42f),
-                    )
-                    row()
-                }
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(SpDesign.groupRadius)) {
+        Column(Modifier.fillMaxWidth()) {
+            rows.forEachIndexed { i, row ->
+                if (i > 0) androidx.compose.material3.HorizontalDivider(
+                    modifier = Modifier.padding(start = 52.dp, end = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .42f),
+                )
+                row()
             }
-        }
-    } else Column(verticalArrangement = Arrangement.spacedBy(SEGMENT_GAP)) {
-        rows.forEachIndexed { i, row ->
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = segmentShape(i, rows.size),
-                modifier = Modifier.fillMaxWidth(),
-            ) { row() }
         }
     }
     if (note != null) {

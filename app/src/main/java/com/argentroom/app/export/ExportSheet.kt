@@ -109,10 +109,8 @@ fun ExportSheet(
     onSelectPreset: (String) -> Unit = {},
     onSavePreset: (String) -> Unit = {},
     onDeletePreset: (String) -> Unit = {},
-    /** Current editor preview, for the film-border thumbnail. Read only, never recycled here. */
+    /** Current editor preview, for the delivery summary. Read only, never recycled here. */
     previewBitmap: Bitmap? = null,
-    /** The frame caption as worded for the open photo, or null (none, or no single photo). */
-    frameCaption: String? = null,
     /**
      * Apply this edit and these export settings to more photos (batch export), or null when
      * that is not possible right now. The sheet only offers it; the caller picks the photos.
@@ -146,7 +144,6 @@ fun ExportSheet(
     confirmNoticeText: String? = null,
     onCancelConfirmation: (() -> Unit)? = null,
 ) {
-    var frameOpen by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var savingPreset by remember { mutableStateOf(false) }
     var managingPresets by remember { mutableStateOf(false) }
@@ -214,6 +211,11 @@ fun ExportSheet(
                             })
                         }
                         if (!isSceneLinear && !manyPhotos) add(resources.getString(colorSpace.labelRes()))
+                        if (!isSceneLinear && !manyPhotos) {
+                            val chosen = globalFrame?.let(options::resolveFrameDefault) ?: options
+                            if (engineFilmEdge) add(resources.getString(R.string.studio_edge))
+                            else if (!chosen.effectiveFrame().isNone) add(resources.getString(chosen.frameSpec.style.labelRes))
+                        }
                     }.joinToString(" · ")
                     Text(
                         summary,
@@ -448,38 +450,14 @@ fun ExportSheet(
 
             HorizontalDivider()
 
-            // Frame is a primary output choice. Keep it discoverable regardless
-            // of Advanced and draw its photo/sample only while the controls are open.
-            val frameUnavailableNote = when {
-                options.format.isHighBitDepth() || isSceneLinear -> R.string.tool_export_border_high_bit_note
-                engineFilmEdge -> R.string.frame_rebate_note
-                else -> null
-            }
-            if (frameUnavailableNote != null) {
+            // One control surface per photo. A batch has no editor rail of its own.
+            val batchCanFrame = manyPhotos && !options.format.isHighBitDepth() && !isSceneLinear
+            if (manyPhotos && !batchCanFrame) {
                 Text(
-                    stringResource(frameUnavailableNote),
+                    stringResource(R.string.tool_export_border_high_bit_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
-                val currentFrame = globalFrame?.let(options::resolveFrameDefault) ?: options
-                ExportDisclosure(
-                    label = stringResource(R.string.tool_export_border_heading),
-                    summary = stringResource(currentFrame.frameSpec.style.labelRes),
-                    expanded = frameOpen,
-                    controlId = "ar_export_frame",
-                    onToggle = { frameOpen = !frameOpen },
-                )
-                if (frameOpen) {
-                    FilmBorderSection(
-                        options = options,
-                        onOptionsChange = onOptionsChange,
-                        previewBitmap = previewBitmap,
-                        caption = frameCaption,
-                        librarySelection = manyPhotos,
-                        globalFrame = globalFrame,
-                    )
-                }
             }
 
             ExportDisclosure(
@@ -490,6 +468,11 @@ fun ExportSheet(
                 onToggle = { advanced = !advanced },
             )
             if (advanced) {
+                if (batchCanFrame) {
+                    Text(stringResource(R.string.studio_edge), style = MaterialTheme.typography.titleSmall)
+                    FilmBorderSection(options, onOptionsChange, null, null, librarySelection = true, globalFrame)
+                    HorizontalDivider()
+                }
                 if (!options.format.isHighBitDepth()) {
                     // Output sharpening is applied after resize and unavailable for full-depth
                     // output. Four options:
@@ -668,12 +651,22 @@ private fun ExportRouteControl(
             Modifier.padding(horizontal = if (LocalDensity.current.fontScale >= 1.35f) 8.dp else 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                stringResource(R.string.export_route_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.semantics { heading() },
-            )
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.export_route_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                )
+                if (mode != ExportRenderMode.DEFAULT) {
+                    TextButton(
+                        onClick = { onChange(ExportRenderMode.DEFAULT) },
+                        modifier = Modifier.spControlId("ar_export_route_follow_settings"),
+                    ) { Text(stringResource(R.string.export_route_reset)) }
+                }
+            }
             SpOptionRail(
                 options = listOf(
                     true to stringResource(R.string.export_route_fast),
@@ -689,12 +682,7 @@ private fun ExportRouteControl(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (mode != ExportRenderMode.DEFAULT) {
-                TextButton(
-                    onClick = { onChange(ExportRenderMode.DEFAULT) },
-                    modifier = Modifier.spControlId("ar_export_route_follow_settings"),
-                ) { Text(stringResource(R.string.export_route_reset)) }
-            }
+
         }
     }
 }
@@ -760,7 +748,7 @@ private fun ExportSheetFrame(inSheet: Boolean, onDismiss: () -> Unit, content: @
 }
 
 @Composable
-private fun FilmBorderSection(
+internal fun FilmBorderSection(
     options: ExportOptions,
     onOptionsChange: (ExportOptions) -> Unit,
     previewBitmap: Bitmap?,
@@ -812,12 +800,12 @@ private fun FilmBorderSection(
         if (!options.frameSpec.isNone) BorderOutputNote()
         return
     }
-    // The Frame tab's controls, so a library export can frame its photos too.
+    // Single-photo controls are mounted by the editor only.
     FrameControls(
         spec = options.frameSpec,
         onChange = { onOptionsChange(options.withFrame(it)) },
         preview = previewBitmap,
-        frameless = false,
+        frameless = options.effectiveFrame().isNone && !options.frameSpec.isNone,
         caption = caption,
         captionKnown = true,
     )

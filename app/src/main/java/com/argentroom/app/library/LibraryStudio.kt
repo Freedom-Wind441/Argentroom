@@ -84,9 +84,7 @@ internal fun libraryTabOptions(): List<Pair<LibraryTab, String>> = listOf(
 )
 
 @Composable
-internal fun libraryDockLabelStyle(): TextStyle = MaterialTheme.typography.labelMedium.copy(
-    fontWeight = FontWeight.SemiBold, fontSize = 10.sp, lineHeight = 13.sp, letterSpacing = 0.sp,
-)
+internal fun libraryDockLabelStyle(): TextStyle = SpDesign.dockLabel
 
 internal val LibraryDockBottomInset = 10.dp
 
@@ -135,7 +133,7 @@ internal fun LibraryHomeBar(
             val description = stringResource(R.string.spcam_entry)
             Surface(
                 onClick = { touch.select(); onOpenCamera() },
-                modifier = Modifier.size(height).spControlId("ar_library_camera")
+                modifier = Modifier.size(height).spPressFeedback(press, pressedScale = .946f).spControlId("ar_library_camera")
                     .semantics { role = Role.Button; contentDescription = description },
                 shape = pill,
                 color = Color.Transparent,
@@ -149,7 +147,7 @@ internal fun LibraryHomeBar(
                 ) {
                     SpGlyphIcon(
                         SpGlyph.CAMERA, colors.onSurface,
-                        Modifier.size(28.dp).spPressFeedback(press),
+                        Modifier.size(28.dp),
                     )
                 }
             }
@@ -191,10 +189,10 @@ internal fun LibraryStudioScaffold(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (home && androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 360)
-                            SpGlyphIcon(SpGlyph.APERTURE, colors.primary, Modifier.size(23.dp))
+                            SpGlyphIcon(SpGlyph.APERTURE, colors.primary, Modifier.size(21.dp))
                         Text(
                             if (home) stringResource(R.string.app_name) else title,
-                            style = MaterialTheme.typography.titleLarge.copy(letterSpacing = (-.3).sp),
+                            style = MaterialTheme.typography.titleLarge.copy(letterSpacing = (-.55).sp),
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )

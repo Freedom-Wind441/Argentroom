@@ -73,6 +73,8 @@ The [material catalogue](app/src/main/assets/silverphase/stock_catalog.json) lis
 
 ## Inside the darkroom
 
+**1.4.6 development branch**　Open **Edge** in either Simple or Pro to choose film edges or paper frames. Switching between Fast and Exact uses the same photo settings. Batch prints retain paper controls in Advanced. The camera status strip offers direct lens selection. Pixel limits cap the developed print. See the [handoff and checks](docs/PRODUCT_146_STUDIO_HANDOFF.md).
+
 **Shoot now, develop later.** Tap to meter in the camera. Development starts after the shutter. When the gallery recognises a camera print, reopen the retained source and try a different treatment.
 
 **Choose with your own photograph.** Switch from boxes to proofs and the stock browser fills with small prints of the current frame. Pick two or three, then check skin, hair and shadow detail in the larger view. Small proofs omit grain so you can concentrate on tone.

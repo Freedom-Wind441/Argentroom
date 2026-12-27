@@ -383,6 +383,7 @@ internal fun StageRail(
                     val label = when (target) {
                         Category.EXPOSURE -> R.string.desk_light
                         Category.SAT_VIB -> R.string.desk_color
+                        Category.FRAME -> R.string.studio_edge
                         else -> R.string.sp_film
                     }
                     NavigationRailItem(

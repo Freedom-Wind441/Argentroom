@@ -331,6 +331,12 @@ class ExportSheetUiTest {
         exact.assertIsDisplayed().assertIsSelected()
         reset.assertDoesNotExist()
         val initial = compose.runOnIdle { options.value }
+        val duplicate = compose.onNodeWithTag("ar_export_frame")
+        duplicate.assertDoesNotExist()
+        fast.performClick().assertIsSelected()
+        duplicate.assertDoesNotExist()
+        exact.performClick().assertIsSelected()
+        duplicate.assertDoesNotExist()
         fast.performClick().assertIsSelected()
         compose.onNode(exportButton()).performScrollTo().performClick()
         assertEquals(initial.copy(renderMode = ExportRenderMode.FAST), output.single())

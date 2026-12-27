@@ -110,10 +110,7 @@ internal enum class SpStage(
     }
 }
 
-private val processDockLabelStyle = TextStyle(
-    fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
-    textAlign = TextAlign.Center, letterSpacing = 0.sp,
-)
+private val processDockLabelStyle = SpDesign.dockLabel
 
 /** Measured from actual labels, so the panel/photo safe area grows with Android text size. */
 @Composable
@@ -215,16 +212,9 @@ internal fun SpProcessTabs(
                 Modifier.fillMaxHeight().clip(shape).then(gestures)
                     .then(if (scrollable) Modifier else Modifier.fillMaxWidth()).selectableGroup()
                     .drawBehind {
-                        // Single neutral moving capsule; its labels do not reflow when selected.
-                        val w = (pitch - 8.dp.toPx()).coerceAtLeast(1f)
-                        val h = ((size.height - 8.dp.toPx()) * lensScale.value.coerceAtMost(1f)).coerceAtLeast(1f)
-                        val x = (if (reduceMotion) pitch * (lensIndex ?: lastLens) else dock.left()) + pitch * .5f
-                        val cx = if (rtl) size.width - x else x
-                        drawRoundRect(
-                            colors.surfaceContainerHighest.copy(alpha = .78f * lensAlpha.value),
-                            topLeft = Offset(cx - w * .5f, (size.height - h) * .5f),
-                            size = Size(w, h), cornerRadius = CornerRadius(h * .5f),
-                        )
+                        val x = if (reduceMotion) pitch * (lensIndex ?: lastLens) else dock.left()
+                        drawStudioIndicator(x, pitch, rtl, dock, colors.surfaceContainerHighest,
+                            lensAlpha.value * .82f, lensScale.value.coerceAtMost(1f))
                     },
             ) {
                 for ((index, s) in stages.withIndex()) {
@@ -234,7 +224,7 @@ internal fun SpProcessTabs(
                     val isSlotPressed = enabled && spring.pressedSlot == index
                     val slotPress by animateFloatAsState(
                         if (isSlotPressed) 1f else 0f,
-                        if (reduceMotion) SpMotion.snap() else spring(dampingRatio = .72f, stiffness = 900f),
+                        if (reduceMotion) SpMotion.snap() else SpMotion.dockPress<Float>(),
                         label = "tabSlotPress",
                     )
                     val highlighted = lensIndex == index
@@ -282,20 +272,23 @@ internal fun SpProcessTabs(
                     }
                     Box(
                         target.fillMaxHeight()
-                            .spControlId(if (s == SpStage.GEOMETRY) "ar_composition_tab" else null)
+                            .spControlId(when (s) {
+                                SpStage.GEOMETRY -> "ar_composition_tab"
+                                SpStage.FILM_EDGE -> "ar_film_edge_tab"
+                                else -> null
+                            })
                             .spOriginOf({ onSegmentOrigin(s, it) }, radiusPx = with(density) { (railHeight * .5f).toPx() })
                             .then(if (focused) Modifier.background(colors.onSurface.copy(alpha = .08f), shape) else Modifier),
                         contentAlignment = Alignment.Center,
                     ) {
                         // Strictly bind press feedback to the physically pressed slot, never to lens coverage.
                         val pressScale = Modifier.graphicsLayer {
-                            val scale = if (reduceMotion) 1f else 1f - 0.055f * slotPress
-                            scaleX = scale
-                            scaleY = scale
+                            scaleX = if (reduceMotion) 1f else 1f - .032f * slotPress
+                            scaleY = if (reduceMotion) 1f else 1f - .064f * slotPress
                             if (reduceMotion) alpha = 1f - .14f * slotPress
                         }
                         val icon: @Composable () -> Unit = {
-                            Icon(s.materialIcon, null, Modifier.size(26.dp), tint = tabInk())
+                            Icon(s.materialIcon, null, Modifier.size(SpDesign.dockGlyph), tint = tabInk())
                         }
                         val label: @Composable () -> Unit = {
                             BasicText(
@@ -305,7 +298,7 @@ internal fun SpProcessTabs(
                         }
                         Column(
                             pressScale, horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalArrangement = Arrangement.spacedBy(SpDesign.dockGap),
                         ) {
                             icon()
                             label()

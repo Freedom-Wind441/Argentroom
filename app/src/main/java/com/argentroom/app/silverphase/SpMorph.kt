@@ -19,9 +19,7 @@
  * Every animated value is read in draw/layout/graphicsLayer lambdas only, never in
  * composition: a morph frame does not recompose the panel.
  *
- * Reduce Motion (system animator scale 0): geometry snaps to its end and a 0.2 s opacity
- * fade carries the change, run at real time (SpMotion.RealTime), as iOS does with
- * accessibilityReduceMotion.
+ * Reduce Motion snaps geometry and opacity. Direct dragging stays under the finger.
  */
 package com.argentroom.app.silverphase
 
@@ -67,7 +65,6 @@ import androidx.compose.ui.draw.drawWithContent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /** Where a morph comes from: a control's bounds in root coordinates and its corner radius (px). */
@@ -115,7 +112,7 @@ internal class SpMorphState(private val scope: CoroutineScope) {
         scope.launch {
             if (reduceMotion) {
                 progress.snapTo(1f)
-                withContext(SpMotion.RealTime) { fade.animateTo(1f, SpMotion.easeOut(SpMotion.REDUCED_FADE_MS)) }
+                fade.snapTo(1f)
             } else {
                 fade.snapTo(1f)
                 progress.animateTo(1f, if (dropMotion) menuSpring(true) else SpMotion.smooth028(0.001f), initialVelocity)
@@ -128,7 +125,7 @@ internal class SpMorphState(private val scope: CoroutineScope) {
         tracked = Float.NaN
         scope.launch {
             if (reduceMotion) {
-                withContext(SpMotion.RealTime) { fade.animateTo(0f, SpMotion.easeOut(SpMotion.REDUCED_FADE_MS)) }
+                fade.snapTo(0f)
                 progress.snapTo(0f)
             } else {
                 progress.animateTo(0f, if (dropMotion) menuSpring(false) else SpMotion.smooth028(0.001f), initialVelocity)

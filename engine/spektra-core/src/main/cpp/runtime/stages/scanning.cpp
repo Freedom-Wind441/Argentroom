@@ -408,7 +408,8 @@ namespace {
 // R6 Fast route helpers (spk_params.fast_render). Never reached on the Exact route.
 // ---------------------------------------------------------------------------
 void fast_glare_field(float amount, float roughness, float blur, int w, int h,
-                      uint64_t seed, int first_row, float* out) {
+                      uint64_t seed, int first_row, std::unique_ptr<float[]>& field) {
+    float* out = field.get();
     const double m = static_cast<double>(amount);
     const double s = static_cast<double>(roughness) * m;
     double mu = 0.0, sigma = 0.0;
@@ -432,7 +433,8 @@ void fast_glare_field(float amount, float roughness, float blur, int w, int h,
             }
         }
     });
-    fast::fast_gauss_plane(out, w, h, blur);
+    fast::fast_gauss_owned(field, w, h, blur);
+    out = field.get();
     parallel_for(0, w * h, [&](int lo, int hi) {
         for (int i = lo; i < hi; ++i) out[i] *= 0.01f;
     });
@@ -1029,6 +1031,7 @@ void scan(const Profile& film, const ScanningParams& params,
     const bool do_glare =
         params.glare_active && !params.scan_film && params.glare_percent > 0.0f;
     std::vector<float> glare_field;
+    std::unique_ptr<float[]> fast_glare;
     // Row window of a band (ScanningParams::glare_frame_rows): the field is drawn
     // for the whole band and this call reads its own rows of it.
     const bool glare_windowed = params.glare_frame_rows > 0 && params.glare_row0 >= 0 &&
@@ -1055,7 +1058,10 @@ void scan(const Profile& film, const ScanningParams& params,
             glare_rows = end - glare_first;
         }
         edge_work().glare += glare_rows;
-        glare_field.assign(static_cast<size_t>(width) * glare_rows, 0.0f);
+        const size_t field_size = static_cast<size_t>(width) * glare_rows;
+        // The hash pass writes every sample, including the band halo.
+        if (params.fast_spatial) fast_glare.reset(new float[field_size]);
+        else glare_field.assign(field_size, 0.0f);
         // The field build is glare's expensive half — a stochastic full-resolution
         // field plus a blur. The per-pixel add below is folded into the scan loops and
         // is not separable from them, so this slot measures the build only. Like
@@ -1083,7 +1089,7 @@ void scan(const Profile& film, const ScanningParams& params,
             // of the same distribution, like fast_sampler.
             fast_glare_field(params.glare_percent, params.glare_roughness,
                              params.glare_blur, width, glare_rows, params.glare_seed,
-                             glare_first, glare_field.data());
+                             glare_first, fast_glare);
         } else {
         const bool glare_gpu = params.fast_sampler &&
                                gpu::glare_field(glare_field.data(), width, glare_rows,
@@ -1098,7 +1104,7 @@ void scan(const Profile& film, const ScanningParams& params,
                                             : StatsRng::Generator::Exact);
         }
         }  // !fast_spatial
-        glare_px = glare_field.data() +
+        glare_px = (params.fast_spatial ? fast_glare.get() : glare_field.data()) +
                    (glare_windowed ? static_cast<size_t>(params.glare_row0 - glare_first) * width : 0);
     }
 
