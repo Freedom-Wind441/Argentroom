@@ -85,23 +85,55 @@ struct Raster: Sendable {
                        intent: .relativeColorimetric)
     }
 
-    static func decode(_ data: Data, pixelCeiling: Int, edgeCeiling: Int) throws -> Raster {
+    static func decode(_ data: Data, pixelCeiling: Int, edgeCeiling: Int,
+                       crop:NativeCrop?=nil,preview:Bool=false) throws -> Raster {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int,
               w > 0, h > 0, pixelCeiling > 0, edgeCeiling > 0 else { throw StudioError.invalidImage }
-        let ratio = min(1, sqrt(Double(pixelCeiling) / (Double(w) * Double(h))),
+        var ratio = min(1, sqrt(Double(pixelCeiling) / (Double(w) * Double(h))),
                         Double(edgeCeiling) / Double(max(w,h)))
-        let maxEdge = max(1, Int((Double(max(w,h)) * ratio).rounded(.down)))
-        let settings: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
-            kCGImageSourceShouldCacheImmediately: true
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, settings as CFDictionary) else {
-            throw StudioError.invalidImage
+        if let crop{
+            let orientation=(props[kCGImagePropertyOrientation] as? Int) ?? 1
+            let swapped=(5...8).contains(orientation)
+            let cw=swapped ? h:w,ch=swapped ? w:h
+            guard let box=crop.rect(width:cw,height:ch) else{throw StudioError.invalidImage}
+            let sourceCap=preview ? 12_000_000.0:24_000_000.0
+            ratio=min(1,sqrt(Double(pixelCeiling)/(Double(box.width)*Double(box.height))),
+                Double(edgeCeiling)/Double(max(box.width,box.height)),
+                sqrt(sourceCap/(Double(w)*Double(h))),Double(preview ? 4096:16000)/Double(max(w,h)))
+            // Keep one pixel of headroom for the thumbnail's integer sizing.
+            if ratio<1{ratio=max(1/Double(max(w,h)),ratio-1/Double(max(w,h)))}
+        }
+        var maxEdge = max(1, Int((Double(max(w,h)) * ratio).rounded(.down)))
+        func thumbnail(_ edge:Int)->CGImage?{
+            let settings: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: edge,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source,0,settings as CFDictionary)
+        }
+        guard var cg=thumbnail(maxEdge)else{throw StudioError.invalidImage}
+        if let crop{
+            func fits(_ image:CGImage)->Bool{
+                guard let rect=crop.rect(width:image.width,height:image.height)else{return false}
+                return rect.width*rect.height<=CGFloat(pixelCeiling)&&max(rect.width,rect.height)<=CGFloat(edgeCeiling)
+            }
+            // The decoder chooses its own integer size and orientation.
+            // Check the actual retained pixels and correct the tiny rounding
+            // mismatch, not the input colourspace or physical film recipe.
+            for _ in 0..<3 where !fits(cg){
+                guard let actual=crop.rect(width:cg.width,height:cg.height),maxEdge>1 else{throw StudioError.invalidImage}
+                let adjust=min(1,sqrt(Double(pixelCeiling)/(Double(actual.width)*Double(actual.height))),
+                                Double(edgeCeiling)/Double(max(actual.width,actual.height)))
+                maxEdge=max(1,min(maxEdge-1,Int(Double(maxEdge)*adjust)-1))
+                guard let next=thumbnail(maxEdge)else{throw StudioError.invalidImage}
+                cg=next
+            }
+            guard fits(cg)else{throw StudioError.invalidImage}
         }
         guard let type = CGImageSourceGetType(source), type as String == UTType.jpeg.identifier else {
             return try fromCGImage(cg)
@@ -232,6 +264,30 @@ struct RawImportSettings:Equatable,Codable,Sendable {
     }
 }
 
+struct CropShape:Equatable,Sendable {
+    let x:Double
+    let y:Double
+}
+struct NativeCrop:Equatable,Codable,Sendable {
+    var centerX=0.5
+    var centerY=0.5
+    var sizeX=0.7
+    var sizeY=0.5
+    var shape:CropShape{CropShape(x:sizeX,y:sizeY)}
+    var valid:Bool {
+        [centerX,centerY,sizeX,sizeY].allSatisfy(\.isFinite) &&
+        (0...1).contains(centerX) && (0...1).contains(centerY) &&
+        (0.00001...1).contains(sizeX) && (0.00001...1).contains(sizeY)
+    }
+    func rect(width:Int,height:Int)->CGRect?{
+        guard valid,(1...20000).contains(width),(1...20000).contains(height)else{return nil}
+        var x:Int32=0,y:Int32=0,w:Int32=0,h:Int32=0
+        guard ar_crop_rect(Int32(width),Int32(height),Float(centerX),Float(centerY),Float(sizeX),Float(sizeY),
+            &x,&y,&w,&h)==0 else{return nil}
+        return CGRect(x:Int(x),y:Int(y),width:Int(w),height:Int(h))
+    }
+}
+
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -248,6 +304,8 @@ struct Recipe: Equatable, Codable, Sendable {
     var autoExposure = true
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
     var frame:FilmFrame? = nil
+    // Source-specific crop; looks without this field remain unchanged.
+    var crop:NativeCrop? = nil
     // Optional for backwards compatibility with saved v1 looks/projects.
     var rawImport:RawImportSettings? = nil
     var rawSettings:RawImportSettings { rawImport ?? .standard }
@@ -260,6 +318,10 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.camera_highlights=Float(highlights);opts.camera_shadows=Float(shadows)
         opts.camera_whites=Float(whites);opts.camera_blacks=Float(blacks)
         opts.frame_fog=Float(frame?.fog ?? 0);opts.frame_leaks=Float(frame?.leaks ?? 0)
+        if let crop {
+            opts.crop_active=1;opts.crop_center_x=Float(crop.centerX);opts.crop_center_y=Float(crop.centerY)
+            opts.crop_size_x=Float(crop.sizeX);opts.crop_size_y=Float(crop.sizeY)
+        }
         return film.withCString { film in
             opts.film_id=film
             return paperID.withCString{paper in
@@ -348,14 +410,14 @@ actor NativeRenderer {
     }
 
     nonisolated func decodeRaw(_ file:RawDocument,preview:Bool,pixelCeiling:Int,
-                               settings:RawImportSettings = .standard) async throws -> NativeRaw {
+                               settings:RawImportSettings = .standard,crop:NativeCrop?=nil) async throws -> NativeRaw {
         let flag=CancellationFlag()
         return try await withTaskCancellationHandler(operation:{
             try Task.checkCancellation()
-            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,settings:settings,flag:flag)
+            return try await self.decodeRawNow(file,preview:preview,pixelCeiling:pixelCeiling,settings:settings,crop:crop,flag:flag)
         },onCancel:{flag.stop()})
     }
-    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,settings:RawImportSettings,
+    private func decodeRawNow(_ file:RawDocument,preview:Bool,pixelCeiling:Int,settings:RawImportSettings,crop:NativeCrop?,
                               flag:CancellationFlag) throws -> NativeRaw {
         guard settings.valid else{throw StudioError.native("RAW 白平衡参数超出安全范围。")}
         guard ar_raw_available()==1 else{throw StudioError.native("此构建未包含 RAW 解码器。")}
@@ -385,6 +447,10 @@ actor NativeRenderer {
         opts.edge_ceiling=preview ? 1700:9000;opts.admitted_bytes=budget
         let balance=settings.decodeKey
         opts.white_balance=Int32(balance.mode.rawValue);opts.temperature_k=balance.temperature;opts.tint=balance.tint
+        if let crop {
+            guard crop.valid else{throw StudioError.invalidImage}
+            opts.crop_active=1;opts.crop_size_x=Float(crop.sizeX);opts.crop_size_y=Float(crop.sizeY)
+        }
         var info=ARRawInfo();var raw:OpaquePointer?
         let rc=ar_decode_raw_fd(source,scratch,&opts,flag.pointer,&info,&raw)
         if rc==7{throw CancellationError()}
@@ -394,15 +460,18 @@ actor NativeRenderer {
         return NativeRaw(raw,info:info)
     }
 
-    nonisolated func reference(_ raw:NativeRaw) async throws -> Raster {
+    nonisolated func reference(_ raw:NativeRaw,crop:NativeCrop?=nil) async throws -> Raster {
         let flag=CancellationFlag()
         return try await withTaskCancellationHandler(operation:{
-            try Task.checkCancellation();return try await self.referenceNow(raw,flag:flag)
+            try Task.checkCancellation();return try await self.referenceNow(raw,crop:crop,flag:flag)
         },onCancel:{flag.stop()})
     }
-    private func referenceNow(_ raw:NativeRaw,flag:CancellationFlag)throws->Raster{
+    private func referenceNow(_ raw:NativeRaw,crop:NativeCrop?,flag:CancellationFlag)throws->Raster{
         var result=ARImage();defer{ar_image_free(&result)}
-        let rc=ar_linear_raw_reference(raw.pointer,flag.pointer,&result)
+        var geometry=Recipe();geometry.crop=crop
+        let rc=geometry.withNativeOptions{opts in
+            ar_linear_raw_reference_crop(raw.pointer,&opts,flag.pointer,&result)
+        }
         if rc==7{throw CancellationError()}
         guard rc==0 else{throw StudioError.native(String(cString:ar_last_error()))}
         return try Raster.takeNative(&result)

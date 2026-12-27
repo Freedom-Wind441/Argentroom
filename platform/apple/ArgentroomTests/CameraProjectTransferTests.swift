@@ -41,6 +41,9 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(updated.foreignRecipe,saved.foreignRecipe)
         XCTAssertEqual(try Data(contentsOf:manifestFile),transfer.manifest)
         XCTAssertEqual(try fresh.reopen(saved.id).0.recipe,edited)
+        let untouched=try fresh.prepareOriginalAndroidPackage(saved.id)
+        XCTAssertEqual(try Data(contentsOf:untouched.url),sourceData,
+            "Copying the original foreign package after native edits restores the exact untouched container")
         XCTAssertEqual(try Data(contentsOf:fixture),sourceData)
         let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
         let renderer=try NativeRenderer(directory:assets)

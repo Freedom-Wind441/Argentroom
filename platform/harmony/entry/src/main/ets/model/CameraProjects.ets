@@ -79,6 +79,8 @@ export class CameraProjects {
   constructor(filesDir: string) { this.root=filesDir+'/portable-projects'; }
   async importURI(uri: string): Promise<PortableCameraDocument> {
     if (!fileIo.accessSync(this.root)) { fileIo.mkdirSync(this.root,true); }
+    const count=(await fileIo.listFile(this.root)).filter((name:string)=>validID(name)).length;
+    if (count>=96) { throw new Error('工程库已达 96 项上限'); }
     const id=util.generateRandomUUID();
     const transient=this.root+'/'+id+'.part', destination=this.root+'/'+id;
     fileIo.mkdirSync(transient);
@@ -161,6 +163,56 @@ export class CameraProjects {
       throw new Error('原片校验失败，未覆盖');
     }
     return { path:path, manifest:projection, id:id };
+  }
+  async exportOriginal(id: string,uri: string): Promise<void> {
+    const project=await this.reopen(id);
+    const file=this.root+'/'+id+'/original.json';
+    const size=fileIo.statSync(file).size;
+    const manifestFile=fileIo.openSync(file,fileIo.OpenMode.READ_ONLY);
+    let manifest: Uint8Array;
+    try { manifest=await exact(manifestFile.fd,size); } finally { fileIo.closeSync(manifestFile); }
+    const expected=native.inspectProject(manifest.buffer);
+    if (expected.sourceSha256!==project.manifest.sourceSha256 || expected.sourceBytes!==project.manifest.sourceBytes) {
+      throw new Error('工程在读取期间发生变化');
+    }
+    const prefix=new Uint8Array(12);
+    for (let i=0;i<8;i++) { prefix[i]=marker[i]; }
+    new DataView(prefix.buffer).setUint32(8,manifest.length,false);
+    const body=cryptoFramework.createMd('SHA256'), original=cryptoFramework.createMd('SHA256');
+    await body.update({data:prefix});await body.update({data:manifest});
+    const src=fileIo.openSync(project.path,fileIo.OpenMode.READ_ONLY);
+    let footer: Uint8Array;
+    try {
+      // The system save picker supplied this exact user-authorised URI.
+      const out=fileIo.openSync(uri,fileIo.OpenMode.WRITE_ONLY|fileIo.OpenMode.TRUNC);
+      try {
+        writeAll(out.fd,prefix);writeAll(out.fd,manifest);
+        let left=expected.sourceBytes;
+        while (left>0) {
+          const bytes=await exact(src.fd,Math.min(65536,left));
+          await body.update({data:bytes});await original.update({data:bytes});
+          writeAll(out.fd,bytes);left-=bytes.length;
+        }
+        const end=new ArrayBuffer(1);
+        if ((await fileIo.read(src.fd,end))!==0 || hex((await original.digest()).data)!==expected.sourceSha256) {
+          throw new Error('工程原片校验失败');
+        }
+        footer=(await body.digest()).data;
+        writeAll(out.fd,footer);fileIo.fsyncSync(out.fd);
+      } finally { fileIo.closeSync(out); }
+    } finally { fileIo.closeSync(src); }
+    const check=fileIo.openSync(uri,fileIo.OpenMode.READ_ONLY);
+    const verify=cryptoFramework.createMd('SHA256');
+    try {
+      let left=12+manifest.length+expected.sourceBytes;
+      while (left>0) {
+        const chunk=await exact(check.fd,Math.min(65536,left));
+        await verify.update({data:chunk});left-=chunk.length;
+      }
+      const actualFooter=await exact(check.fd,32),end=new ArrayBuffer(1);
+      if (hex((await verify.digest()).data)!==hex(footer!) || hex(actualFooter)!==hex(footer!) ||
+          (await fileIo.read(check.fd,end))!==0) { throw new Error('工程副本不完整'); }
+    } finally { fileIo.closeSync(check); }
   }
   async list(): Promise<PortableCameraEntry[]> {
     if (!fileIo.accessSync(this.root)) { return []; }

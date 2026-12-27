@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import SwiftUI
+import UIKit
 
 struct StudioProjectsSheet:View {
     @ObservedObject var studio:StudioModel
@@ -9,6 +10,7 @@ struct StudioProjectsSheet:View {
     @State private var name=""
     @State private var deleteProject:StudioProject?
     @State private var savedPulse=0
+    @State private var originalPackage:OriginalCameraPackage?
     private let accent=Color(red:0.96,green:0.71,blue:0.39)
     private var canSave:Bool {
         studio.canSaveProject && !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
@@ -32,6 +34,11 @@ struct StudioProjectsSheet:View {
                         if let active=studio.activeProject {
                             if let foreign=active.foreignRecipe{
                                 Text(foreign.compatibility).font(.footnote).foregroundStyle(.secondary)
+                                Button("复制原 Android 工程",systemImage:"square.and.arrow.up"){
+                                    Task{originalPackage=await studio.originalAndroidPackage(active.id)}
+                                }.disabled(studio.projectBusy)
+                                Text("原始 Android 配方和原片逐字节保留。这里复制的是导入时的工程，不包含之后在本机的调整。")
+                                    .font(.caption2).foregroundStyle(.secondary)
                             }
                             Label("正在编辑「\(active.name)」",systemImage:"circle.dotted")
                                 .font(.caption.weight(.medium)).foregroundStyle(accent)
@@ -96,6 +103,13 @@ struct StudioProjectsSheet:View {
                             }.buttonStyle(.plain).disabled(studio.projectBusy)
                               .accessibilityIdentifier("studio-project."+project.id.uuidString)
                               .accessibilityAction(named:Text("删除工程")){deleteProject=project}
+                              .contextMenu{
+                                  if project.foreignRecipe != nil{
+                                      Button("复制原 Android 工程",systemImage:"square.and.arrow.up"){
+                                          Task{originalPackage=await studio.originalAndroidPackage(project.id)}
+                                      }
+                                  }
+                              }
                               .swipeActions(edge:.trailing,allowsFullSwipe:false){
                                   Button("删除",systemImage:"trash",role:.destructive){deleteProject=project}
                               }
@@ -117,6 +131,9 @@ struct StudioProjectsSheet:View {
                     Text("这不会删除相册或相机原片。只有没有其他工程引用的应用内副本才会清理。")
                 }
         }.tint(accent)
+            .sheet(item:$originalPackage){package in
+                OriginalCameraPackageShare(package:package)
+            }
             .task {
                 if name.isEmpty{name=studio.activeProject?.name ?? ""}
                 await studio.refreshProjects()
@@ -130,4 +147,17 @@ struct StudioProjectsSheet:View {
             }
         }
     }
+}
+
+
+// System share sheet / Save to Files. Holding the package in the completion
+// closure keeps the protected temp file alive until the activity finishes.
+private struct OriginalCameraPackageShare:UIViewControllerRepresentable {
+    let package:OriginalCameraPackage
+    func makeUIViewController(context:Context)->UIActivityViewController{
+        let controller=UIActivityViewController(activityItems:[package.url],applicationActivities:nil)
+        controller.completionWithItemsHandler={ [package] _,_,_,_ in _=package }
+        return controller
+    }
+    func updateUIViewController(_ controller:UIActivityViewController,context:Context){}
 }

@@ -46,6 +46,12 @@ struct Index {
   @State private rawTint: number = 1;
   private rawBalanceLabels: SelectOption[] = [{value:'随拍摄'},{value:'日光'},{value:'钨丝灯'},
     {value:'自定义'},{value:'室内 DNG 标定 · 实验'}];
+  @State private cropActive: boolean = false;
+  @State private cropCenterX: number = 0.5;
+  @State private cropCenterY: number = 0.5;
+  @State private cropSizeX: number = 0.7;
+  @State private cropSizeY: number = 0.5;
+  private referenceKey: string = '';
   @State private frameFormat: string = '';
   @State private frameFog: number = 0;
   @State private frameLeaks: number = 0;
@@ -107,7 +113,9 @@ struct Index {
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
       headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure,
       rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
-      frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks };
+      frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks,
+      cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
+      cropSizeX:this.cropSizeX,cropSizeY:this.cropSizeY };
   }
   private async open(kind: number, savedID: string = ''): Promise<void> {
     if (!this.active || !this.ready || this.exporting || this.importing || !this.studio) { return; }
@@ -137,6 +145,7 @@ struct Index {
       this.original = undefined; this.developed = undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
+      this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';
       if (doc.portable) {
         const r=doc.portable.recipe;
         this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
@@ -144,6 +153,8 @@ struct Index {
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
         this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
         this.frameFormat=r.frameFormat ?? '';this.frameFog=r.frameFog ?? 0;this.frameLeaks=r.frameLeaks ?? 0;
+        this.cropActive=r.cropActive??false;this.cropCenterX=r.cropCenterX??0.5;this.cropCenterY=r.cropCenterY??0.5;
+        this.cropSizeX=r.cropActive?r.cropSizeX??0.7:0.7;this.cropSizeY=r.cropActive?r.cropSizeY??0.5:0.5;
       }
       this.receipt = '原片 SHA-256 ' + doc.sha256.substring(0, 12);
       this.status = doc.raw ? 'LibRaw · 原始传感器解码' : '系统色彩管理 · SDR 解码';
@@ -153,7 +164,7 @@ struct Index {
         if (!this.active || token !== this.revision) { return; }
         const preview = await service.toPixel(raster);
         if (!this.active || token !== this.revision) { await preview.release(); return; }
-        this.pixels = raster; this.original = preview;
+        this.pixels = raster; this.original = preview;this.referenceKey='full';
         const space = raster.encoding === 2 ? 'JPEG Display P3' : raster.encoding === 3 ? 'JPEG Adobe RGB' :
           raster.encoding === 1 ? 'JPEG sRGB' : 'SDR sRGB';
         this.receipt = space + ' · 原片 SHA-256 ' + doc.sha256.substring(0, 12);
@@ -188,6 +199,20 @@ struct Index {
       if (this.active && lifetime === this.lifecycle) { this.status = '原片保存失败：' + String(e); }
     } finally {
       if (this.active && lifetime === this.lifecycle) { this.importing = false; }
+    }
+  }
+  private async copyPortableOriginal(): Promise<void> {
+    const service=this.studio;const doc=this.document;const lifetime=this.lifecycle;
+    if (!this.active || !service || !doc?.portableID || this.exporting || this.importing) { return; }
+    this.importing=true;
+    try {
+      if (await service.copyOriginalProject(doc) && this.active && lifetime===this.lifecycle) {
+        this.status='原 Android 工程已校验保存（不含本机后续调整）';
+      }
+    } catch(e) {
+      if (this.active && lifetime===this.lifecycle) { this.status='工程副本未完成：'+String(e); }
+    } finally {
+      if (this.active && lifetime===this.lifecycle) { this.importing=false; }
     }
   }
   private currentFilm(): Film | undefined {
@@ -241,17 +266,19 @@ struct Index {
     let output: image.PixelMap | undefined;
     let reference: image.PixelMap | undefined;
     try {
-      const needReference = doc.raw && this.original === undefined;
+      const refKey=this.cropActive?'crop:'+this.cropCenterX+':'+this.cropCenterY+':'+this.cropSizeX+':'+this.cropSizeY+
+        ':'+this.rawWhiteBalance+':'+this.rawTemperature+':'+this.rawTint:'full';
+      const needReference=this.original===undefined||this.referenceKey!==refKey;
       const r = await service.render(doc, this.pixels, true, 2_000_000, this.recipe(), needReference);
       if (!this.active || token !== this.revision) { return; }
       output = await service.toPixel({ rgba: r.rgba, width: r.width, height: r.height });
       if (!this.active || token !== this.revision) { return; }
       if (needReference && r.reference.byteLength > 0) {
-        reference = await service.toPixel({ rgba: r.reference, width: r.refWidth, height: r.refHeight });
+        reference = await service.toPixel({ rgba:r.reference,width:r.refWidth,height:r.refHeight,encoding:r.referenceEncoding });
       }
       if (!this.active || token !== this.revision) { return; }
       this.developed = output; output = undefined;
-      if (reference) { this.original = reference; reference = undefined; }
+      if (reference) { this.original = reference;reference=undefined;this.referenceKey=refKey; }
       if (doc.raw) {
         this.receipt = 'RAW ' + r.effectiveBits + 'bit → ' + r.processedBits + 'bit · SHA-256 ' + doc.sha256.substring(0, 12);
       }
@@ -373,7 +400,11 @@ struct Index {
         }.width('100%')
         if (this.sourceName.length > 0) { Text(this.sourceName).fontSize(11).fontColor('#BBB5AB').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }); }
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
-        if (this.document?.portableNote) { Text(this.document?.portableNote ?? '').fontSize(11).fontColor(this.accent).maxLines(3); }
+        if (this.document?.portableNote) {
+          Text(this.document?.portableNote ?? '').fontSize(11).fontColor(this.accent).maxLines(3);
+          Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
+            .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
+        }
         if (this.document) {
           Button('保存原片副本').fontSize(12).height(36).backgroundColor('#35302B')
             .enabled(!this.exporting && !this.importing).onClick(() => this.saveOriginal())
@@ -458,6 +489,20 @@ struct Index {
           Text('显影参数').fontSize(17).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
           Blank()
           Text('DEVELOP').fontSize(10).fontColor(this.accent).letterSpacing(2)
+        }
+        Row() {
+          Text('非破坏式裁切').fontSize(15).fontColor('#F4F0EA')
+          Blank()
+          Toggle({type:ToggleType.Switch,isOn:this.cropActive}).selectedColor(this.accent)
+            .onChange((v:boolean)=>{this.cropActive=v;this.schedule();})
+        }
+        if (this.cropActive) {
+          this.Dial('横向中心',this.cropCenterX,0,1,(v:number)=>{this.cropCenterX=v;})
+          this.Dial('纵向中心',this.cropCenterY,0,1,(v:number)=>{this.cropCenterY=v;})
+          this.Dial('横向范围',this.cropSizeX,0.001,1,(v:number)=>{this.cropSizeX=v;})
+          this.Dial('纵向范围',this.cropSizeY,0.001,1,(v:number)=>{this.cropSizeY=v;})
+          Text('完整场景测光后裁切，深裁提高真实代理取样，不插值。RAW输入参考包含当前校准。')
+            .fontSize(12).fontColor('#AAA49B')
         }
         if (this.isRaw) {
           Row() {

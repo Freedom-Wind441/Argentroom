@@ -135,8 +135,20 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
         out.raw_temperature=num(child(raw,"temperature"),6504,1000,12000);
         out.raw_tint=num(child(raw,"tint"),1,0.2,1.8);
         const auto& input=object(recipe,"input");
-        out.has_unmapped_geometry=out.rotation!=0||boolean(child(input,"crop"),false)||
-               num(child(input,"straighten"),0,-180,180)!=0;
+        const auto straighten=num(child(input,"straighten"),0,-180,180);
+        out.has_unmapped_geometry=out.rotation!=0||straighten!=0;
+        if(boolean(child(input,"crop"),false)){
+            auto& center=input.at("cropCenter");auto& size=input.at("cropSize");
+            require(center.is_array()&&center.array.size()==2&&size.is_array()&&size.array.size()==2);
+            const double cx=num(center.array[0].get(),.5,0,1),cy=num(center.array[1].get(),.5,0,1);
+            const double sx=num(size.array[0].get(),1,0.00001,1),sy=num(size.array[1].get(),1,0.00001,1);
+            // Rotation and non-right-angle straighten establish the crop's
+            // actual coordinate system. Never apply it in the wrong space.
+            if(!out.has_unmapped_geometry){
+                out.crop_active=1;out.crop_center_x=cx;out.crop_center_y=cy;
+                out.crop_size_x=sx;out.crop_size_y=sy;
+            }
+        }
         if(const auto masks=child(recipe,"masks")){
             require(masks->is_object()||masks->is_array());
             if(masks->is_object()){

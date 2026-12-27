@@ -53,6 +53,9 @@ final class CameraProjectTransfer:@unchecked Sendable {
             if isRaw,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
                 r.rawImport=RawImportSettings(mode:mode,temperature:info.raw_temperature,tint:info.raw_tint)
             }
+            if info.crop_active != 0 {
+                r.crop=NativeCrop(centerX:info.crop_center_x,centerY:info.crop_center_y,sizeX:info.crop_size_x,sizeY:info.crop_size_y)
+            }
             if let format=FilmFrameFormat(rawValue:Self.string(info.frame_format)){
                 r.frame=FilmFrame(format:format,fog:info.frame_fog,leaks:info.frame_leaks)
             }
@@ -73,7 +76,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
     static func read(_ access:ProviderFileRead)throws->CameraProjectTransfer{
         try access.coordinated{url in try read(url)}
     }
-    private static func exact(_ file:FileHandle,_ count:Int)throws->Data{
+    static func exact(_ file:FileHandle,_ count:Int)throws->Data{
         var data=Data();data.reserveCapacity(count)
         while data.count<count {
             try Task.checkCancellation()
@@ -145,5 +148,66 @@ final class CameraProjectTransfer:@unchecked Sendable {
         let data=try Data(contentsOf:source)
         guard data.count==bytes,Self.hex(SHA256.hash(data:data))==hash else{throw StudioProjectFailure.changed}
         return .photo(data,name:name)
+    }
+}
+
+/// A prepared transport copy, separate from the private project store. The
+/// sharing controller keeps this owner alive until the system finishes.
+final class OriginalCameraPackage:Identifiable,@unchecked Sendable {
+    let id=UUID()
+    let url:URL
+    private let directory:URL
+    private init(url:URL,directory:URL){self.url=url;self.directory=directory}
+    deinit{try? FileManager.default.removeItem(at:directory)}
+    static func make(manifest:Data,source:URL)throws->OriginalCameraPackage{
+        let info=try CameraProjectTransfer.projection(manifest)
+        let (sourceHash,count,_)=try CameraProjectTransfer.sourceIdentity(manifest)
+        guard manifest.count<=CameraProjectTransfer.headerLimit,count>0 else{throw StudioProjectFailure.invalid}
+        let base=FileManager.default.temporaryDirectory.appendingPathComponent("Argentroom-Share",isDirectory:true)
+        let directory=base.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        var keep=false
+        defer{if !keep{try? FileManager.default.removeItem(at:directory)}}
+        let space=try directory.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey,.volumeAvailableCapacityKey])
+        if let available=space.volumeAvailableCapacityForImportantUsage ?? space.volumeAvailableCapacity.map({Int64($0)}),
+            available<Int64(count)+Int64(manifest.count)+64*1024*1024{throw StudioProjectFailure.capacity}
+        let sourceName=withUnsafeBytes(of:info.source_name){String(decoding:$0.prefix(while:{$0 != 0}),as:UTF8.self)}
+        let label=(sourceName as NSString).deletingPathExtension+".argentroom"
+        let destination=directory.appendingPathComponent(label)
+        guard FileManager.default.createFile(atPath:destination.path,contents:nil) else{throw StudioProjectFailure.unavailable}
+        let input=try FileHandle(forReadingFrom:source);defer{try? input.close()}
+        let output=try FileHandle(forWritingTo:destination)
+        var closed=false;defer{if !closed{try? output.close()}}
+        var prefix=CameraProjectTransfer.magic
+        var length=UInt32(manifest.count).bigEndian
+        withUnsafeBytes(of:&length){prefix.append(contentsOf:$0)}
+        var body=SHA256(),raw=SHA256()
+        body.update(data:prefix);body.update(data:manifest)
+        try output.write(contentsOf:prefix);try output.write(contentsOf:manifest)
+        var total=0
+        while let data=try input.read(upToCount:65_536),!data.isEmpty{
+            try Task.checkCancellation()
+            total+=data.count
+            guard total<=count else{throw StudioProjectFailure.changed}
+            raw.update(data:data);body.update(data:data);try output.write(contentsOf:data)
+        }
+        guard total==count,raw.finalize().map({String(format:"%02x",$0)}).joined()==sourceHash
+        else{throw StudioProjectFailure.changed}
+        // Footer contains the digest of the exact original prefix, manifest
+        // bytes and source. Re-read the written package and verify both body
+        // digest and EOF before handing it to the native share sheet.
+        let footer=Data(body.finalize())
+        try output.write(contentsOf:footer);try output.synchronize();try output.close();closed=true
+        let verify=try FileHandle(forReadingFrom:destination);defer{try? verify.close()}
+        var actual=SHA256(),left=12+manifest.count+count
+        while left>0 {
+            try Task.checkCancellation()
+            guard let chunk=try verify.read(upToCount:min(65_536,left)),!chunk.isEmpty
+            else{throw StudioProjectFailure.changed}
+            actual.update(data:chunk);left-=chunk.count
+        }
+        guard Data(actual.finalize())==footer,try CameraProjectTransfer.exact(verify,32)==footer,
+              (try verify.read(upToCount:1))?.isEmpty != false else{throw StudioProjectFailure.changed}
+        keep=true;return OriginalCameraPackage(url:destination,directory:directory)
     }
 }

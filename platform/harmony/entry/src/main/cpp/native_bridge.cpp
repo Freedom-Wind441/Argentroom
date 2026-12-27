@@ -39,6 +39,7 @@ struct Session {
     Engine engine;
     std::string loadedAssets,cachedPath;
     int cachedCap=0;
+    bool cachedCrop=false;float cachedCropX=0,cachedCropY=0;
     RawBalance cachedBalance;
     Raw preview;
     ARRawInfo previewInfo{};
@@ -104,6 +105,18 @@ void recipe(napi_env e,napi_value v,Task& t){
             if(t.balance.mode!=3){t.balance.kelvin=6504.0;t.balance.tint=1.0;}
         }
     }
+    bool hasCrop=false;AR_NAPI(napi_has_named_property(e,v,"cropActive",&hasCrop));
+    if(hasCrop&&boolean(e,prop(e,v,"cropActive"))){
+        t.options.crop_active=1;
+        t.options.crop_center_x=float(num(e,prop(e,v,"cropCenterX")));
+        t.options.crop_center_y=float(num(e,prop(e,v,"cropCenterY")));
+        t.options.crop_size_x=float(num(e,prop(e,v,"cropSizeX")));
+        t.options.crop_size_y=float(num(e,prop(e,v,"cropSizeY")));
+        int x,y,w,h;
+        if(ar_crop_rect(20000,20000,t.options.crop_center_x,t.options.crop_center_y,
+             t.options.crop_size_x,t.options.crop_size_y,&x,&y,&w,&h))
+            throw std::runtime_error("invalid crop");
+    }
     bool hasFrame=false;AR_NAPI(napi_has_named_property(e,v,"frameFormat",&hasFrame));
     if(hasFrame){
         t.frame=str(e,prop(e,v,"frameFormat"),true);
@@ -140,9 +153,23 @@ void execute(napi_env,void* data){
                     &t.options,t.cancel.get(),&t.output)
                 : ar_render(state.engine.get(),t.rgba.data(),t.rgba.size(),t.w,t.h,&t.options,t.cancel.get(),&t.output);
             t.info.width=t.w;t.info.height=t.h;
+            if(!rc&&t.includeReference){
+                int x=0,y=0,w=t.w,h=t.h;
+                if(t.options.crop_active&&ar_crop_rect(t.w,t.h,t.options.crop_center_x,t.options.crop_center_y,
+                        t.options.crop_size_x,t.options.crop_size_y,&x,&y,&w,&h)){
+                    t.error="invalid reference crop";return;
+                }
+                size_t n=size_t(w)*h*4;
+                auto* data=static_cast<uint8_t*>(std::malloc(n));
+                if(!data){t.error="reference allocation failed";return;}
+                t.reference=ARImage{data,w,h,n};
+                for(int row=0;row<h;++row)std::memcpy(data+size_t(row)*w*4,
+                   t.rgba.data()+(size_t(row+y)*t.w+x)*4,size_t(w)*4);
+            }
         }else{
             Raw decoded;
-            if(t.proxy&&state.preview&&state.cachedPath==t.path&&state.cachedCap==t.cap&&state.cachedBalance==t.balance){
+            if(t.proxy&&state.preview&&state.cachedPath==t.path&&state.cachedCap==t.cap&&state.cachedBalance==t.balance&&
+                state.cachedCrop==(t.options.crop_active!=0)&&state.cachedCropX==t.options.crop_size_x&&state.cachedCropY==t.options.crop_size_y){
                 decoded=state.preview;t.info=state.previewInfo;
             }else{
                 if(t.proxy){state.preview.reset();state.cachedPath.clear();}
@@ -155,14 +182,16 @@ void execute(napi_env,void* data){
                 options.preview=t.proxy;options.pixel_ceiling=t.cap;
                 options.edge_ceiling=t.proxy?1700:9000;options.admitted_bytes=t.budget;
                 options.white_balance=t.balance.mode;options.temperature_k=t.balance.kelvin;options.tint=t.balance.tint;
+                options.crop_active=t.options.crop_active;options.crop_size_x=t.options.crop_size_x;options.crop_size_y=t.options.crop_size_y;
                 ARLinearRaw* p=nullptr;
                 rc=ar_decode_raw_fd(source.fd,scratch.fd,&options,t.cancel.get(),&t.info,&p);
                 if(rc){t.error=ar_last_error();return;}
                 decoded=Raw(p,ar_linear_raw_destroy);
-                if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.cachedBalance=t.balance;state.previewInfo=t.info;}
+                if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.cachedBalance=t.balance;state.cachedCrop=t.options.crop_active!=0;
+                    state.cachedCropX=t.options.crop_size_x;state.cachedCropY=t.options.crop_size_y;state.previewInfo=t.info;}
             }
             rc=ar_render_linear_raw(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
-            if(!rc&&t.proxy&&t.includeReference)rc=ar_linear_raw_reference(decoded.get(),t.cancel.get(),&t.reference);
+            if(!rc&&t.proxy&&t.includeReference)rc=ar_linear_raw_reference_crop(decoded.get(),&t.options,t.cancel.get(),&t.reference);
         }
         if(rc){t.error=ar_last_error();return;}
         t.success=true;
@@ -195,6 +224,7 @@ void complete(napi_env e,napi_status status,void* data){
             setBytes(e,result,"rgba",t->output);setBytes(e,result,"reference",t->reference);
             setInt(e,result,"width",t->output.width);setInt(e,result,"height",t->output.height);
             setInt(e,result,"refWidth",t->reference.width);setInt(e,result,"refHeight",t->reference.height);
+            setInt(e,result,"referenceEncoding",t->raw?0:t->encoding);
             setInt(e,result,"sourceWidth",t->info.width);setInt(e,result,"sourceHeight",t->info.height);
             setInt(e,result,"effectiveBits",t->info.effective_bits);setInt(e,result,"processedBits",t->info.processed_bits);
             setBool(e,result,"proxy",t->proxy);AR_NAPI(napi_resolve_deferred(e,t->deferred,result));
@@ -248,13 +278,14 @@ napi_value releasePreview(napi_env e,napi_callback_info){
 }
 napi_value rgba(napi_env e,napi_callback_info info){
     try{
-        size_t n=5;napi_value a[5];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
-        if(n!=4&&n!=5)throw std::runtime_error("expected RGBA, width, height, recipe and optional colour encoding");
+        size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n<4||n>6)throw std::runtime_error("expected RGBA, width, height, recipe, colour encoding and optional reference flag");
         auto t=std::make_unique<Task>();t->w=integer(e,a[1],1,16000);t->h=integer(e,a[2],1,16000);
         size_t length=0;void* buffer=nullptr;AR_NAPI(napi_get_arraybuffer_info(e,a[0],&buffer,&length));
         if(uint64_t(t->w)*t->h>24'000'000||uint64_t(t->w)*t->h*4!=length)throw std::runtime_error("invalid RGBA geometry");
         const auto* p=static_cast<const uint8_t*>(buffer);t->rgba.assign(p,p+length);
-        if(n==5)t->encoding=integer(e,a[4],0,3);
+        if(n>=5)t->encoding=integer(e,a[4],0,3);
+        t->includeReference=n==6?boolean(e,a[5]):false;
         recipe(e,a[3],*t);return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }
@@ -303,7 +334,22 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
         setNumber(look,"frameFog",info.frame_fog);setNumber(look,"frameLeaks",info.frame_leaks);
+        setBool(e,look,"cropActive",info.crop_active!=0);setNumber(look,"cropCenterX",info.crop_center_x);
+        setNumber(look,"cropCenterY",info.crop_center_y);setNumber(look,"cropSizeX",info.crop_size_x);setNumber(look,"cropSizeY",info.crop_size_y);
+
         AR_NAPI(napi_set_named_property(e,result,"recipe",look));return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
+napi_value cropRect(napi_env e,napi_callback_info call){
+    try{
+        size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
+        if(n!=6)throw std::runtime_error("expected crop source dimensions and normalized geometry");
+        int x,y,w,h;
+        if(ar_crop_rect(integer(e,a[0],1,20000),integer(e,a[1],1,20000),
+            float(num(e,a[2])),float(num(e,a[3])),float(num(e,a[4])),float(num(e,a[5])),&x,&y,&w,&h))
+            throw std::runtime_error("crop geometry has no source samples");
+        napi_value o;AR_NAPI(napi_create_object(e,&o));
+        setInt(e,o,"x",x);setInt(e,o,"y",y);setInt(e,o,"width",w);setInt(e,o,"height",h);return o;
     }catch(const std::exception& err){return error(e,err);}
 }
 napi_value registerModule(napi_env e,napi_value exports){
@@ -313,7 +359,8 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"releasePreview",nullptr,releasePreview,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRgba",nullptr,rgba,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
-        {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr}};
+        {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr}};
     napi_define_properties(e,exports,sizeof(desc)/sizeof(desc[0]),desc);return exports;
 }
 }
