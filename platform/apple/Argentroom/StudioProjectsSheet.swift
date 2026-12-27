@@ -39,6 +39,12 @@ struct StudioProjectsSheet:View {
                                 }.disabled(studio.projectBusy)
                                 Text("原始 Android 配方和原片逐字节保留。这里复制的是导入时的工程，不包含之后在本机的调整。")
                                     .font(.caption2).foregroundStyle(.secondary)
+                                Button("传回 Android · 新显影版本",systemImage:"arrow.up.doc"){
+                                    Task{originalPackage=await studio.derivedAndroidPackage(active.id)}
+                                }.disabled(studio.projectBusy)
+                                Text("仅回写兼容的曝光、影调、光晕、颗粒、自定义 RAW 白平衡及构图。胶片、相纸、片边的更换不在当前回写范围；Fast/Exact 是本机模式。原始工程始终独立保留。")
+                                    .font(.caption2).foregroundStyle(.secondary)
+
                             }
                             Label("正在编辑「\(active.name)」",systemImage:"circle.dotted")
                                 .font(.caption.weight(.medium)).foregroundStyle(accent)

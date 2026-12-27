@@ -184,11 +184,16 @@ final class StudioModel: ObservableObject {
         endAdjustment()
         let targetRecipe=recipe,store=projectStore,identity=photoIdentity
         let id=update ? activeProject?.id:nil
+        let foreignParent = !update && activeProject?.foreignRecipe != nil ? activeProject?.id:nil
         projectBusy=true;defer{projectBusy=false}
         do {
             try validateLookRecipe(targetRecipe)
             let result=try await cancellableWork{
-                try store.save(name:name,source:source,recipe:targetRecipe,pixelCeiling:pixelCeiling,updating:id)
+                if let foreignParent,let (manifest,compatibility)=try store.originalForeignManifestForNewVersion(foreignParent){
+                    return try store.save(name:name,source:source,recipe:targetRecipe,pixelCeiling:pixelCeiling,
+                        foreignManifest:manifest,compatibility:compatibility)
+                }
+                return try store.save(name:name,source:source,recipe:targetRecipe,pixelCeiling:pixelCeiling,updating:id)
             }
             if photoIdentity==identity{activeProject=result}
             projects=try await cancellableWork{try store.list()}
@@ -258,6 +263,19 @@ final class StudioModel: ObservableObject {
         let store=projectStore
         do{
             let copy=try await cancellableWork{try store.prepareOriginalAndroidPackage(id)}
+            projectError=nil;return copy
+        }catch is CancellationError{return nil}
+        catch{projectError=error.localizedDescription;return nil}
+    }
+    func derivedAndroidPackage(_ id:UUID)async->OriginalCameraPackage?{
+        guard !projectBusy,!exporting,activeProject?.id==id,
+              let image=uncroppedReference?.cgImage else{return nil}
+        projectBusy=true;defer{projectBusy=false}
+        let store=projectStore,target=recipe,w=image.width,h=image.height
+        do{
+            let copy=try await cancellableWork{
+                try store.prepareDerivedAndroidPackage(id,recipe:target,uprightWidth:w,uprightHeight:h)
+            }
             projectError=nil;return copy
         }catch is CancellationError{return nil}
         catch{projectError=error.localizedDescription;return nil}

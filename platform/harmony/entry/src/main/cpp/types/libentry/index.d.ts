@@ -72,3 +72,5 @@ export interface NativeCropRect {x:number;y:number;width:number;height:number;}
 export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,sy:number)=>NativeCropRect;
 
 export const validateRecipe:(recipe:Recipe)=>boolean;
+
+export const deriveProjectManifest:(manifest:ArrayBuffer,recipe:Recipe,referenceWidth:number,referenceHeight:number)=>ArrayBuffer;

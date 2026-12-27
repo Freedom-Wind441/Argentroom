@@ -464,6 +464,69 @@ napi_value validateRecipe(napi_env e,napi_callback_info call){
         napi_value ok;AR_NAPI(napi_get_boolean(e,true,&ok));return ok;
     }catch(const std::exception& err){return error(e,err);}
 }
+napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
+    try{
+        size_t n=4;napi_value a[4];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
+        if(n!=4)throw std::runtime_error("expected original project manifest, current recipe and actual reference size");
+        void* data=nullptr;size_t length=0;AR_NAPI(napi_get_arraybuffer_info(e,a[0],&data,&length));
+        ARCameraProjectInfo info{};
+        if(ar_camera_project_manifest(static_cast<const uint8_t*>(data),length,&info)||info.recipe_state!=2)
+            throw std::runtime_error("original Android project has no compatible edited recipe");
+        auto target=a[1];Task t;t.raw=info.is_raw!=0;recipe(e,target,t);
+        if(t.film!=info.film_id||t.paper!=info.print_id||t.frame!=info.frame_format||
+           (!t.frame.empty()&&(num(e,prop(e,target,"frameFog"))!=info.frame_fog||
+                                num(e,prop(e,target,"frameLeaks"))!=info.frame_leaks)))
+            throw std::runtime_error("changing film, print stock or border cannot yet be written back");
+        ARProjectEdits edits{};
+        auto change=[&](const char* key,double baseline,uint32_t mask,double& value){
+            const double current=num(e,prop(e,target,key));
+            if(current!=baseline){edits.mask|=mask;value=current;}
+        };
+        change("filmEV",info.film_ev,AR_PROJECT_EDIT_FILM_EV,edits.film_ev);
+        change("paperEV",info.paper_ev,AR_PROJECT_EDIT_PAPER_EV,edits.paper_ev);
+        change("highlights",info.highlights,AR_PROJECT_EDIT_HIGHLIGHTS,edits.highlights);
+        change("shadows",info.shadows,AR_PROJECT_EDIT_SHADOWS,edits.shadows);
+        change("whites",info.whites,AR_PROJECT_EDIT_WHITES,edits.whites);
+        change("blacks",info.blacks,AR_PROJECT_EDIT_BLACKS,edits.blacks);
+        change("halo",info.halation,AR_PROJECT_EDIT_HALATION,edits.halation);
+        change("headroom",info.headroom,AR_PROJECT_EDIT_HEADROOM,edits.headroom);
+        if(t.options.grain!=info.grain){edits.mask|=AR_PROJECT_EDIT_GRAIN;edits.grain=t.options.grain;}
+        if(t.options.auto_exposure!=info.auto_exposure){edits.mask|=AR_PROJECT_EDIT_AUTO_EXPOSURE;edits.auto_exposure=t.options.auto_exposure;}
+        if(t.raw){
+            const int mode=integer(e,prop(e,target,"rawWhiteBalance"),0,4);
+            const double temp=num(e,prop(e,target,"rawTemperature")),tint=num(e,prop(e,target,"rawTint"));
+            if(mode!=info.raw_white_balance||(mode==3&&(temp!=info.raw_temperature||tint!=info.raw_tint))){
+                if(mode!=3)throw std::runtime_error("only explicit custom RAW white balance changes can return to Android");
+                edits.mask|=AR_PROJECT_EDIT_RAW_WB;edits.raw_temperature=temp;edits.raw_tint=tint;
+            }
+        }
+        const bool crop=boolean(e,prop(e,target,"cropActive"));
+        bool cropChanged=crop!=(info.crop_active!=0);
+        if(crop){
+            edits.crop_center_x=num(e,prop(e,target,"cropCenterX"));edits.crop_center_y=num(e,prop(e,target,"cropCenterY"));
+            edits.crop_size_x=num(e,prop(e,target,"cropSizeX"));edits.crop_size_y=num(e,prop(e,target,"cropSizeY"));
+            cropChanged=cropChanged||edits.crop_center_x!=info.crop_center_x||edits.crop_center_y!=info.crop_center_y||
+                edits.crop_size_x!=info.crop_size_x||edits.crop_size_y!=info.crop_size_y;
+        }
+        if(cropChanged){
+            if(info.has_unmapped_geometry||info.has_unmapped_masks||info.has_unmapped_stamp)
+                throw std::runtime_error("original project has unsupported crop-dependent controls");
+            if(crop){
+                int x,y,w,h;
+                if(ar_crop_rect(integer(e,a[2],1,20000),integer(e,a[3],1,20000),
+                    float(edits.crop_center_x),float(edits.crop_center_y),float(edits.crop_size_x),float(edits.crop_size_y),
+                    &x,&y,&w,&h))throw std::runtime_error("crop has no proven source samples");
+            }
+            edits.mask|=AR_PROJECT_EDIT_CROP;edits.crop_active=crop?1:0;
+        }
+        if(!edits.mask)throw std::runtime_error("no supported changed controls; copy original project instead");
+        struct Owned { AREditedManifest v{};~Owned(){ar_camera_project_edited_manifest_free(&v);} } out;
+        if(ar_camera_project_edit_manifest(static_cast<const uint8_t*>(data),length,&edits,&out.v))
+            throw std::runtime_error("changed controls are not compatible with the original Android recipe");
+        napi_value result;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,out.v.length,&dst,&result));
+        std::memcpy(dst,out.v.bytes,out.v.length);return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
 napi_value cropRect(napi_env e,napi_callback_info call){
     try{
         size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
@@ -496,7 +559,8 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr},
-        {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr}
+        {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"deriveProjectManifest",nullptr,deriveProjectManifest,nullptr,nullptr,nullptr,napi_default,nullptr}
 #ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
         ,{"outputStorageStats",nullptr,outputStorageStats,nullptr,nullptr,nullptr,napi_default,nullptr}
 #endif

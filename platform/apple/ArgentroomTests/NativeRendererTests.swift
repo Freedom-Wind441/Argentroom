@@ -9,6 +9,28 @@ final class NativeRendererTests: XCTestCase {
         XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool,true)
         XCTAssertEqual((info["UILaunchScreen"] as? [String:Any])?["UIColorName"] as? String,"LaunchBackground")
     }
+    func testVerifiedOMSystemOrdinaryOriginals()async throws{
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let engine=try NativeRenderer(directory:assets)
+        let files=[
+            ("om1","bf2eef6becc0851e48231617c3e2eac27a2cdb44c75b93035c561d837952c18b"),
+            ("om1ii","d0fe58daf2f0bd749ecb18311e55408f0e7804de8e5e6580e815eae50d834cbd")]
+        for (name,sha) in files{
+            let url=try XCTUnwrap(Bundle(for:Self.self).url(forResource:name,withExtension:"orf",subdirectory:"Fixtures"))
+            let doc=try RawDocument.importFile(url)
+            XCTAssertEqual(doc.sha256,sha)
+            let preview=try await engine.decodeRaw(doc,preview:true,pixelCeiling:500_000)
+            XCTAssertEqual(preview.info.processed_bits,16)
+            let rendered=try await engine.renderRaw(preview,recipe:Recipe())
+            XCTAssertGreaterThan(rendered.width*rendered.height,100_000)
+            let full=try await engine.decodeRaw(doc,preview:false,pixelCeiling:2_000_000)
+            XCTAssertEqual(Set([full.info.width,full.info.height]),Set([Int32(5220),Int32(3912)]))
+            XCTAssertEqual(full.info.processed_bits,16)
+            let result=try await engine.renderRaw(full,recipe:Recipe())
+            XCTAssertLessThanOrEqual(result.width*result.height,2_000_000)
+            XCTAssertGreaterThan(result.width*result.height,1_900_000)
+        }
+    }
     func testDisplayHistogramCountsActualPreviewPixels()throws{
         let source=Raster(pixels:Data([0,0,0,255,255,255,255,255,255,0,0,255,0,255,0,255]),width:2,height:2)
         let h=try XCTUnwrap(source.displayHistogram())

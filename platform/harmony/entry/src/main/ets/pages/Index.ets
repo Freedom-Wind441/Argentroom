@@ -56,6 +56,8 @@ struct Index {
   @State private cropSizeX: number = 0.7;
   @State private cropSizeY: number = 0.5;
   private referenceKey: string = '';
+  private currentReferenceWidth:number=0;
+  private currentReferenceHeight:number=0;
   @State private frameFormat: string = '';
   @State private frameFog: number = 0;
   @State private frameLeaks: number = 0;
@@ -151,7 +153,7 @@ struct Index {
       this.original = undefined; this.developed = undefined;this.histogram=undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
-      this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';
+      this.cropActive=false;this.cropCenterX=0.5;this.cropCenterY=0.5;this.cropSizeX=0.7;this.cropSizeY=0.5;this.referenceKey='';this.currentReferenceWidth=0;this.currentReferenceHeight=0;
       if (requestedRecipe) {
         const r=requestedRecipe;
         this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
@@ -251,6 +253,19 @@ struct Index {
       if (this.active && lifetime===this.lifecycle) { this.importing=false; }
     }
   }
+  private async copyDerivedProject():Promise<void>{
+    const service=this.studio;const doc=this.document;const lifetime=this.lifecycle;
+    if(!this.active||!service||!doc?.portable||this.exporting||this.importing){return;}
+    const recipe=this.recipe(),w=this.currentReferenceWidth,h=this.currentReferenceHeight;
+    this.importing=true;
+    try{
+      if(await service.copyDerivedProject(doc,recipe,w,h)&&this.active&&lifetime===this.lifecycle){
+        this.status='新 Android 显影版本已校验保存 · 原工程未修改';
+      }
+    }catch(e){
+      if(this.active&&lifetime===this.lifecycle){this.status='回写未完成：'+String(e);}
+    }finally{if(this.active&&lifetime===this.lifecycle){this.importing=false;}}
+  }
   private currentFilm(): Film | undefined {
     return this.films.find((stock: Film) => stock.id === this.film);
   }
@@ -315,6 +330,7 @@ struct Index {
       }
       if (!this.active || token !== this.revision) { return; }
       this.developed = output; output = undefined;
+      this.currentReferenceWidth=r.sourceWidth;this.currentReferenceHeight=r.sourceHeight;
       this.histogram=r.histogram;this.histogramIncludesFrame=(target.frameFormat??'').length>0;
       this.drawHistogram();
       if (reference) { this.original = reference;reference=undefined;this.referenceKey=refKey; }
@@ -445,6 +461,11 @@ struct Index {
           if(this.document?.portable){
             Button('复制原 Android 工程').fontSize(12).height(36).backgroundColor('#35302B')
               .enabled(!this.exporting && !this.importing).onClick(()=>this.copyPortableOriginal())
+            Button('传回 Android · 新显影版本').fontSize(12).height(36).backgroundColor('#35302B')
+              .enabled(!this.exporting&&!this.importing).onClick(()=>this.copyDerivedProject())
+            Text('仅回写兼容曝光、影调、光晕、颗粒、自定义 RAW 白平衡和构图；更换胶片/相纸/片边暂不支持。原 Android 工程持续独立保留。')
+              .fontSize(11).fontColor('#AAA49B')
+
           }
         }
         if (this.document) {

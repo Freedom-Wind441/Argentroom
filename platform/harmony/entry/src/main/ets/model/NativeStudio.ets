@@ -289,6 +289,19 @@ export class NativeStudio {
     await this.projects.exportOriginal(id,results[0]);
     return true;
   }
+  async copyDerivedProject(document:Document,recipe:Recipe,width:number,height:number):Promise<boolean>{
+    const id=document.portableID;
+    if(!id||!document.portable){return false;}
+    const prepared=await this.projects.prepareDerived(id,recipe,width,height);
+    if(prepared.project.manifest.sourceSha256!==document.sha256){throw new Error('当前原片不属于原 Android 工程');}
+    const options=new picker.DocumentSaveOptions();
+    options.newFileNames=[document.portable.sourceName.replace(/\.(dng|jpg)$/i,'-derived.argentroom')];
+    const chooser=new picker.DocumentViewPicker(this.context);
+    const results=await chooser.save(options);
+    if(results.length!==1){return false;}
+    await this.projects.exportPrepared(prepared,results[0]);
+    return true;
+  }
   async saveOriginal(document: Document): Promise<boolean> {
     // An explicit system chooser grants write access to exactly one new file.
     // It does not grant broad gallery permission or publish the photo.

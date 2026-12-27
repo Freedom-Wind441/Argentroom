@@ -18,6 +18,9 @@ set(SFRAW_LIBRAW_SOURCE_DIR "" CACHE PATH
 
 set(_SFRAW_LIBRAW_PATCH_DIR "${CMAKE_CURRENT_LIST_DIR}/../patches")
 set(_SFRAW_LIBRAW_PATCHED_TREE_SHA256
+    "7f42e268705a558f000ec6c97cd763b9a2f38f340bac76f4ceb5a1029e0a68a3")
+# The exact former audited tree is admitted only for patch 27 migration.
+set(_SFRAW_LIBRAW_PATCHED_TREE_SHA256_26
     "29be40072fe3b05cba3e7768e4d8cacafbc2c18e5d962a13cbba855ff0b3745d")
 # Exact aggregate shipped by the immediately preceding 25-patch resolver.
 # It is accepted only as a migration source for the lossy-DNG loader patch.
@@ -66,7 +69,8 @@ set(_SFRAW_LIBRAW_PATCHES
     "${_SFRAW_LIBRAW_PATCH_DIR}/0023-record-local-modification-notices.patch"
     "${_SFRAW_LIBRAW_PATCH_DIR}/0024-define-xtrans-negative-index-arithmetic.patch"
     "${_SFRAW_LIBRAW_PATCH_DIR}/0025-define-icc-s15fixed16-conversion.patch"
-    "${_SFRAW_LIBRAW_PATCH_DIR}/0026-harden-lossy-dng-jpeg-loader.patch")
+    "${_SFRAW_LIBRAW_PATCH_DIR}/0026-harden-lossy-dng-jpeg-loader.patch"
+    "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch")
 
 # Multi-config generators can emit a shipping configuration even though
 # CMAKE_BUILD_TYPE is empty. Treat them as shipping-capable and normalize the
@@ -330,6 +334,10 @@ function(sfraw_resolve_libraw out_var)
         "${_SFRAW_LIBRAW_PATCH_DIR}/0026-harden-lossy-dng-jpeg-loader.patch"
         "2a885e77d6a2d509a6975e8a492f70620f84426fdffd6b0c16765d0f9cd8bed2"
         "lossy-DNG JPEG loader hardening patch")
+    _sfraw_verify_file_sha256(
+        "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch"
+        "1e6760e5406a7980e8c24f93b34e00e5ceccd2e635e9382168d59b68e848f1c6"
+        "Olympus terminal lookahead compatibility patch")
 
     sfraw_is_shipping_config(_shipping_config)
     if (_shipping_config)
@@ -390,6 +398,12 @@ function(sfraw_resolve_libraw out_var)
     if (_already_patched)
         message(STATUS "sfraw: existing LibRaw tree matches the audited aggregate")
     else ()
+        _sfraw_tree_has_expected_aggregate(
+            "${_source_dir}" "${_SFRAW_LIBRAW_PATCHED_TREE_SHA256_26}"
+            _is_exact_26_patch_tree)
+        if (_is_exact_26_patch_tree)
+            message(STATUS "sfraw: migrating exact audited 26-patch tree to patch 27")
+        else ()
         _sfraw_tree_has_expected_aggregate(
             "${_source_dir}" "${_SFRAW_LIBRAW_PATCHED_TREE_SHA256_25}"
             _is_exact_25_patch_tree)
@@ -473,6 +487,10 @@ function(sfraw_resolve_libraw out_var)
         _sfraw_apply_patch(
             "${_source_dir}"
             "${_SFRAW_LIBRAW_PATCH_DIR}/0026-harden-lossy-dng-jpeg-loader.patch")
+        endif ()
+        _sfraw_apply_patch(
+            "${_source_dir}"
+            "${_SFRAW_LIBRAW_PATCH_DIR}/0027-preserve-olympus-terminal-lookahead.patch")
     endif ()
 
     file(GLOB_RECURSE _patch_artifacts
@@ -654,6 +672,14 @@ function(sfraw_resolve_libraw out_var)
         "${_source_dir}/src/decoders/olympus14.cpp"
         "oly[.]ValidBits > 16"
         "Olympus 16-bit metadata bound")
+    _sfraw_assert_contains(
+        "${_source_dir}/src/decoders/olympus14.cpp"
+        "padding_bits > bitcount"
+        "Olympus actual source-bit accounting")
+    _sfraw_assert_contains(
+        "${_source_dir}/src/decoders/olympus14.cpp"
+        "bits > bitcount - padding_bits"
+        "Olympus synthetic-lookahead consumption rejection")
     _sfraw_assert_contains(
         "${_source_dir}/src/decoders/pana8.cpp"
         "meta[.]tag40_count != 17 \\|\\| meta[.]tag41_count != 17"

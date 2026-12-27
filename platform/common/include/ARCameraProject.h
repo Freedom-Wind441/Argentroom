@@ -39,6 +39,32 @@ typedef struct {
  * present in the caller's original manifest (not silently reconstructed).
  * Returns 0 for validity; no publication or image decode is performed. */
 int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t length,ARCameraProjectInfo* output);
+/* Explicit, limited reverse mapping of existing Android-origin edited
+ * recipes. Callers MUST already verify the original manifest and source
+ * receipt; this only edits bounded JSON tokens and keeps untouched bytes. */
+enum {
+    AR_PROJECT_EDIT_FILM_EV=1u<<0, AR_PROJECT_EDIT_PAPER_EV=1u<<1,
+    AR_PROJECT_EDIT_HIGHLIGHTS=1u<<2, AR_PROJECT_EDIT_SHADOWS=1u<<3,
+    AR_PROJECT_EDIT_WHITES=1u<<4, AR_PROJECT_EDIT_BLACKS=1u<<5,
+    AR_PROJECT_EDIT_HALATION=1u<<6, AR_PROJECT_EDIT_HEADROOM=1u<<7,
+    AR_PROJECT_EDIT_GRAIN=1u<<8, AR_PROJECT_EDIT_AUTO_EXPOSURE=1u<<9,
+    AR_PROJECT_EDIT_RAW_WB=1u<<10, AR_PROJECT_EDIT_CROP=1u<<11,
+    AR_PROJECT_EDIT_ALL=(1u<<12)-1
+};
+typedef struct {
+    uint32_t mask;
+    double film_ev,paper_ev,highlights,shadows,whites,blacks,halation,headroom;
+    int32_t grain,auto_exposure;
+    double raw_temperature,raw_tint;
+    int32_t crop_active;
+    double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
+} ARProjectEdits;
+typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
+/* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns
+ * returned allocation and must use the paired free. */
+int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,const ARProjectEdits* edits,AREditedManifest* output);
+void ar_camera_project_edited_manifest_free(AREditedManifest* output);
+
 #ifdef __cplusplus
 }
 #endif

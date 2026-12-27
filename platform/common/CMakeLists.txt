@@ -8,11 +8,11 @@ file(GLOB CORE_FILES CONFIGURE_DEPENDS
     "${CORE}/gpu/*.cpp" "${CORE}/kernels/*.cpp" "${CORE}/io/*.cpp"
     "${CORE}/model/*.cpp" "${CORE}/profiles/*.cpp" "${CORE}/runtime/*.cpp"
     "${CORE}/runtime/stages/*.cpp")
-add_library(argentroom_portable STATIC ARBridge.cpp ARCameraProject.cpp "${CORE}/spektra.cpp" ${CORE_FILES})
+add_library(argentroom_portable STATIC ARBridge.cpp ARCameraProject.cpp ARCameraProjectEdits.cpp "${CORE}/spektra.cpp" ${CORE_FILES})
 set_target_properties(argentroom_portable PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(argentroom_portable PUBLIC include PRIVATE "${CORE}")
 target_compile_options(argentroom_portable PRIVATE -O3 -ffast-math -fno-finite-math-only)
-set_source_files_properties(ARBridge.cpp ARCameraProject.cpp "${CORE}/kernels/unpack_srgb.cpp" PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
+set_source_files_properties(ARBridge.cpp ARCameraProject.cpp ARCameraProjectEdits.cpp "${CORE}/kernels/unpack_srgb.cpp" PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
 find_package(Threads REQUIRED)
 target_link_libraries(argentroom_portable PUBLIC Threads::Threads)
 option(AR_ENABLE_RAW "Build pinned full LibRaw decoder (never a JPEG thumbnail substitute)" ON)
@@ -58,6 +58,14 @@ if(AR_BUILD_TESTS)
     add_test(NAME portable_real_render COMMAND ar_bridge_test "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/spektra-core/src/main/assets/spektra")
 endif()
 if(AR_BUILD_TESTS AND AR_ENABLE_RAW)
+    add_executable(ar_ordinary_olympus_test tests/ordinary_olympus_test.cpp)
+    target_link_libraries(ar_ordinary_olympus_test PRIVATE argentroom_portable)
+    set(AR_OLYMPUS_TEST_FIXTURES "" CACHE PATH "SHA-verified CC0 ordinary Olympus samples")
+    if(AR_OLYMPUS_TEST_FIXTURES)
+        add_test(NAME portable_ordinary_olympus COMMAND ar_ordinary_olympus_test
+            "${AR_OLYMPUS_TEST_FIXTURES}/om1.orf" "${AR_OLYMPUS_TEST_FIXTURES}/om1ii.orf"
+            "${AR_OLYMPUS_TEST_FIXTURES}/olympus_em1ii.orf")
+    endif()
     add_executable(ar_raw_matrix tests/raw_matrix.cpp)
     target_link_libraries(ar_raw_matrix PRIVATE argentroom_portable)
     add_executable(ar_camera_project_test tests/camera_project_test.cpp)
