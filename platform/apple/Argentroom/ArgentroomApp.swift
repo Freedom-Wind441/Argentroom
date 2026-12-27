@@ -40,7 +40,7 @@ struct StudioView:View {
             GeometryReader{geo in
                 // An iPad keyboard must not force a landscape workspace into the phone dock.
                 let wide=geo.size.width>770 && (geo.size.height>440 || UIDevice.current.userInterfaceIdiom == .pad) && !dynamicType.isAccessibilitySize
-                let tri=geo.size.width>1020 && wide
+                let tri=geo.size.width>1100 && wide
                 Group {
                     if wide{
                         HStack(spacing:10){
@@ -201,8 +201,12 @@ struct StudioView:View {
                         Text("让光成为记忆").font(.title2.weight(.medium))
                         Text("选择一张照片，沿底片与印相的路径显影。").font(.footnote).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                        Button("打开色彩测试图"){studio.openSample()}.buttonStyle(.borderedProminent)
-                        Button("从文件导入 RAW"){importing=true}.buttonStyle(.bordered)
+                        PhotosPicker(selection:$photo,matching:.images,preferredItemEncoding:.current){
+                            Label("从相册开始",systemImage:"photo.on.rectangle")
+                        }.buttonStyle(.borderedProminent)
+                        Button("从文件导入 RAW"){importing=true;request=UUID()}.buttonStyle(.bordered)
+                        Button("试用色彩测试图"){studio.openSample()}
+                            .font(.caption).buttonStyle(.plain).accessibilityLabel("打开色彩测试图")
                     }.padding(18)
                 }
             }.clipShape(RoundedRectangle(cornerRadius:24))

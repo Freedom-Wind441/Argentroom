@@ -3,6 +3,12 @@ import XCTest
 @testable import Argentroom
 
 final class NativeRendererTests: XCTestCase {
+    func testBuiltBundleHasModernLaunchAndFilesExposure() throws{
+        let info=try XCTUnwrap(Bundle.main.infoDictionary)
+        XCTAssertEqual(info["UIFileSharingEnabled"] as? Bool,true)
+        XCTAssertEqual(info["LSSupportsOpeningDocumentsInPlace"] as? Bool,true)
+        XCTAssertEqual((info["UILaunchScreen"] as? [String:Any])?["UIColorName"] as? String,"LaunchBackground")
+    }
     func testRealFilmPipelineAndEncodedExport() async throws {
         let directory = try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
         let engine = try NativeRenderer(directory: directory)

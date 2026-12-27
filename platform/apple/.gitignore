@@ -6,3 +6,5 @@ build/
 *.ipa
 
 ArgentroomTests/Fixtures/
+
+Argentroom-Info.generated.plist
