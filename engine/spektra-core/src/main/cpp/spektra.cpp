@@ -222,7 +222,7 @@ struct spk_engine {
     std::mutex lut_mutex;
     std::mutex cube_bake_mutex;
     bool lut_loaded = false;
-    spk::NdArray spectra_lut;
+    spk::SpectraTable spectra_lut;
 
     // Per-render setup caches (PERF). Every simulate() otherwise re-parses the
     // film/print profile JSON and rebuilds the filming tc_lut from scratch, even
@@ -239,7 +239,7 @@ struct spk_engine {
     // Shared leases keep an evicted LUT alive only for renders already reading
     // it. Cache allocations also reserve the process MemoryDomain::Cache budget.
     std::mutex cache_mutex;
-    std::map<std::string, spk::Profile> profile_cache;   // id -> parsed Profile
+    std::map<std::string, std::shared_ptr<const spk::Profile>> profile_cache;  // immutable leases
     spk::TcLutCache tc_lut_cache;
 
     // FILM-DENSITY (film_density_cmy) memo, one slot PER ROUTE (PERF). Unlike
@@ -523,16 +523,16 @@ static bool spk_read_asset(spk_engine* eng, const std::string& rel_path,
 // Lazily load + cache the Hanatos2025 spectra LUT (shared across calls), reading
 // it through spk_read_asset so it works in both filesystem and AAssetManager
 // modes. Throws std::runtime_error if the asset can't be read or parsed.
-static const spk::NdArray& engine_spectra(spk_engine* eng) {
+static const spk::SpectraTable& engine_spectra(spk_engine* eng) {
     std::lock_guard<std::mutex> g(eng->lut_mutex);
     if (!eng->lut_loaded) {
         std::vector<char> buf;
         if (!spk_read_asset(eng, kSpectraLutRel, buf,
                             spk::kMaxNpyFileBytes))
             throw std::runtime_error("spektra: cannot read spectra LUT asset");
-        eng->spectra_lut = spk::parse_npy(buf.data(), buf.size(), kSpectraLutRel);
+        eng->spectra_lut = spk::parse_spectra_npy(buf.data(), buf.size(), kSpectraLutRel);
         if (eng->spectra_lut.shape != std::vector<int>({192, 192, 81}) ||
-            eng->spectra_lut.data.size() != 2'985'984u) {
+            eng->spectra_lut.size() != 2'985'984u) {
             eng->spectra_lut = {};
             throw std::runtime_error("spektra: spectra LUT shape must be 192x192x81");
         }
@@ -564,11 +564,11 @@ static bool is_timed_profile(const std::string& id) {
 // Load a film/print profile by id (e.g. "kodak_portra_400") through spk_read_asset.
 // Asset absence and invalid content stay distinct so the additive C status and
 // JNI diagnostic do not collapse a rejected viewing-illuminant ID into "not found".
-static spk::Profile load_engine_profile(spk_engine* eng, const std::string& id) {
+static std::shared_ptr<const spk::Profile> load_engine_profile(spk_engine* eng, const std::string& id) {
     {
         std::lock_guard<std::mutex> g(eng->cache_mutex);
         auto it = eng->profile_cache.find(id);
-        if (it != eng->profile_cache.end()) return it->second;  // copy of cached parse
+        if (it != eng->profile_cache.end()) return it->second;
     }
     std::vector<char> buf;
     const std::string rel = (is_timed_profile(id) ? "processes/" : "profiles/") + id + ".json";
@@ -589,10 +589,11 @@ static spk::Profile load_engine_profile(spk_engine* eng, const std::string& id) 
     } catch (const std::exception& e) {
         throw ProfileInvalid("profile '" + id + "': " + e.what());
     }
+    auto lease = std::make_shared<const spk::Profile>(std::move(parsed));
     std::lock_guard<std::mutex> g(eng->cache_mutex);
-    // Insert if still absent (another thread may have raced us); either way the
-    // stored value equals a fresh parse, so the result is identical.
-    return eng->profile_cache.emplace(id, std::move(parsed)).first->second;
+    // Insert if still absent (another thread may have raced us). Sharing the
+    // immutable profile avoids a deep vector copy under the hot cache lock.
+    return eng->profile_cache.emplace(id, std::move(lease)).first->second;
 }
 
 // Cached filming tc_lut, keyed by (film id, spectral_gaussian_blur, apply_window,
@@ -2303,9 +2304,9 @@ spk_status render_digital_intermediate(spk_engine* eng, const spk_params* p,
         set_last_error_message("digital intermediate: no paper defines printing density");
         return SPK_ERR_BAD_ARGS;
     }
-    spk::Profile paper;
+    std::shared_ptr<const spk::Profile> paper_lease;
     try {
-        paper = load_engine_profile(eng, paper_id);
+        paper_lease = load_engine_profile(eng, paper_id);
     } catch (const std::bad_alloc&) {
         return SPK_ERR_OOM;
     } catch (const ProfileAssetNotFound&) {
@@ -2314,6 +2315,7 @@ spk_status render_digital_intermediate(spk_engine* eng, const spk_params* p,
         set_last_error_message(e.what());
         return SPK_ERR_PROFILE_INVALID;
     }
+    const spk::Profile& paper = *paper_lease;
     const double* lamp = spk::enlarger_illuminant(paper.reference_illuminant.c_str());
     if (!lamp || paper.log_sensitivity.empty()) {
         set_last_error_message("digital intermediate: the paper has no enlarger lamp / sensitivity");
@@ -2392,7 +2394,7 @@ const spk_params* route_digital_intermediate(spk_engine* eng, const spk_params* 
     }
     bool negative = false;
     try {
-        negative = load_engine_profile(eng, p->film_profile).is_negative();
+        negative = load_engine_profile(eng, p->film_profile)->is_negative();
     } catch (const std::bad_alloc&) {
         throw;
     } catch (const std::exception&) {
@@ -2471,9 +2473,9 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
     const int source_height = height;
 
     // 1) Load the film profile.
-    spk::Profile film;
+    std::shared_ptr<const spk::Profile> film_lease;
     try {
-        film = load_engine_profile(eng, p->film_profile);
+        film_lease = load_engine_profile(eng, p->film_profile);
     } catch (const std::bad_alloc&) {
         return SPK_ERR_OOM;
     } catch (const ProfileAssetNotFound&) {
@@ -2482,6 +2484,7 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
         set_last_error_message(e.what());
         return SPK_ERR_PROFILE_INVALID;
     }
+    const spk::Profile& film = *film_lease;
     // The adaptation window is optional (0 or 4 params, enforced by the
     // parser); build_filming_tc_lut skips it when absent.
     if (film.log_sensitivity.empty() || film.log_exposure.empty() ||
@@ -2918,10 +2921,10 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     const int source_height = height;
 
     // 1) Load film + print profiles.
-    spk::Profile film, prnt;
+    std::shared_ptr<const spk::Profile> film_lease, print_lease;
     try {
-        film = load_engine_profile(eng, p->film_profile);
-        prnt = load_engine_profile(eng, p->print_profile);
+        film_lease = load_engine_profile(eng, p->film_profile);
+        print_lease = load_engine_profile(eng, p->print_profile);
     } catch (const std::bad_alloc&) {
         return SPK_ERR_OOM;
     } catch (const ProfileAssetNotFound&) {
@@ -2930,6 +2933,8 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
         set_last_error_message(e.what());
         return SPK_ERR_PROFILE_INVALID;
     }
+    const spk::Profile& film = *film_lease;
+    const spk::Profile& prnt = *print_lease;
     // The adaptation window is optional (0 or 4 params, enforced by the
     // parser); build_filming_tc_lut skips it when absent.
     if (film.log_sensitivity.empty() || film.log_exposure.empty() ||
@@ -4256,7 +4261,7 @@ struct BandPlan {
     int row0 = 0, col0 = 0, width = 0, height = 0;
     int input_width = 0, input_height = 0;
     // The plan's film profile must stay alive until its masks have been baked.
-    std::shared_ptr<spk::Profile> edge_film;
+    std::shared_ptr<const spk::Profile> edge_film;
     spk::OverscanPlan edge;
     // Coarse factors of the banded diffusion filters (0 = not banded).
     int camera_far_factor = 0;
@@ -4368,7 +4373,8 @@ bool film_back_reflects(spk_engine* eng, const spk_params* p) {
     if (p->halation_active == 0 || !(p->halation_halation_amount > 0.0f) || !p->film_profile)
         return false;
     try {
-        const spk::Profile film = load_engine_profile(eng, p->film_profile);
+        const auto lease = load_engine_profile(eng, p->film_profile);
+        const spk::Profile& film = *lease;
         spk::FilmingParams probe = spk::digest_filming_params(film.is_negative(), true);
         digest_user_halation_preset(probe, film, p);
         return probe.halation.active && probe.halation.back_reflection;
@@ -4414,8 +4420,9 @@ BandPlan plan_band_render(spk_engine* eng, const spk_image* in, const spk_params
     if (p->overscan_active || spk::date_imprint_wanted(*p)) {
         if (!p->film_profile || (!p->scan_film && !p->print_profile)) return plan;
         try {
-            plan.edge_film = std::make_shared<spk::Profile>(load_engine_profile(eng, p->film_profile));
-            const auto scanned = p->scan_film ? *plan.edge_film : load_engine_profile(eng, p->print_profile);
+            plan.edge_film = load_engine_profile(eng, p->film_profile);
+            const auto scanned_lease = p->scan_film ? plan.edge_film : load_engine_profile(eng, p->print_profile);
+            const spk::Profile& scanned = *scanned_lease;
             std::string error;
             if (!spk::prepare_overscan(*p, *plan.edge_film, scanned,
                                        film_reference(*plan.edge_film), w, h, pixel_size_um, plan.edge, error)) return plan;
@@ -4604,7 +4611,8 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
         (p->halation_headroom_ev > 0.0f || (p->fast_render && plan.edge.layout.valid)) &&
         p->halation_halation_amount > 0.0f && p->film_profile) {
         try {
-            const spk::Profile film = load_engine_profile(eng, p->film_profile);
+            const auto lease = load_engine_profile(eng, p->film_profile);
+            const spk::Profile& film = *lease;
             spk::FilmingParams probe = spk::digest_filming_params(film.is_negative(), true);
             digest_user_halation_preset(probe, film, p);
             const bool reflected = probe.halation.active && probe.halation.back_reflection;

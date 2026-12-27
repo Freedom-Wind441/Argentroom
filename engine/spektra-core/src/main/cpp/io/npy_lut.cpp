@@ -17,6 +17,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace spk {
 namespace {
@@ -221,7 +222,8 @@ ParsedNpyHeader parse_header_dict(const std::string& header, size_t dict_end) {
 
 }  // namespace
 
-NdArray parse_npy(const char* data, size_t len, const std::string& path) {
+static SpectraTable parse_npy_storage(const char* data, size_t len, const std::string& path,
+                                      bool compact_half) {
     if (len > kMaxNpyFileBytes)
         throw std::runtime_error(path + ": file exceeds limit");
     if (data == nullptr && len != 0)
@@ -283,7 +285,7 @@ NdArray parse_npy(const char* data, size_t len, const std::string& path) {
 
     // Parse shape tuple, e.g. "192, 192, 81" or "192, 192, 81," (trailing comma).
     const std::string& shp = parsed_header.shape;
-    NdArray arr;
+    SpectraTable arr;
     {
         size_t i = 0;
         bool saw_comma = false;
@@ -333,8 +335,11 @@ NdArray parse_npy(const char* data, size_t len, const std::string& path) {
     if (payload_bytes < available_bytes)
         throw std::runtime_error(path + ": trailing payload");
 
-    // Every hostile-input check above precedes the decoded-double allocation.
-    arr.data.resize(n);
+    // Every hostile-input check above precedes decoded storage allocation.
+    // This is exact storage of the original f2 payload, not quantization.
+    const bool compact = compact_half && kind == 2;
+    if (compact) arr.exact_half.resize(n);
+    else arr.wide.resize(n);
     const char* p = data + data_off;
 
     for (size_t idx = 0; idx < n; ++idx) {
@@ -352,9 +357,19 @@ NdArray parse_npy(const char* data, size_t len, const std::string& path) {
         }
         if (!std::isfinite(value))
             throw std::runtime_error(path + ": non-finite payload");
-        arr.data[idx] = value;
+        if (compact) arr.exact_half[idx] = static_cast<float>(value);
+        else arr.wide[idx] = value;
     }
     return arr;
+}
+
+NdArray parse_npy(const char* data, size_t len, const std::string& path) {
+    auto storage = parse_npy_storage(data, len, path, false);
+    return NdArray{std::move(storage.shape), std::move(storage.wide)};
+}
+
+SpectraTable parse_spectra_npy(const char* data, size_t len, const std::string& path) {
+    return parse_npy_storage(data, len, path, true);
 }
 
 NdArray load_npy(const std::string& path) {

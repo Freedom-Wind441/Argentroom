@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -64,24 +66,32 @@ std::vector<char> little_endian(uint64_t bits, size_t width) {
 
 bool expect_rejected(const char* label, const std::vector<char>& bytes,
                      const char* expected_message) {
-    try {
-        (void)spk::parse_npy(bytes.data(), bytes.size(), label);
-    } catch (const std::runtime_error& error) {
-        if (std::strstr(error.what(), expected_message) != nullptr) return true;
-        std::fprintf(stderr, "%s: wrong error: %s\n", label, error.what());
+    for (bool compact : {false, true}) {
+        try {
+            if (compact) (void)spk::parse_spectra_npy(bytes.data(), bytes.size(), label);
+            else (void)spk::parse_npy(bytes.data(), bytes.size(), label);
+        } catch (const std::runtime_error& error) {
+            if (std::strstr(error.what(), expected_message) != nullptr) continue;
+            std::fprintf(stderr, "%s: wrong error: %s\n", label, error.what());
+            return false;
+        }
+        std::fprintf(stderr, "%s: hostile input was accepted (compact=%d)\n", label, compact);
         return false;
     }
-    std::fprintf(stderr, "%s: hostile input was accepted\n", label);
-    return false;
+    return true;
 }
 
 bool expect_value(const char* label, const std::vector<char>& bytes,
                   double expected) {
     try {
         const spk::NdArray parsed = spk::parse_npy(bytes.data(), bytes.size(), label);
+        const auto spectral = spk::parse_spectra_npy(bytes.data(), bytes.size(), label);
+        const bool half = std::strstr(label, "f16") != nullptr;
         if (parsed.shape == std::vector<int>({1}) && parsed.data.size() == 1u &&
-            parsed.data[0] == expected) {
-            return true;
+            parsed.data[0] == expected && spectral.shape == parsed.shape &&
+            spectral.size() == 1u && spectral.compact() == half) {
+            double widened = half ? static_cast<double>(spectral.exact_half[0]) : spectral.wide[0];
+            return std::memcmp(&widened, &parsed.data[0], sizeof(widened)) == 0;
         }
         std::fprintf(stderr, "%s: decoded value/shape mismatch\n", label);
     } catch (const std::exception& error) {
@@ -259,6 +269,19 @@ int main(int argc, char** argv) {
             shipped.data.size() == 2'985'984u;
         if (!shipped_ok) std::fprintf(stderr, "shipped spectra NPY shape/count changed\n");
         ok &= shipped_ok;
+        std::ifstream stream(argv[1], std::ios::binary);
+        const std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), {});
+        const auto spectral = spk::parse_spectra_npy(bytes.data(), bytes.size(), argv[1]);
+        bool exact = spectral.compact() && spectral.wide.empty() &&
+            spectral.shape == shipped.shape && spectral.size() == shipped.data.size();
+        for (size_t i = 0; exact && i < spectral.size(); ++i) {
+            double widened = spectral.exact_half[i];
+            exact = std::memcmp(&widened, &shipped.data[i], sizeof(widened)) == 0;
+        }
+        if (!exact) std::fprintf(stderr, "compact spectra differs from original float64 decode\n");
+        ok &= exact;
+        if (exact) std::printf("SPECTRA_EXACT_STORAGE: %zu values, %zu bytes\n",
+                              spectral.size(), spectral.exact_half.size() * sizeof(float));
     } catch (const std::exception& error) {
         std::fprintf(stderr, "shipped spectra NPY rejected: %s\n", error.what());
         ok = false;
