@@ -196,6 +196,44 @@ class PrerenderFlightTest {
     }
 
     @Test
+    fun liveThermalCancellationOnlyCancelsTheUnclaimedCurrentSpeculation() = runBlocking {
+        val f = flight()
+        val started = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        val current = f.launch("edit") {
+            try { started.complete(Unit); awaitCancellation() } finally { released.complete(Unit) }
+        }
+        withTimeout(5_000) { started.await() }
+        assertTrue(f.cancelSpeculation(current))
+        withTimeout(5_000) { current.join(); released.await() }
+        assertTrue(current.isCancelled)
+        assertFalse(f.cancelSpeculation(current))
+        val next = f.launch("new") { true }
+        assertFalse(f.cancelSpeculation(current))
+        assertTrue(next.await())
+    }
+
+    @Test
+    fun joinedExportAndPendingExportOwnershipDefeatEnergyCancellation() = runBlocking {
+        val allowed = AtomicBoolean(true)
+        val f = PrerenderFlight(mayStart = allowed::get)
+        val begun = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val speculative = f.launch("same") { begun.complete(Unit); release.await(); true }
+        withTimeout(5_000) { begun.await() }
+        // An export may own the runtime slot just before settle is called.
+        allowed.set(false)
+        assertFalse(f.cancelSpeculation(speculative))
+        allowed.set(true)
+        val joined = async(start = CoroutineStart.UNDISPATCHED) { f.settle("same") }
+        // Even if the runtime signal is briefly different, explicit claim wins.
+        assertFalse(f.cancelSpeculation(speculative))
+        release.complete(Unit)
+        assertTrue(withTimeout(5_000) { joined.await() })
+        assertFalse(speculative.isCancelled)
+    }
+
+    @Test
     fun settleWithNothingInFlightReturnsAtOnce() = runBlocking {
         assertEquals(false, flight().settle("edit-a"))
     }
