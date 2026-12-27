@@ -57,7 +57,10 @@ final class JPEGLinear: @unchecked Sendable {
         }
         try Task.checkCancellation()
         guard ar_pack_linear_romm(floats, w*h*4) == 0 else { throw StudioError.invalidImage }
-        storage = buffer
+        // The Quartz context has ended. Only the packed 12-byte RGB prefix
+        // remains live; relinquish its unused fourth-component tail. realloc
+        // failure keeps the original valid owner (no second allocation).
+        storage = realloc(buffer,w*h*12) ?? buffer
         count = w*h*3
         committed = true
     }
@@ -92,7 +95,9 @@ struct Raster: Sendable {
     let height: Int
     private(set) var jpegInput: JPEGInput? = nil
     var image: CGImage? {
-        guard let provider = CGDataProvider(data: pixels as CFData),
+        guard width>0,height>0,width<=24_000_000/height,
+              pixels.count==width*height*4,
+              let provider = CGDataProvider(data: pixels as CFData),
               let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                        bytesPerRow: width * 4, space: cs,
@@ -103,7 +108,7 @@ struct Raster: Sendable {
     }
 
     static func decode(_ data: Data, pixelCeiling: Int, edgeCeiling: Int,
-                       crop:NativeCrop?=nil,preview:Bool=false) throws -> Raster {
+                       crop:NativeCrop?=nil,preview:Bool=false,includeReference:Bool=true) throws -> Raster {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
@@ -167,10 +172,18 @@ struct Raster: Sendable {
             throw StudioError.native("JPEG 转换内存不足，请选择更小的出片尺寸。")
         }
         #endif
-        var reference = try fromCGImage(cg)
-        // Only known sRGB can safely use the byte route. Never silently clip P3.
-        reference.jpegInput = isSRGB ? .srgb : .linear(try JPEGLinear(cg))
-        return reference
+        // Only known sRGB can safely use the byte route. The generic
+        // reference bytes ARE the render input in that case. A wide JPEG
+        // uses immutable managed linear RGB exclusively; an export/proof
+        // may explicitly omit the unused SDR reference, never substituting it.
+        if isSRGB {
+            var reference=try fromCGImage(cg);reference.jpegInput = .srgb;return reference
+        }
+        var ingress:Raster
+        if includeReference{ingress=try fromCGImage(cg)}
+        else{ingress=Raster(pixels:Data(),width:cg.width,height:cg.height)}
+        ingress.jpegInput = .linear(try JPEGLinear(cg))
+        return ingress
     }
 
     static func fromCGImage(_ cg: CGImage) throws -> Raster {

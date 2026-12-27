@@ -21,7 +21,9 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     @Published private(set) var source:CameraSource = .jpeg
     @Published private(set) var rawAvailable=false
     @Published private(set) var proRAWAvailable=false
-    @Published private(set) var jpegMegapixels:Int?
+    @Published private(set) var photoSizes:[CameraPhotoSize]=[]
+    @Published private(set) var requestedMaximum:CameraPhotoSize?
+    @Published private(set) var exposure:CameraExposureRange?
     // Main-thread only; cleared when the sheet disappears.
     var onPhoto:((CameraArchiveEntry)->Void)?
     private var devices:[AVCaptureDevice]=[]
@@ -37,9 +39,26 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     private var pendingSource:CameraSource?
     private var pendingFile:CameraArchiveEntry?
     private var pendingError:String?
+    private var preferredMaximum:CameraPhotoSize?
+    private var pendingMaximum:CameraPhotoSize?
+    private var pendingExposureTarget:Float?
+    private var exposureToken:UUID?
+    private func currentSizes()->[CameraPhotoSize]{
+        let advertised=input?.device.activeFormat.supportedMaxPhotoDimensions.map{CameraPhotoSize(width:$0.width,height:$0.height)} ?? []
+        let max=output.maxPhotoDimensions
+        return CameraPhotoSize.allowed(advertised,output:CameraPhotoSize(width:max.width,height:max.height))
+    }
+    private func currentExposure(_ device:AVCaptureDevice)->CameraExposureRange?{
+        guard device.isExposureModeSupported(.continuousAutoExposure) || device.isExposureModeSupported(.autoExpose) else{return nil}
+        return CameraExposureRange(minimum:device.minExposureTargetBias,maximum:device.maxExposureTargetBias,current:device.exposureTargetBias)
+    }
 
     private static func label(_ device:AVCaptureDevice)->String{
-        if device.position == .front{return "前置"}
+        if device.position == .front{
+            if device.deviceType == .builtInUltraWideCamera{return "前置超广角"}
+            if device.deviceType == .builtInTrueDepthCamera{return "前置原深感"}
+            return "前置"
+        }
         switch device.deviceType{
         case .builtInUltraWideCamera:return "超广角"
         case .builtInTelephotoCamera:return "长焦"
@@ -55,7 +74,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     private func publishReady(_ message:String?=nil){
         let camera=input?.device
-        let running=wanted && session.isRunning && pendingID==nil
+        let running=wanted && session.isRunning && pendingID==nil && exposureToken==nil
         let supported=running && bayerFormat != nil
         if running,let camera,!output.isAppleProRAWEnabled{
             bayerSupportedByLens[camera.uniqueID]=supported
@@ -74,15 +93,20 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         case .appleProRAW:description="Apple ProRAW · 计算摄影线性 DNG"
         case .jpeg:description=supported ? "系统 JPEG":"系统 JPEG · 此镜头无 Bayer RAW"
         }
-        if running{activeCaptureSource=chosen}
+        if running{
+            if activeCaptureSource != chosen{preferredMaximum=nil}
+            activeCaptureSource=chosen
+        }
         let available=devices.map{CameraLens(id:$0.uniqueID,title:Self.label($0))}
-        let maximum=output.maxPhotoDimensions
-        let mp=maximum.width>0 && maximum.height>0 ? Int((Double(maximum.width)*Double(maximum.height)/1_000_000).rounded()):nil
+        let sizes=running ? currentSizes():[]
+        if let preferredMaximum,!sizes.contains(preferredMaximum),running{self.preferredMaximum=nil}
+        let requested=preferredMaximum
+        let exposure=running ? camera.flatMap{currentExposure($0)}:nil
         DispatchQueue.main.async{[weak self] in
             guard let self else{return}
             self.ready=running;self.rawAvailable=selectableBayer;self.proRAWAvailable=proSupported;self.source=chosen
             self.lenses=available;self.activeLens=camera?.uniqueID ?? ""
-            self.previewDevice=camera;self.jpegMegapixels=mp
+            self.previewDevice=camera;self.photoSizes=sizes;self.requestedMaximum=requested;self.exposure=exposure
             self.status=message ?? (running ? description:"相机未能启动")
         }
     }
@@ -115,7 +139,9 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         }
     }
     private func configure(_ device:AVCaptureDevice){
-        guard wanted,pendingID==nil else{return}
+        guard wanted,pendingID==nil,exposureToken==nil else{return}
+        // A size request from another physical device is never reused there.
+        preferredMaximum=nil
         let replacement:AVCaptureDeviceInput
         do{replacement=try AVCaptureDeviceInput(device:device)}
         catch{publishReady(error.localizedDescription);return}
@@ -163,7 +189,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     func selectLens(_ id:String){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.pendingID==nil,id != self.input?.device.uniqueID,
+            guard let self,self.wanted,self.pendingID==nil,self.exposureToken==nil,id != self.input?.device.uniqueID,
                   let device=self.devices.first(where:{$0.uniqueID==id}) else{return}
             DispatchQueue.main.async{self.ready=false;self.status="正在切换物理镜头"}
             self.configure(device)
@@ -171,7 +197,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     func selectSource(_ source:CameraSource){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.input != nil,self.pendingID==nil else{return}
+            guard let self,self.wanted,self.input != nil,self.pendingID==nil,self.exposureToken==nil else{return}
             if source == .appleProRAW && !self.output.isAppleProRAWSupported{
                 self.publishReady("当前设备/镜头未提供 Apple ProRAW");return
             }
@@ -186,6 +212,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                 self.session.commitConfiguration()
                 if self.wanted{self.session.startRunning()}
             }
+            if self.preferredSource != source{self.preferredMaximum=nil}
             self.preferredSource=source
             if wantsPro && self.proRAWFormat==nil{
                 self.publishReady("设备未公布 ProRAW 像素格式；请确认当前可用格式")
@@ -194,10 +221,54 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
             }else{self.publishReady()}
         }
     }
+    func selectMaximum(_ size:CameraPhotoSize?,lens:String,source:CameraSource){
+        queue.async{[weak self] in
+            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil,self.exposureToken==nil,
+                  self.input?.device.uniqueID==lens,self.activeCaptureSource==source else{return}
+            guard size.map({self.currentSizes().contains($0)}) ?? true else{
+                self.publishReady("此镜头当前不再公布该照片规格，请重新选择");return
+            }
+            self.preferredMaximum=size;self.publishReady()
+        }
+    }
+    /// Only an actual AE target API; this changes neither film exposure nor
+    /// the RAW decoder. Ignore stale lens controls and serialize with capture.
+    func setExposure(_ value:Float,lens:String){
+        queue.async{[weak self] in
+            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil,self.exposureToken==nil,
+                  let device=self.input?.device,device.uniqueID==lens,
+                  let range=self.currentExposure(device),let target=range.clamped(value) else{return}
+            do{
+                try device.lockForConfiguration();defer{device.unlockForConfiguration()}
+                // Revive ordinary AE after a one-shot tap meter. Keep its
+                // metering point; never pretend to be a manual ISO/shutter.
+                if device.isExposureModeSupported(.continuousAutoExposure){device.exposureMode = .continuousAutoExposure}
+                else if device.isExposureModeSupported(.autoExpose){device.exposureMode = .autoExpose}
+                else{return}
+                let token=UUID();self.exposureToken=token
+                DispatchQueue.main.async{self.ready=false;self.status="正在调整拍摄测光补偿"}
+                device.setExposureTargetBias(target){[weak self] _ in
+                    self?.queue.async{[weak self] in
+                        guard let self,self.exposureToken==token,self.input?.device.uniqueID==lens else{return}
+                        self.exposureToken=nil
+                        if self.wanted{self.publishReady()}
+                    }
+                }
+                // A stopped camera may not complete its exposure callback.
+                // Release only this request's gate and show the reported
+                // current target, explicitly without a settled-frame claim.
+                self.queue.asyncAfter(deadline:.now()+2){[weak self] in
+                    guard let self,self.exposureToken==token else{return}
+                    self.exposureToken=nil
+                    if self.wanted{self.publishReady("测光调整尚未获帧回执 · 已显示系统目标值")}
+                }
+            }catch{self.publishReady("无法设置拍摄测光补偿")}
+        }
+    }
     func focus(at point:CGPoint){
         queue.async{[weak self] in
             guard let self,self.wanted,let device=self.input?.device,
-                  self.pendingID==nil else{return}
+                  self.pendingID==nil,self.exposureToken==nil else{return}
             do{
                 try device.lockForConfiguration();defer{device.unlockForConfiguration()}
                 if device.isFocusPointOfInterestSupported,device.isFocusModeSupported(.autoFocus){
@@ -212,13 +283,13 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     func stop(){
         queue.async{[weak self] in
             guard let self else{return}
-            self.wanted=false
+            self.wanted=false;self.exposureToken=nil
             if self.session.isRunning{self.session.stopRunning()}
         }
     }
     func capture(){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil else{return}
+            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil,self.exposureToken==nil else{return}
             let settings:AVCapturePhotoSettings
             let source:CameraSource
             if self.activeCaptureSource.isRaw{
@@ -235,12 +306,26 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                     self.publishReady("当前镜头没有 JPEG 编码能力");return
                 }
                 settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg]);source = .jpeg
-                let maximum=self.output.maxPhotoDimensions
-                if maximum.width>0 && maximum.height>0{
-                    settings.maxPhotoDimensions=maximum
-                }
                 settings.photoQualityPrioritization = .quality
             }
+            // Preserve the previous default (RAW system default, JPEG largest
+            // legal request). Explicit dimensions must still be advertised
+            // by the active format and fit the actual output maximum at shutter.
+            let sizes=self.currentSizes()
+            if let explicit=self.preferredMaximum,!sizes.contains(explicit){
+                self.preferredMaximum=nil;self.publishReady("所选照片规格已失效，请确认后重拍");return
+            }
+            let maximum=self.preferredMaximum ?? (source == .jpeg ? sizes.last:nil)
+            if let maximum{
+                settings.maxPhotoDimensions=CMVideoDimensions(width:maximum.width,height:maximum.height)
+                // Apple ProRAW supports quality prioritization for a high
+                // resolution request. Do not change implicit/default Bayer
+                // or ProRAW behavior; only this explicit ProRAW selection.
+                if source == .appleProRAW,self.preferredMaximum != nil,
+                   self.output.maxPhotoQualityPrioritization == .quality{settings.photoQualityPrioritization = .quality}
+            }
+            self.pendingMaximum=maximum
+            self.pendingExposureTarget=self.input.flatMap{self.currentExposure($0.device)}?.current
             if let connection=self.output.connection(with:.video),
                let angle=self.rotation?.videoRotationAngleForHorizonLevelCapture,
                connection.isVideoRotationAngleSupported(angle){connection.videoRotationAngle=angle}
@@ -253,6 +338,8 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){
         let id=photo.resolvedSettings.uniqueID
         let actualRaw=photo.isRawPhoto
+        let dimensions=actualRaw ? photo.resolvedSettings.rawPhotoDimensions:photo.resolvedSettings.photoDimensions
+        let resolved=CameraPhotoSize.validValue(CameraPhotoSize(width:dimensions.width,height:dimensions.height))
         let data=error==nil ? photo.fileDataRepresentation():nil
         // The delivered file has its own lifetime independent of the
         // SwiftUI camera sheet. Retain the controller through this queued
@@ -264,7 +351,8 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                 self.pendingError=error?.localizedDescription ?? "相机没有返回可保全的原片";return
             }
             do{
-                self.pendingFile=try CameraOriginalStore.archive(data,requested:source,providerRaw:actualRaw)
+                let evidence=CameraCaptureEvidence(requestedMaximum:self.pendingMaximum,resolved:resolved,exposureTarget:self.pendingExposureTarget)
+                self.pendingFile=try CameraOriginalStore.archive(data,requested:source,providerRaw:actualRaw,capture:evidence)
             }catch{self.pendingError=error.localizedDescription+" 已写入的原始文件仍可从原片档案恢复。"}
         }
     }
@@ -274,7 +362,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
             guard self.pendingID==id else{return}
             let file=self.pendingFile
             let failure=self.pendingError ?? error?.localizedDescription
-            self.pendingID=nil;self.pendingSource=nil;self.pendingFile=nil;self.pendingError=nil
+            self.pendingID=nil;self.pendingSource=nil;self.pendingFile=nil;self.pendingError=nil;self.pendingMaximum=nil;self.pendingExposureTarget=nil
             guard self.wanted else{return} // originals still retained if dismissed mid-shutter
             if !self.session.isRunning && self.input != nil{self.session.startRunning()}
             if let file{
@@ -361,6 +449,48 @@ struct NativeCamera:View{
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     let onCapture:(CameraArchiveEntry)->Void
+    private var resolutionControl:some View{
+        Menu{
+            Button{
+                controller.selectMaximum(nil,lens:controller.activeLens,source:controller.source)
+            }label:{
+                if controller.requestedMaximum==nil{Label("自动原生规格",systemImage:"checkmark")}
+                else{Text("自动原生规格")}
+            }
+            ForEach(controller.photoSizes){size in
+                Button{
+                    controller.selectMaximum(size,lens:controller.activeLens,source:controller.source)
+                }label:{
+                    if controller.requestedMaximum==size{Label("上限 \(size.label) · \(size.exact)",systemImage:"checkmark")}
+                    else{Text("上限 \(size.label) · \(size.exact)")}
+                }
+            }
+            Text("设备实际回调尺寸可能更小；显影上限独立设置。")
+        }label:{
+            Label(controller.requestedMaximum.map{"上限 \($0.label)"} ?? "原片规格",systemImage:"viewfinder")
+                .font(.caption.weight(.medium)).padding(.horizontal,12).frame(minHeight:44)
+                .background(.ultraThinMaterial,in:Capsule())
+        }.disabled(!controller.ready || controller.photoSizes.isEmpty).accessibilityLabel("选择原片分辨率")
+            .accessibilityValue(controller.requestedMaximum?.exact ?? "自动")
+    }
+    @ViewBuilder private var exposureControl:some View{
+        if let ev=controller.exposure{
+            HStack(spacing:0){
+                Button{if let target=ev.step(-1){controller.setExposure(target,lens:controller.activeLens)}}label:{
+                    Image(systemName:"minus").frame(width:44,height:44)
+                }.disabled(!controller.ready || !ev.canDecrease).accessibilityLabel("减少拍摄测光补偿")
+                Button{controller.setExposure(0,lens:controller.activeLens)}label:{
+                    VStack(spacing:1){
+                        Text(CameraExposureRange.label(ev.current)).font(.caption.monospacedDigit().weight(.semibold))
+                        Text("拍摄测光").font(.caption2).foregroundStyle(.secondary)
+                    }.frame(minWidth:78,minHeight:44)
+                }.disabled(!controller.ready).accessibilityLabel("重置拍摄测光补偿").accessibilityValue(CameraExposureRange.label(ev.current))
+                Button{if let target=ev.step(1){controller.setExposure(target,lens:controller.activeLens)}}label:{
+                    Image(systemName:"plus").frame(width:44,height:44)
+                }.disabled(!controller.ready || !ev.canIncrease).accessibilityLabel("增加拍摄测光补偿")
+            }.buttonStyle(.plain).background(.ultraThinMaterial,in:Capsule())
+        }
+    }
     var body:some View{
         ZStack{
             Color.black.ignoresSafeArea()
@@ -372,10 +502,10 @@ struct NativeCamera:View{
                     Spacer()
                     VStack(alignment:.trailing,spacing:3){
                         Text(controller.status).font(.caption.monospaced())
-                        if controller.source == .jpeg,let mp=controller.jpegMegapixels{
-                            Text("此镜头 JPEG 上限 \(mp) MP").font(.caption2).foregroundStyle(.secondary)
+                        if let size=controller.requestedMaximum ?? (controller.source == .jpeg ? controller.photoSizes.last:nil){
+                            Text("请求上限 \(size.exact)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         }else if controller.source.isRaw{
-                            Text(controller.source == .appleProRAW ? "实际 ProRAW 像素与计算处理由设备提供":"实际 Bayer RAW 像素由设备提供").font(.caption2).foregroundStyle(.secondary)
+                            Text("原生规格 · 实际像素由设备提供").font(.caption2).foregroundStyle(.secondary)
                         }
                     }.padding(10).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:14))
                 }
@@ -391,6 +521,10 @@ struct NativeCamera:View{
                             }
                         }.padding(4).background(.ultraThinMaterial,in:Capsule())
                     }.fixedSize(horizontal:false,vertical:true).disabled(!controller.ready)
+                }
+                ViewThatFits(in:.horizontal){
+                    HStack(spacing:10){resolutionControl;exposureControl}
+                    VStack(spacing:7){resolutionControl;exposureControl}
                 }
                 HStack(spacing:24){
                     HStack(spacing:4){

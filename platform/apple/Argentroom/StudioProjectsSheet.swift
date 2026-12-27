@@ -156,6 +156,7 @@ struct StudioProjectsSheet:View {
                                         .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                                     Text(ByteCountFormatter.string(fromByteCount:Int64(entry.bytes),countStyle:.file)+" · "+entry.detail)
                                         .font(.caption).foregroundStyle(.secondary)
+                                    if let capture=entry.receipt?.capture,!capture.description.isEmpty{Text(capture.description).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)}
                                     if let note=entry.receipt?.note{Text(note).font(.caption2).foregroundStyle(.secondary)}
                                     Text(entry.state == .unsealed ? "导入旧原片":(entry.canOpen ? "核验后重新显影":"请从 Files 查看原始文件"))
                                         .font(.caption.weight(.medium)).foregroundStyle(entry.canOpen ? accent:Color.secondary)

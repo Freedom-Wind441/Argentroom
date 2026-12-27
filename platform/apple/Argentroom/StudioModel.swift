@@ -171,7 +171,7 @@ final class StudioModel: ObservableObject {
                 smallRaw=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:300_000,settings:base.rawSettings,crop:base.crop)
                 smallRaster=nil
             }else if let data{
-                smallRaster=try await cancellableWork{try Raster.decode(data,pixelCeiling:300_000,edgeCeiling:760,crop:base.crop,preview:true)}
+                smallRaster=try await cancellableWork{try Raster.decode(data,pixelCeiling:300_000,edgeCeiling:760,crop:base.crop,preview:true,includeReference:false)}
                 smallRaw=nil
             }else if let demo{smallRaster=demo;smallRaw=nil}
             else{return}
@@ -295,6 +295,7 @@ final class StudioModel: ObservableObject {
                 dimensions="预览 \(raster.width) × \(raster.height) · 系统色彩"
                 sourceReceipt=entry.receipt.map{"相机原片 · SHA-256 \($0.sha256.prefix(12))"} ?? "相机原片"
             }
+            if let capture=entry.receipt?.capture,!capture.description.isEmpty {sourceReceipt += "\n"+capture.description}
             if let note=entry.receipt?.note {sourceReceipt += "\n"+note}
             if entry.state == .unsealed{sourceReceipt += "\n旧原片 · 无首次封存凭证，已读取独立原始副本"}
             cameraArchiveError=nil;importingRaw=false;schedulePreview();return true
@@ -704,7 +705,7 @@ final class StudioModel: ObservableObject {
                         result=try await renderer.renderRaw(linear,recipe:target)
                     }else{
                         let r=try await cancellableWork{() throws -> Raster in
-                            if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000,crop:target.crop)}
+                            if let data{return try Raster.decode(data,pixelCeiling:maxPixels,edgeCeiling:9000,crop:target.crop,includeReference:false)}
                             if let demo{return demo}
                             throw StudioError.invalidImage
                         }

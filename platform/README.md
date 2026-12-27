@@ -102,3 +102,47 @@ unreadable original remains recoverable in Files, never a fake RAW preview.
 The camera focus workflow runs only affected native tests, genuine pinned DNG
 and JPEG fixtures, and a Files-visible old capture on the real iPhone simulator.
 This remains independent of physical AVFoundation capture qualification.
+
+### Apple camera original dimensions and exposure control (candidate)
+
+The app enumerates photo dimensions reported by the currently active physical
+lens's `supportedMaxPhotoDimensions`, constrained to the configured actual
+`AVCapturePhotoOutput.maxPhotoDimensions`. An explicit per-shot request is
+checked again before capture and cleared on lens or source-format change.
+Automatic RAW retains the original system-default behavior; automatic JPEG
+retains the existing largest legal request. The size shown is a requested
+maximum, not a promise of 48 MP Bayer/ProRAW. Neither the raw decoder nor the
+separate 24 MP rendering protection is changed. The OS's actual RAW/JPEG
+callback dimensions and the requested maximum are separately sealed in an
+optional backward-compatible original receipt, with the actual bytes/SHA
+preserved. A returned JPEG is still JPEG even after a ProRAW request.
+
+The original camera screen also provides hardware AE target compensation in
+one-third EV steps (within the current device's reported finite range), a
+reset and actual target readout, independent of film or paper exposure.
+Commands are serialized with the shutter; stale lens controls cannot affect
+a new lens. A hardware completion/timeout releases only the current request's
+gate; an unconfirmed frame is explicitly labelled as such. The original
+receipt records the target, not a claim of resulting sensor ISO or shutter.
+The optional metadata cannot discard a valid acquired file. Existing camera
+receipts without these fields remain valid. No physical camera test is
+claimed by policy or simulator tests.
+
+Primary references: [maximum photo dimensions](https://developer.apple.com/documentation/avfoundation/avcapturephotosettings/maxphotodimensions),
+[actual RAW callback dimensions](https://developer.apple.com/documentation/avfoundation/avcaptureresolvedphotosettings/rawphotodimensions),
+[actual processed callback dimensions](https://developer.apple.com/documentation/avfoundation/avcaptureresolvedphotosettings/photodimensions),
+[hardware AE target](https://developer.apple.com/documentation/avfoundation/avcapturedevice/setexposuretargetbias(_:completionhandler:)),
+[WWDC high-resolution capture](https://developer.apple.com/videos/play/wwdc2026/304/).
+
+For full-resolution wide-gamut JPEG export and small contact proofs, the
+caller can explicitly omit the unused SDR reference. Real managed linear
+ROMM RGB remains the sole rendering input, with the existing conservative
+memory admission unchanged. The display/reference decode still produces the
+same SDR bytes; sRGB and other byte-rendered inputs cannot omit their actual
+input. A render-only wide input has no display image and cannot accidentally
+be encoded as the reference. After Quartz finishes and the packed float RGB
+prefix is complete, a best-effort C allocation shrink relinquishes the
+unused fourth float channel; a failed shrink retains the same valid owner.
+The test compares complete FP32 bytes and actual Fast/Exact output for wide
+JPEG reference-versus-render-only, plus unchanged sRGB. The allocation
+reduction is not a whole-app RSS measurement until tested on device.

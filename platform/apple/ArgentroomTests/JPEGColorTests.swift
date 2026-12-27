@@ -77,4 +77,32 @@ final class JPEGColorTests: XCTestCase {
         }
         XCTAssertNotEqual(results[0], results[1])
     }
+
+    func testWideJPEGRenderOnlyAvoidsUnneededSDRWithoutChangingAnyPixels() async throws {
+        let dir=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:dir)
+        let p3=try fixture(CGColorSpace.displayP3)
+        let visible=try Raster.decode(p3,pixelCeiling:4608,edgeCeiling:96)
+        let renderOnly=try Raster.decode(p3,pixelCeiling:4608,edgeCeiling:96,includeReference:false)
+        XCTAssertEqual(visible.width,renderOnly.width);XCTAssertEqual(visible.height,renderOnly.height)
+        XCTAssertNotNil(visible.image);XCTAssertTrue(renderOnly.pixels.isEmpty);XCTAssertNil(renderOnly.image)
+        XCTAssertThrowsError(try renderOnly.jpeg()) // never publish an absent reference
+        guard case .linear(let a)?=visible.jpegInput,case .linear(let b)?=renderOnly.jpegInput else{XCTFail("wide input lost");return}
+        let x=a.withRGB{Data(bytes:$0.baseAddress!,count:$0.count*MemoryLayout<Float>.size)}
+        let y=b.withRGB{Data(bytes:$0.baseAddress!,count:$0.count*MemoryLayout<Float>.size)}
+        XCTAssertEqual(x,y) // actual FP32 bits, including out-of-sRGB red
+        for fast in [true,false]{
+            var recipe=Recipe();recipe.fast=fast;recipe.autoExposure=false
+            let old=try await renderer.render(visible,recipe:recipe)
+            let new=try await renderer.render(renderOnly,recipe:recipe)
+            XCTAssertEqual(old.pixels,new.pixels);XCTAssertEqual(old.width,new.width);XCTAssertEqual(old.height,new.height)
+        }
+        let srgb=try fixture(CGColorSpace.sRGB)
+        let s1=try Raster.decode(srgb,pixelCeiling:4608,edgeCeiling:96)
+        let s2=try Raster.decode(srgb,pixelCeiling:4608,edgeCeiling:96,includeReference:false)
+        XCTAssertEqual(s1.pixels,s2.pixels);XCTAssertNotNil(s2.image) // required actual byte input is retained
+        let old=try await renderer.render(s1,recipe:Recipe()),new=try await renderer.render(s2,recipe:Recipe())
+        XCTAssertEqual(old.pixels,new.pixels)
+    }
+
 }

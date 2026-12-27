@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Apple native studio focused archive, proof and packing evidence
+name: Apple native studio focused camera, archive, proof and JPEG evidence
 on:
   push:
     branches: ['research/apple-contact-sheet']
@@ -10,7 +10,7 @@ jobs:
   archive:
     if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-contact-sheet'
     runs-on: macos-26
-    timeout-minutes: 85
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,10 +25,18 @@ jobs:
           command -v ninja || brew install ninja
           bash platform/apple/prepare-assets.sh
           python3 platform/apple/fetch-test-raw.py
+          # Preserve the exact genuine Android-origin container. The source
+          # manifest and resulting complete project SHA are independently
+          # pinned by this script; not a mock package or test substitution.
+          python3 platform/common/tests/reconstruct_android_fixture.py \
+            platform/apple/ArgentroomTests/Fixtures/iphone_xs.dng \
+            platform/apple/ArgentroomTests/Fixtures/android-actual-cc0.argentroom
+          echo 'a2716529da4bdf3af5db8841a112a9f76b17e8603969259cc5be2366f5f7dec7  platform/apple/ArgentroomTests/Fixtures/android-actual-cc0.argentroom' | shasum -a 256 -c -
           bash platform/apple/build-native.sh
           cd platform/apple
           xcodegen generate
-      - name: Build and execute affected real iPhone archive, contact and renderer tests
+      - name: Build genuine simulator and seed verified original
+        id: simulator_build
         timeout-minutes: 35
         run: |
           set -euo pipefail
@@ -52,10 +60,17 @@ jobs:
           cp ArgentroomTests/Fixtures/iphone_xs.dng "$DATA/Documents/Argentroom Originals/Argentroom-3F17A397-BA3F-42E8-8A25-63030FA40002.dng"
           shasum -a 256 "$DATA/Documents/Argentroom Originals/Argentroom-3F17A397-BA3F-42E8-8A25-63030FA40002.dng" | tee build/seed-original.sha256.txt
           grep -q '^50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 ' build/seed-original.sha256.txt
+      - name: Actual iPhone camera control, archive, contact and renderer tests
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          DEVICE="$(cat build/camera-device.txt)"
           if xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
             -resultBundlePath build/CameraArchiveTests.xcresult -parallel-testing-enabled NO \
             -only-testing:ArgentroomTests/CameraArchiveTests \
+            -only-testing:ArgentroomTests/CameraCapturePolicyTests \
             -only-testing:ArgentroomTests/CameraOriginalStoreTests \
             -only-testing:ArgentroomTests/StudioContactSheetTests \
             -only-testing:ArgentroomTests/NativeRendererTests \
@@ -70,6 +85,10 @@ jobs:
           grep -q '^50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 ' build/reopened-original.sha256.txt
           exit "$result"
       - name: Actual iPad contact workspace rotation (new UI only)
+        # A distinct platform's real test should still run if an iPhone
+        # assertion fails after the actual app/test bundle compiled. The
+        # job remains failed, with both assertions recorded independently.
+        if: ${{ !cancelled() && steps.simulator_build.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           set -euo pipefail

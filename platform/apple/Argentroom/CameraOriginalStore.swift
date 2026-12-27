@@ -80,6 +80,7 @@ struct CameraArchiveReceipt:Codable,Equatable,Sendable {
     let container:CameraArchiveContainer
     let providerRaw:Bool
     let created:Date
+    let capture:CameraCaptureEvidence? // optional for existing version-1 receipts
     var note:String? {
         if container == .unknown{return "设备返回了未识别格式，已保留原始字节。"}
         if requested.isRaw && container == .jpeg{return "请求了 \(requested.title)，设备实际返回 JPEG；不会将 JPEG 冒充 RAW。"}
@@ -142,7 +143,7 @@ extension CameraOriginalStore {
     /// bytes even if the camera provider does not return the requested kind.
     /// A failed receipt commit does not delete an already written camera file.
     static func archive(_ data:Data,requested:CameraSource,providerRaw:Bool,
-                        directory:URL?=nil,receiptDirectory:URL?=nil)throws->CameraArchiveEntry{
+                        directory:URL?=nil,receiptDirectory:URL?=nil,capture:CameraCaptureEvidence?=nil)throws->CameraArchiveEntry{
         guard !data.isEmpty,data.count<=sourceLimit else{throw StudioError.native("相机没有返回可保全的原片字节。")}
         let root=try directory ?? originalsDirectory(), receipts=try receiptDirectory ?? receiptsDirectory()
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
@@ -150,7 +151,7 @@ extension CameraOriginalStore {
         let fileName="Argentroom-\(id.uuidString).\(container.fileExtension(providerRaw:providerRaw))"
         let url=root.appendingPathComponent(fileName)
         let evidence=CameraArchiveReceipt(version:1,id:id,fileName:fileName,bytes:data.count,sha256:shaString(SHA256.hash(data:data)),
-            requested:requested,container:container,providerRaw:providerRaw,created:date)
+            requested:requested,container:container,providerRaw:providerRaw,created:date,capture:capture?.valid == true ? capture:nil)
         // UUID and no overwrite by any capture. Retain a nonempty file if
         // the following verification or private receipt publication fails.
         guard !FileManager.default.fileExists(atPath:url.path) else{throw StudioError.native("原片标识冲突。")}
@@ -184,6 +185,7 @@ extension CameraOriginalStore {
         let result=try JSONDecoder().decode(CameraArchiveReceipt.self,from:bytes)
         guard result.version==1,result.id==id,result.fileName==fileName,result.bytes>0,result.bytes<=sourceLimit,
               result.sha256.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil,
+              result.capture?.valid ?? true,
               (fileName as NSString).pathExtension==result.container.fileExtension(providerRaw:result.providerRaw)
               else{throw StudioError.native("相机原片凭证不匹配。")}
         return result
