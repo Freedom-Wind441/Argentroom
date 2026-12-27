@@ -214,10 +214,17 @@ private fun maximumReadout(c: CameraCharacteristics, raw: Size): MaximumReadout 
 /** A live Camera2 result, not the requested physical ID. CameraX remains the
  * sole session owner; the callback only observes capture metadata. */
 internal data class CameraOpticsObservation(val physicalId: String?, val focalMm: Float?, val zoomRatio: Float?)
+/** Retained only for a current opt-in native shutter, never in Compose state. */
+internal data class NativePreviewEvidence(
+    val session:android.hardware.camera2.CameraCaptureSession,
+    val result:android.hardware.camera2.TotalCaptureResult,
+    val receivedNs:Long,
+)
 
 @androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 internal fun observeCameraOptics(
     builder: androidx.camera.core.Preview.Builder,
+    onNativePreview: ((NativePreviewEvidence)->Unit)? = null,
     onOptics: (CameraOpticsObservation) -> Unit,
 ) {
     androidx.camera.camera2.interop.Camera2Interop.Extender(builder)
@@ -239,6 +246,7 @@ internal fun observeCameraOptics(
                     result.get(android.hardware.camera2.CaptureResult.CONTROL_ZOOM_RATIO)
                 }.getOrNull()?.takeIf { it.isFinite() && it > 0f } else null
                 onOptics(CameraOpticsObservation(id, focal, zoom))
+                onNativePreview?.invoke(NativePreviewEvidence(session,result,android.os.SystemClock.elapsedRealtimeNanos()))
             }
         })
 }

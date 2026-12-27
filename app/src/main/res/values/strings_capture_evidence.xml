@@ -50,4 +50,11 @@
     <string name="capture_evidence_geometry">RAW framing or focal metadata did not match; kept the actual framed JPEG</string>
     <string name="capture_evidence_memory">RAW decode memory admission refused</string>
     <string name="capture_evidence_decoder">Native RAW decode could not complete</string>
+    <string name="capture_evidence_native_route">Independent full-sensor RAW</string>
+    <string name="capture_evidence_native_camera">Actual camera / physical sensor</string>
+    <string name="capture_evidence_native_mode">Reported sensor pixel mode</string>
+    <string name="capture_evidence_native_default">Default readout</string>
+    <string name="capture_evidence_native_max">Maximum resolution</string>
+    <string name="capture_evidence_native_focal">Same-frame focal length</string>
+    <string name="capture_evidence_native_size">Captured native RAW buffer</string>
 </resources>

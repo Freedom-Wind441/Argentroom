@@ -17,4 +17,13 @@
     <string name="camera_raw_candidate">预计 RAW</string>
     <string name="camera_raw_companion_kept">未收到 RAW。JPEG 同拍文件已私下保留，没有自动生成 JPEG 成片。</string>
     <string name="camera_max_raw_normal_only">无法验证最高传感器读取，按常规 RAW 的实际像素保存。</string>
+    <string name="camera_native_raw_title">独立全传感器 RAW（实验）</string>
+    <string name="camera_native_raw_note">确认实时镜头和视场后独立采集一次完整原生 RAW，在其线性数据中完成数字裁切。仅兼容后摄、居中原生取景、关闭闪光且传感器 EV 归零时可用。不会自动切换 JPEG；可能短暂重新打开相机，实际支持因设备而异。</string>
+    <string name="camera_native_raw_candidate">原生 RAW 试用</string>
+    <string name="camera_native_raw_busy">全传感器 RAW 拍摄中</string>
+    <string name="camera_native_raw_saved">原生 RAW 已保存，正在从原片显影</string>
+    <string name="camera_native_raw_failed">原生 RAW 捕获被拒绝或中断；未自动改拍 JPEG 或重拍。</string>
+    <string name="camera_native_raw_resource">原生 RAW 需要更多内存或存储空间；不会自动改拍 JPEG。</string>
+    <string name="camera_native_raw_unavailable">独立 RAW 视场未获确认，只能拍摄实际可用的常规 RAW。</string>
+    <string name="camera_native_raw_reframe">已选择兼容 RAW 镜头，请确认新取景后再按快门。</string>
 </resources>

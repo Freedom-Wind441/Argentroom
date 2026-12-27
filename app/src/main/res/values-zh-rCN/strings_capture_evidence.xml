@@ -50,4 +50,11 @@
     <string name="capture_evidence_geometry">RAW 取景几何或焦距不匹配，显影实际取景 JPEG</string>
     <string name="capture_evidence_memory">RAW 解码内存预算未通过</string>
     <string name="capture_evidence_decoder">原生 RAW 解码未完成</string>
+    <string name="capture_evidence_native_route">独立全传感器 RAW</string>
+    <string name="capture_evidence_native_camera">实际相机 / 物理传感器</string>
+    <string name="capture_evidence_native_mode">真实反馈的传感器像素模式</string>
+    <string name="capture_evidence_native_default">常规读取</string>
+    <string name="capture_evidence_native_max">最高分辨率读取</string>
+    <string name="capture_evidence_native_focal">同帧焦距</string>
+    <string name="capture_evidence_native_size">实际捕获 RAW 像素阵列</string>
 </resources>

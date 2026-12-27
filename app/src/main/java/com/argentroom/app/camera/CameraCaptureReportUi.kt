@@ -41,6 +41,7 @@ internal fun CapturePlanRoute.label():Int=when(this){
     CapturePlanRoute.ZOOM_JPEG->R.string.capture_evidence_zoom_jpeg
     CapturePlanRoute.UNITY->R.string.capture_evidence_unity
     CapturePlanRoute.MAX_NATIVE->R.string.capture_evidence_max_route
+    CapturePlanRoute.NATIVE_RAW->R.string.capture_evidence_native_route
 }
 internal fun CaptureFallback.label():Int?=when(this){
     CaptureFallback.NONE->null
@@ -77,6 +78,15 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
         add(stringResource(R.string.capture_evidence_confirmed_zoom),it.confirmedZoom?.let{zoom->"${zoom.decimal()}×"})
         add(stringResource(R.string.capture_evidence_requested_max),it.requestedMaximum?.text())
     }
+    report.nativeCapture?.let{native->
+        add(stringResource(R.string.capture_evidence_native_camera),
+            if(native.physicalId!=null)"${native.cameraId} / ${native.physicalId}" else native.cameraId)
+        add(stringResource(R.string.capture_evidence_native_mode),
+            when(native.pixelMode){0->stringResource(R.string.capture_evidence_native_default)
+                1->stringResource(R.string.capture_evidence_native_max)
+                else->stringResource(R.string.capture_evidence_unknown)})
+        add(stringResource(R.string.capture_evidence_native_focal),"${native.focalMm.decimal()} mm")
+    }
     report.fallback.label()?.let{
         add(stringResource(R.string.capture_evidence_fallback),stringResource(it))
     }
@@ -99,6 +109,7 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
     }
     val sizes=listOfNotNull(
         report.sourceHeader.jpegFile?.let{stringResource(R.string.capture_evidence_jpeg_file) to it.text()},
+        report.nativeCapture?.raw?.let{stringResource(R.string.capture_evidence_native_size) to it.text()},
         stringResource(R.string.capture_evidence_decoded) to report.decode.decoded.text(),
         stringResource(R.string.capture_evidence_crop) to report.decode.linearCrop.text(),
         stringResource(R.string.capture_evidence_rendered) to report.render.rendered.text(),

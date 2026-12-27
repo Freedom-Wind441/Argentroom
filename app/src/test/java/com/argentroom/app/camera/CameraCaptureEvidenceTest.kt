@@ -119,4 +119,27 @@ class CameraCaptureEvidenceTest {
         assertEquals(report,CameraCaptureReport.read(report.json()))
         mockHeader.delete()
     }
+    @Test fun realNativeFactsAreOptionalAndSeparateFromPlannedAndDecodedState(){
+        val native=checkNotNull(CameraNativeEvidence.from(com.argentroom.app.camera.maxraw.NativeRawReceipt(
+            com.argentroom.app.camera.maxraw.RawSize(4080,3072),"0","2",900_000L,6.81f,0,false,6)))
+        assertEquals(CaptureExtent(4080,3072),native.raw)
+        assertEquals(native,CameraNativeEvidence.read(native.json()))
+        assertNull(CameraNativeEvidence.read(JSONObject(native.json().toString()).put("pixelMode",1)))
+        val choice=CameraShutterEvidence(CapturePlanRoute.NATIVE_RAW,true,false,2f,2f,23,23,6.81f,null)
+        val snapshot=settings.copy(shutterEvidence=choice,nativeCapture=native,
+            rawFraming=CameraRawFraming(2f,listOf(4080 to 3072),6.81f,true,6))
+        assertEquals(snapshot,CameraShotSettings.decode(snapshot.encode()))
+        assertNull(CameraShotSettings.decode(JSONObject(snapshot.encode()).apply{remove("nativeCapture")}.toString())!!.nativeCapture)
+        val geometry=CaptureDecodedGeometry(CaptureExtent(3056,4064),CaptureExtent(1528,2032))
+        val fact=CameraAttemptFacts(CaptureActualInput.DNG,CaptureFallback.NONE)
+        fact.decoded=geometry
+        fact.rendered=CaptureRenderGeometry(geometry.linearCrop,geometry.linearCrop,geometry.linearCrop)
+        fact.encoded=geometry.linearCrop
+        val f=File(ctx.cacheDir,"native-fact-header.jpg");actualJpeg(f,32,24)
+        val report=checkNotNull(fact.report(snapshot,f))
+        assertEquals(native,report.nativeCapture)
+        assertEquals(geometry,report.decode)
+        assertEquals(report,CameraCaptureReport.read(report.json()))
+        f.delete()
+    }
 }

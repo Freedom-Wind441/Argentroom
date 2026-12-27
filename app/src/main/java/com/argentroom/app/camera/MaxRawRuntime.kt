@@ -11,6 +11,9 @@ import androidx.lifecycle.Observer
 import com.argentroom.app.ProcessDispatchers
 import com.argentroom.app.camera.maxraw.MaxRawCapture
 import com.argentroom.app.camera.maxraw.RawSize
+import com.argentroom.app.camera.maxraw.NativeRawMode
+import com.argentroom.app.camera.maxraw.NativeRawReceipt
+import com.argentroom.app.camera.maxraw.NormalRawCamera
 import com.argentroom.app.diagnostics.Diag
 import com.argentroom.app.render.JvmMemoryReservation
 import com.argentroom.app.render.AppMemoryBudget
@@ -21,7 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
-/** CameraX and the separate experimental Camera2 MAX session may never own the
+/** CameraX and the dedicated Camera2 sessions may never own the
  * device at the same time. All lifecycle authority is process-wide and stays
  * held until the actual Camera2 close/write completion callback. */
 internal object MaxRawRuntime {
@@ -30,6 +33,13 @@ internal object MaxRawRuntime {
     val busy = mutableBusy.asStateFlow()
     private val mutableNotice = MutableStateFlow<Pair<Long, String>?>(null)
     val notice = mutableNotice.asStateFlow()
+    // A normal result must never be shown as MAX. UI integration is opt-in.
+    private val mutableNormalNotice = MutableStateFlow<Pair<Long, String>?>(null)
+    val normalNotice = mutableNormalNotice.asStateFlow()
+    private val mutableNormalActive=MutableStateFlow(false)
+    val normalActive=mutableNormalActive.asStateFlow()
+    private val mutableReceipt = MutableStateFlow<NativeRawReceipt?>(null)
+    val receipt = mutableReceipt.asStateFlow()
     private var noticeSequence = 0L
 
     private class Flight {
@@ -47,11 +57,40 @@ internal object MaxRawRuntime {
         }
     }
 
+    /** Experimental entry only. The caller must restore the original logical
+     * zoom on rebind. Refusal never issues a hidden second exposure. */
+    fun startNormal(
+        context: Context, camera: Camera, mode: NativeRawMode.Normal, recipe: SpCameraRecipe,
+        appOnly: Boolean, flashOff: Boolean, sensorEvIndex: Int, developing: Int,
+    ): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 28 || !flashOff || sensorEvIndex != 0 || developing != 0) return false
+        val lens = mode.lens
+        val snapshot = recipe.shotSettings ?: return false
+        val evidence = snapshot.shutterEvidence ?: return false
+        if (!evidence.requestedRaw || evidence.quickJpeg || evidence.confirmedZoom != mode.confirmedZoom ||
+            evidence.requestedZoom?.let { kotlin.math.abs(it - mode.confirmedZoom) <= .0001f } != true) return false
+        val framing = CameraRawFraming(mode.digitalCrop, listOf(lens.size.width to lens.size.height),
+            lens.focalMm, strictFocalMatch = true,expectedOrientation=mode.exif)
+        val route = CapturePlanRoute.NATIVE_RAW
+        val frozen = recipe.copy(shotSettings = snapshot.copy(rawFraming = framing,
+            shutterEvidence = evidence.copy(plan = route, requestedMaximum = null, previewFocalMm = lens.focalMm)))
+        return startDedicated(context, camera, lens.cameraId, lens.physicalId, lens.focalMm,
+            lens.size, mode.exif, frozen, appOnly, mode)
+    }
+
     fun start(
         context: Context, camera: Camera, logicalId: String, physicalId: String?,
         focalMm: Float, size: RawSize, exifOrientation: Int, recipe: SpCameraRecipe,
         appOnly: Boolean,
+    ) = startDedicated(context, camera, logicalId, physicalId, focalMm, size, exifOrientation,
+        recipe, appOnly, NativeRawMode.Maximum)
+
+    private fun startDedicated(
+        context: Context, camera: Camera, logicalId: String, physicalId: String?,
+        focalMm: Float, size: RawSize, exifOrientation: Int, recipe: SpCameraRecipe,
+        appOnly: Boolean, mode: NativeRawMode,
     ): Boolean {
+        val notices = if (mode is NativeRawMode.Normal) mutableNormalNotice else mutableNotice
         if (current != null || !size.valid || focalMm <= 0f || !focalMm.isFinite()) return false
         val snapshot = recipe.shotSettings ?: return false
         val app = context.applicationContext
@@ -60,6 +99,8 @@ internal object MaxRawRuntime {
             checkRawMeter = false)
         val owner = Flight()
         current = owner
+        mutableReceipt.value = null
+        mutableNormalActive.value = mode is NativeRawMode.Normal
         mutableBusy.value = true // Compose disposes its CameraX use cases.
         scope.launch {
             var reservation: JvmMemoryReservation? = null
@@ -71,7 +112,7 @@ internal object MaxRawRuntime {
                 // blocks another resumed camera screen from reopening first.
                 val warning = launch {
                     delay(5_000)
-                    mutableNotice.value = ++noticeSequence to "waiting_close"
+                    notices.value = ++noticeSequence to "waiting_close"
                 }
                 val closed = try {
                     withTimeoutOrNull(8_000) { waitForClosed(camera); true } == true
@@ -79,14 +120,31 @@ internal object MaxRawRuntime {
                 // No independent camera has been opened yet: ordinary
                 // CameraX may safely manage its own closing/rebinding state.
                 if (!closed) {
-                    mutableNotice.value = ++noticeSequence to "close_timeout"
+                    notices.value = ++noticeSequence to "close_timeout"
                     return@launch
                 }
                 if (owner.cancelled.get()) return@launch
                 val manager = app.getSystemService(CameraManager::class.java) ?: error("no_camera_manager")
-                val catalog = MaxRawCapture.probe(manager,logicalId)
-                if (size !in catalog.choices) error("max_mode_unavailable")
-                val reserveBytes = catalog.reserveBytes(size)
+                val reserveBytes = when (mode) {
+                    is NativeRawMode.Normal -> {
+                        val candidates = withContext(ProcessDispatchers.io) {
+                            NormalRawCamera.probe(manager, logicalId, physicalId)
+                        }
+                        if (mode.lens !in candidates) {
+                            notices.value = ++noticeSequence to "normal_lens_unverified"
+                            return@launch
+                        }
+                        size.reserveBytes
+                    }
+                    NativeRawMode.Maximum -> {
+                        val catalog = MaxRawCapture.probe(manager,logicalId)
+                        if (size !in catalog.choices) {
+                            notices.value = ++noticeSequence to (catalog.reason ?: "max_mode_unavailable")
+                            return@launch
+                        }
+                        catalog.reserveBytes(size)
+                    }
+                }
                 val capture = withContext(ProcessDispatchers.io) {
                     val memory = app.getSystemService(ActivityManager::class.java) ?: error("memory_unknown")
                     val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
@@ -110,9 +168,9 @@ internal object MaxRawRuntime {
                     owner.handle = MaxRawCapture.start(manager, MaxRawCapture.Request(
                         cameraId = logicalId, size = size, destination = capture.dng.absoluteFile,
                         exifOrientation = exifOrientation, reservedBytes = reservation?.bytes ?: 0,
-                        confirmedZoom = 1f, expectedFocalMm = focalMm, expectedActiveId = physicalId,
+                        confirmedZoom = 1f, expectedFocalMm = focalMm, expectedActiveId = physicalId, mode = mode,
                     ), onStalled = { reason ->
-                        mutableNotice.value = ++noticeSequence to reason
+                        notices.value = ++noticeSequence to reason
                     }, onFinished = { outcome ->
                         if (continuation.isActive) continuation.resume(outcome)
                     })
@@ -123,11 +181,20 @@ internal object MaxRawRuntime {
                 // Release capturing memory BEFORE a queued full RAW develop.
                 reservation?.close(); reservation = null
                 if (result?.saved != null && result.saved == capture.dng.absoluteFile && capture.dng.length() > 0L) {
+                    mutableReceipt.value = result.receipt
+                    val verifiedFacts=result.receipt?.let(CameraNativeEvidence::from)
+                    val captured=frozen.copy(shotSettings=frozen.shotSettings?.copy(nativeCapture=verifiedFacts))
+                    if (mode is NativeRawMode.Normal && owner.cancelled.get()) {
+                        // The writer won the race. Keep the exact source privately.
+                        withContext(ProcessDispatchers.io) { capture.retainDngOnly() }
+                        notices.value = ++noticeSequence to "retained"
+                        return@launch
+                    }
                     submitted = withContext(ProcessDispatchers.io) {
-                        SpCameraDevelop.submit(app, capture, frozen, useDng = true, appOnly = appOnly,
+                        SpCameraDevelop.submit(app, capture, captured, useDng = true, appOnly = appOnly,
                             dedicatedRawOnly = true) != null
                     }
-                    mutableNotice.value = ++noticeSequence to if (submitted) "saved" else "retained"
+                    notices.value = ++noticeSequence to if (submitted) "saved" else "retained"
                 } else {
                     // An adapter error can follow a completed private write.
                     // Recover only using its sealed receipt; don't publish a
@@ -137,11 +204,12 @@ internal object MaxRawRuntime {
                             if (capture.recoverMaximumRaw(::syncMaximumRawDirectory) && capture.dng.isFile) capture.retainDngOnly()
                         }
                     }
-                    mutableNotice.value = ++noticeSequence to (result?.reason ?: "not_started")
+                    notices.value = ++noticeSequence to (result?.reason ?: "not_started")
                 }
             } catch (failure: Throwable) {
-                Diag.w("maximum RAW capture stopped: ${failure.javaClass.simpleName}")
-                mutableNotice.value = ++noticeSequence to "stopped"
+                Diag.w("dedicated RAW capture stopped: ${failure.javaClass.simpleName}")
+                val reason = failure.message?.takeIf { it in setOf("memory","memory_unknown","storage","no_camera_manager") }
+                notices.value = ++noticeSequence to (reason ?: "stopped")
             } finally {
                 runCatching { reservation?.close() }
                 // The target may already have a committed DNG even if the
@@ -159,6 +227,7 @@ internal object MaxRawRuntime {
                 } finally {
                     if (current === owner) {
                         current = null
+                        mutableNormalActive.value=false
                         mutableBusy.value = false
                     }
                 }
