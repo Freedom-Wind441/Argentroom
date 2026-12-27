@@ -4,17 +4,20 @@ import Foundation
 import CryptoKit
 
 enum CameraSource: String, CaseIterable, Identifiable, Sendable {
-    case bayerRAW, jpeg
+    case bayerRAW, appleProRAW, jpeg
     var id:String {rawValue}
-    var title:String {self == .bayerRAW ? "RAW":"JPEG"}
-    var fileExtension:String {self == .bayerRAW ? "dng":"jpg"}
+    var title:String {
+        switch self{case .bayerRAW:return "RAW";case .appleProRAW:return "ProRAW";case .jpeg:return "JPEG"}
+    }
+    var isRaw:Bool{self != .jpeg}
+    var fileExtension:String{isRaw ? "dng":"jpg"}
     // This is only a container guard; AVCapturePhoto.isRawPhoto separately
     // establishes the acquisition route, and LibRaw performs actual decoding.
     func matchesContainer(_ data:Data)->Bool{
         let header=Array(data.prefix(4))
         guard header.count==4 else{return false}
         switch self{
-        case .bayerRAW:return header == [0x49,0x49,0x2a,0] || header == [0x4d,0x4d,0,0x2a]
+        case .bayerRAW,.appleProRAW:return header == [0x49,0x49,0x2a,0] || header == [0x4d,0x4d,0,0x2a]
         case .jpeg:return header[0]==0xff && header[1]==0xd8 && header[2]==0xff
         }
     }

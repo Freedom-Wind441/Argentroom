@@ -37,5 +37,5 @@ source=harmony/'entry/src/main/ets/model/FilmCovers.ets'
 artwork={v.stem:v.stem for v in (out/'covers').glob('*.webp')}
 artwork.update(aliases)
 assert all(material(k,v)['cover'] for k,v in stocks.items()),"Every current catalog entry must have real adopted art or documented reuse"
-source.write_text('export function filmCover(id: string): Resource {\n  switch (id) {\n'+''.join('    case "'+k+'": return $rawfile("covers/'+v+'.webp");\n' for k,v in sorted(artwork.items()))+'    default: return $media:app_icon;\n  }\n}\n')
+source.write_text('export function filmCover(id: string): Resource {\n  switch (id) {\n'+''.join('    case "'+k+'": return $rawfile("covers/'+v+'.webp");\n' for k,v in sorted(artwork.items()))+'    default: return $r("app.media.app_icon");\n  }\n}\n')
 print(f"Prepared {len(assets)} canonical optical assets, {len(films)} film records; {sum(a['size'] for a in assets)} native asset bytes.")

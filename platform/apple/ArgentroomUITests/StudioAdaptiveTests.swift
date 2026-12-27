@@ -160,7 +160,9 @@ final class StudioAdaptiveTests:XCTestCase {
         func pickerClosed(_ seconds:Double)->Bool{
             XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:grid)],timeout:seconds) == .completed
         }
-        selected.tap()
+        // Tap actual visible thumbnail/name, not the far date-column
+        // center of a wide accessibility row in the system Files service.
+        selected.coordinate(withNormalizedOffset:CGVector(dx:0.30,dy:0.35)).tap()
         if !pickerClosed(8){
             // Try a different legitimate system display mode, not a backdoor:
             // icon-cell selection can be flaky in the remote provider UI.
@@ -171,7 +173,9 @@ final class StudioAdaptiveTests:XCTestCase {
                 if list.waitForExistence(timeout:4),list.isHittable{
                     list.tap()
                     selected=file()
-                    if selected.waitForExistence(timeout:8),selected.isHittable{selected.tap()}
+                    if selected.waitForExistence(timeout:8),selected.isHittable{
+                        selected.coordinate(withNormalizedOffset:CGVector(dx:0.20,dy:0.4)).tap()
+                    }
                 }
             }
             if !pickerClosed(5){

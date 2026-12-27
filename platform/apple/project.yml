@@ -26,6 +26,18 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.argentroom.project
+            UTTypeDescription: Argentroom Darkroom Project
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification:
+              public.filename-extension: [argentroom]
+              public.mime-type: [application/vnd.argentroom.project]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Argentroom Darkroom Project
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.argentroom.project]
         UILaunchScreen:
           UIColorName: LaunchBackground
         NSPhotoLibraryUsageDescription: "仅在你选择 RAW+JPEG 相片时，读取所选相片的原始 RAW 资源；普通照片使用系统选择器。"

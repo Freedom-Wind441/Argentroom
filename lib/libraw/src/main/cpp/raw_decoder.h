@@ -204,6 +204,10 @@ enum class RawPacking : int {
     // the container's 8 bits, and the levels are the decoder's (0..65535).
     // The samples are lossy: they must never be presented as sensor-exact.
     LossyCompressed = 6,
+    // Lossless stored codes decoded through a validated monotone DNG
+    // LinearizationTable into a larger linear level domain. Stored bit width
+    // remains declaredBitsPerSample; distinct code count is separate.
+    LinearizedLossless = 7,
 };
 
 enum class RawPixelLayout : int {
@@ -249,11 +253,13 @@ enum class RawLevelProvenance : int {
 // unknown/not-applicable, never an inferred zero-bit sensor.
 struct RawPrecisionDescriptor {
     static constexpr int kVersion = 1;
+    static constexpr int kCompandedVersion = 2;
     static constexpr std::size_t kMaxBlackPatternEntries = 64U;
     static constexpr std::size_t kMaxCfaPatternEntries = 36U;
     // JNI carrier ABI v1. Kotlin validates these exact sizes before reading any
     // index; changing either requires a descriptor version bump and both-side tests.
     static constexpr std::size_t kJniWordCount = 136U;
+    static constexpr std::size_t kCompandedJniWordCount = 138U;
     static constexpr std::size_t kJniRealCount = 2U;
 
     int version = kVersion;
@@ -297,6 +303,10 @@ struct RawPrecisionDescriptor {
     // `outputSubsampleStep == 1` means that route did not reduce this result.
     int requestedMaxLongEdge = 0;
     int outputSubsampleStep = 1;
+    // Only descriptor v2 / LinearizedLossless. A lossless compressed code
+    // stream with a decompanding table is not an unmodified Bayer sensor.
+    std::uint32_t linearizedMaximum = 0;
+    std::uint32_t linearizationDistinctValues = 0;
 };
 
 // Linear scene-referred result. Pixels are interleaved RGB float32, row-major,

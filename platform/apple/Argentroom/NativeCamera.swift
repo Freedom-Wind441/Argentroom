@@ -20,6 +20,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     @Published private(set) var previewDevice:AVCaptureDevice?
     @Published private(set) var source:CameraSource = .jpeg
     @Published private(set) var rawAvailable=false
+    @Published private(set) var proRAWAvailable=false
     @Published private(set) var jpegMegapixels:Int?
     // Main-thread only; cleared when the sheet disappears.
     var onPhoto:((URL)->Void)?
@@ -27,8 +28,11 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     private var input:AVCaptureDeviceInput?
     private var rotation:AVCaptureDevice.RotationCoordinator?
     private var wanted=false
-    private var preferRAW=true
+    private var preferredSource:CameraSource = .bayerRAW
     private var activeCaptureSource:CameraSource = .jpeg
+    // Some configurations only advertise Bayer while ProRAW is disabled.
+    // Remember the true preceding capability per lens for reconfiguration.
+    private var bayerSupportedByLens:[String:Bool]=[:]
     private var pendingID:Int64?
     private var pendingSource:CameraSource?
     private var pendingFile:URL?
@@ -45,21 +49,41 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     private var bayerFormat:OSType?{
         output.availableRawPhotoPixelFormatTypes.first(where:{AVCapturePhotoOutput.isBayerRAWPixelFormat($0)})
     }
+    private var proRAWFormat:OSType?{
+        guard output.isAppleProRAWEnabled else{return nil}
+        return output.availableRawPhotoPixelFormatTypes.first(where:{AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)})
+    }
     private func publishReady(_ message:String?=nil){
         let camera=input?.device
         let running=wanted && session.isRunning && pendingID==nil
         let supported=running && bayerFormat != nil
-        let chosen:CameraSource=preferRAW && supported ? .bayerRAW:.jpeg
+        if running,let camera,!output.isAppleProRAWEnabled{
+            bayerSupportedByLens[camera.uniqueID]=supported
+        }
+        let selectableBayer=running && (supported || (camera.flatMap{bayerSupportedByLens[$0.uniqueID]} ?? false))
+        let proSupported=running && output.isAppleProRAWSupported
+        let chosen:CameraSource
+        switch preferredSource {
+        case .appleProRAW:chosen=proRAWFormat != nil ? .appleProRAW:(supported ? .bayerRAW:.jpeg)
+        case .bayerRAW:chosen=supported ? .bayerRAW:.jpeg
+        case .jpeg:chosen = .jpeg
+        }
+        let description:String
+        switch chosen{
+        case .bayerRAW:description="原生 Bayer RAW · DNG"
+        case .appleProRAW:description="Apple ProRAW · 计算摄影线性 DNG"
+        case .jpeg:description=supported ? "系统 JPEG":"系统 JPEG · 此镜头无 Bayer RAW"
+        }
         if running{activeCaptureSource=chosen}
         let available=devices.map{CameraLens(id:$0.uniqueID,title:Self.label($0))}
         let maximum=output.maxPhotoDimensions
         let mp=maximum.width>0 && maximum.height>0 ? Int((Double(maximum.width)*Double(maximum.height)/1_000_000).rounded()):nil
         DispatchQueue.main.async{[weak self] in
             guard let self else{return}
-            self.ready=running;self.rawAvailable=supported;self.source=chosen
+            self.ready=running;self.rawAvailable=selectableBayer;self.proRAWAvailable=proSupported;self.source=chosen
             self.lenses=available;self.activeLens=camera?.uniqueID ?? ""
             self.previewDevice=camera;self.jpegMegapixels=mp
-            self.status=message ?? (running ? (chosen == .bayerRAW ? "原生 Bayer RAW · DNG":supported ? "系统 JPEG":"系统 JPEG · 此镜头无 Bayer RAW"):"相机未能启动")
+            self.status=message ?? (running ? description:"相机未能启动")
         }
     }
     func start(){
@@ -97,6 +121,10 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         catch{publishReady(error.localizedDescription);return}
         if session.isRunning{session.stopRunning()}
         session.beginConfiguration()
+        // ProRAW capability is tied to the current input/format. Disable
+        // it before removing this input; re-enable only for an explicit
+        // preferred ProRAW route after capability discovery on the new lens.
+        if output.isAppleProRAWEnabled{output.isAppleProRAWEnabled=false}
         if session.canSetSessionPreset(.photo){session.sessionPreset = .photo}
         let previous=input
         if let previous{session.removeInput(previous)}
@@ -126,8 +154,12 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
             Int64($0.width)*Int64($0.height)<Int64($1.width)*Int64($1.height)
         }){output.maxPhotoDimensions=maxSize}
         rotation=AVCaptureDevice.RotationCoordinator(device:device,previewLayer:nil)
+        bayerSupportedByLens[device.uniqueID]=bayerFormat != nil
+        if preferredSource == .appleProRAW && output.isAppleProRAWSupported {output.isAppleProRAWEnabled=true}
         if wanted{session.startRunning()}
-        publishReady()
+        if preferredSource == .appleProRAW && proRAWFormat==nil{
+            publishReady("此镜头未提供 ProRAW；已显示可用格式，请确认")
+        }else{publishReady()}
     }
     func selectLens(_ id:String){
         queue.async{[weak self] in
@@ -139,11 +171,27 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     func selectSource(_ source:CameraSource){
         queue.async{[weak self] in
-            guard let self,self.pendingID==nil else{return}
-            if source == .bayerRAW && self.bayerFormat == nil {
-                self.publishReady("该镜头未提供 Bayer RAW");return
+            guard let self,self.wanted,self.input != nil,self.pendingID==nil else{return}
+            if source == .appleProRAW && !self.output.isAppleProRAWSupported{
+                self.publishReady("当前设备/镜头未提供 Apple ProRAW");return
             }
-            self.preferRAW=source == .bayerRAW;self.publishReady()
+            // Apple documents setting this before startRunning; never switch
+            // format during an in-flight shutter or pretend unsupported RAW.
+            let wantsPro=source == .appleProRAW
+            if self.output.isAppleProRAWEnabled != wantsPro{
+                DispatchQueue.main.async{self.ready=false;self.status="正在配置原始照片管线"}
+                if self.session.isRunning{self.session.stopRunning()}
+                self.session.beginConfiguration()
+                self.output.isAppleProRAWEnabled=wantsPro
+                self.session.commitConfiguration()
+                if self.wanted{self.session.startRunning()}
+            }
+            self.preferredSource=source
+            if wantsPro && self.proRAWFormat==nil{
+                self.publishReady("设备未公布 ProRAW 像素格式；请确认当前可用格式")
+            }else if source == .bayerRAW && self.bayerFormat==nil{
+                self.publishReady("当前镜头未公布 Bayer RAW；请确认 JPEG")
+            }else{self.publishReady()}
         }
     }
     func focus(at point:CGPoint){
@@ -173,14 +221,15 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
             guard let self,self.wanted,self.session.isRunning,self.pendingID==nil else{return}
             let settings:AVCapturePhotoSettings
             let source:CameraSource
-            if self.activeCaptureSource == .bayerRAW{
-                guard let raw=self.bayerFormat else{
-                    // A capability change must not silently make a RAW
-                    // shutter produce a JPEG. A subsequent explicit choice
-                    // is allowed after displaying the real state.
-                    self.preferRAW=false;self.publishReady("该镜头 RAW 不可用，请确认 JPEG 后重拍");return
+            if self.activeCaptureSource.isRaw{
+                let requested=self.activeCaptureSource
+                let raw:OSType?=requested == .appleProRAW ? self.proRAWFormat:self.bayerFormat
+                guard let raw else{
+                    // No invisible downgrade inside a shutter.
+                    self.preferredSource = .jpeg
+                    self.publishReady("所选 RAW 格式已失效，请确认当前格式后重拍");return
                 }
-                settings=AVCapturePhotoSettings(rawPixelFormatType:raw);source = .bayerRAW
+                settings=AVCapturePhotoSettings(rawPixelFormatType:raw);source=requested
             }else{
                 guard self.output.availablePhotoCodecTypes.contains(.jpeg) else{
                     self.publishReady("当前镜头没有 JPEG 编码能力");return
@@ -207,7 +256,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         let data=error==nil ? photo.fileDataRepresentation():nil
         queue.async{[weak self] in
             guard let self,self.pendingID==id,let source=self.pendingSource else{return}
-            guard (source == .bayerRAW)==actualRaw,let data else{
+            guard source.isRaw==actualRaw,let data else{
                 self.pendingError=error?.localizedDescription ?? "相机返回的格式不匹配";return
             }
             do{
@@ -317,8 +366,8 @@ struct NativeCamera:View{
                         Text(controller.status).font(.caption.monospaced())
                         if controller.source == .jpeg,let mp=controller.jpegMegapixels{
                             Text("此镜头 JPEG 上限 \(mp) MP").font(.caption2).foregroundStyle(.secondary)
-                        }else if controller.source == .bayerRAW{
-                            Text("实际原生 RAW 像素由设备提供").font(.caption2).foregroundStyle(.secondary)
+                        }else if controller.source.isRaw{
+                            Text(controller.source == .appleProRAW ? "实际 ProRAW 像素与计算处理由设备提供":"实际 Bayer RAW 像素由设备提供").font(.caption2).foregroundStyle(.secondary)
                         }
                     }.padding(10).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:14))
                 }
@@ -341,7 +390,7 @@ struct NativeCamera:View{
                             Button{controller.selectSource(source)}label:{
                                 Text(source.title).font(.caption.monospaced().weight(.medium)).padding(10)
                                     .background(controller.source==source ? .white.opacity(0.18):.clear,in:Capsule())
-                            }.buttonStyle(.plain).disabled(!controller.ready || (source == .bayerRAW && !controller.rawAvailable))
+                            }.buttonStyle(.plain).disabled(!controller.ready || (source == .bayerRAW && !controller.rawAvailable) || (source == .appleProRAW && !controller.proRAWAvailable))
                                 .accessibilityAddTraits(controller.source==source ? .isSelected:[])
                         }
                     }.padding(3).background(.ultraThinMaterial,in:Capsule())

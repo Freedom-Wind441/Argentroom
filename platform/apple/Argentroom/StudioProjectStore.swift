@@ -188,6 +188,7 @@ final class StudioProjectStore:@unchecked Sendable {
         // Original Android recipe and native working recipe have separate
         // immutable identity; further Apple saves cannot rewrite the former.
         project.foreignRecipe=prior?.foreignRecipe
+        if let prior,prior.foreignRecipe != nil{_=try verifiedForeign(prior,in:records)}
         var ownsForeign=false,committed=false
         let foreign=foreignURL(project.id,in:records)
         defer{if ownsForeign && !committed{try? FileManager.default.removeItem(at:foreign)}}
@@ -231,6 +232,29 @@ final class StudioProjectStore:@unchecked Sendable {
         published=true;committed=true
         return project
     }
+    private func verifiedForeign(_ project:StudioProject,in records:URL)throws->Data{
+        guard let receipt=project.foreignRecipe else{throw StudioProjectFailure.missing}
+        let file=foreignURL(project.id,in:records)
+        let values=try file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+        guard values.isRegularFile==true,values.isSymbolicLink != true,values.fileSize==receipt.byteCount else{throw StudioProjectFailure.changed}
+        let data=try Data(contentsOf:file)
+        guard data.count==receipt.byteCount,
+            SHA256.hash(data:data).map({String(format:"%02x",$0)}).joined()==receipt.sha256 else{throw StudioProjectFailure.changed}
+        let (hash,count,raw)=try CameraProjectTransfer.sourceIdentity(data)
+        guard hash==project.sourceHash,count==project.sourceBytes,raw==project.isRaw else{throw StudioProjectFailure.changed}
+        return data
+    }
+    // The untouched Android manifest is paired with its verified source,
+    // never with a modified native recipe or a different photograph.
+    func prepareOriginalAndroidPackage(_ id:UUID)throws->OriginalCameraPackage{
+        Self.lock.lock();defer{Self.lock.unlock()}
+        let (records,originals)=try folders()
+        let project=try readManifest(manifestURL(id,in:records))
+        let manifest=try verifiedForeign(project,in:records)
+        let source=sourceURL(project.sourceHash,in:originals)
+        try Self.verify(source,project:project)
+        return try OriginalCameraPackage.make(manifest:manifest,source:source)
+    }
     /// An independently owned working source. RAW is copied into a temporary
     /// immutable snapshot while the store lock protects it from deletion.
     /// Ordinary data is independent of the on-disk project file.
@@ -240,16 +264,7 @@ final class StudioProjectStore:@unchecked Sendable {
         guard FileManager.default.fileExists(atPath:manifestURL(id,in:records).path) else{throw StudioProjectFailure.missing}
         let project=try readManifest(manifestURL(id,in:records))
         let source=sourceURL(project.sourceHash,in:originals)
-        if let receipt=project.foreignRecipe{
-            let file=foreignURL(project.id,in:records)
-            let values=try file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
-            guard values.isRegularFile==true,values.isSymbolicLink != true,values.fileSize==receipt.byteCount else{throw StudioProjectFailure.changed}
-            let data=try Data(contentsOf:file)
-            guard data.count==receipt.byteCount,
-                SHA256.hash(data:data).map({String(format:"%02x",$0)}).joined()==receipt.sha256 else{throw StudioProjectFailure.changed}
-            let (hash,count,raw)=try CameraProjectTransfer.sourceIdentity(data)
-            guard hash==project.sourceHash,count==project.sourceBytes,raw==project.isRaw else{throw StudioProjectFailure.changed}
-        }
+        if project.foreignRecipe != nil { _=try verifiedForeign(project,in:records) }
         if project.isRaw{
             guard try source.resourceValues(forKeys:[.fileSizeKey]).fileSize==project.sourceBytes else{throw StudioProjectFailure.changed}
             let working=try RawDocument.importStoredFile(source,originalName:project.originalName)

@@ -18,6 +18,11 @@ export interface Recipe {
   frameFormat?: string;
   frameFog?: number;
   frameLeaks?: number;
+  cropActive?: boolean;
+  cropCenterX?: number;
+  cropCenterY?: number;
+  cropSizeX?: number;
+  cropSizeY?: number;
 }
 export interface RenderResult {
   rgba: ArrayBuffer;
@@ -26,16 +31,20 @@ export interface RenderResult {
   reference: ArrayBuffer;
   refWidth: number;
   refHeight: number;
+  referenceEncoding: number;
   sourceWidth: number;
   sourceHeight: number;
   effectiveBits: number;
   processedBits: number;
+  storedBits:number;
+  linearizationValues:number;
+  linearizedMaximum:number;
   proxy: boolean;
 }
 export const configure: (assetDir: string) => boolean;
 export const cancel: () => void;
 export const releasePreview: () => boolean;
-export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number) => Promise<RenderResult>;
+export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number, includeReference?: boolean) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
   admittedBytes: number, recipe: Recipe, includeReference?: boolean) => Promise<RenderResult>;
 
@@ -52,3 +61,5 @@ export interface CameraProjectProjection {
   recipe: Recipe;
 }
 export const inspectProject: (manifest: ArrayBuffer) => CameraProjectProjection;
+export interface NativeCropRect {x:number;y:number;width:number;height:number;}
+export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,sy:number)=>NativeCropRect;
