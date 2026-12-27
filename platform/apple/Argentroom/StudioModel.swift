@@ -129,6 +129,11 @@ final class StudioModel: ObservableObject {
         guard let film=currentFilm,!film.positive else{return []}
         return papers.filter{!film.monochrome || $0.monochrome}
     }
+    var canExpandPrintHighlights:Bool{
+        recipe.film.withCString{film in
+            recipe.paperID.withCString{paper in ar_camera_project_print_edr_available(film,paper)==1}
+        }
+    }
     private func selectingFilm(_ stock:FilmStock,from base:Recipe)->Recipe{
         // Same stock: retain the user's deliberate paper choice. A different
         // stock loads that negative's actual catalog target, as Android does;
@@ -459,6 +464,7 @@ final class StudioModel: ObservableObject {
     func resetAdjustments(){
         endAdjustment()
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
+        if recipe.printHighlightExpansion != nil{next.printHighlightExpansion=false}
         recipe=next
     }
     func open(_ data:Data,name:String="相册照片") {

@@ -32,6 +32,7 @@ typedef struct {
     int32_t crop_active;
     double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
     int32_t has_unmapped_geometry,has_unmapped_masks,has_unmapped_stamp;
+    int32_t print_extended_range;
 } ARCameraProjectInfo;
 
 /* Validates schema/version, exact bounded source identity and the currently
@@ -39,6 +40,9 @@ typedef struct {
  * present in the caller's original manifest (not silently reconstructed).
  * Returns 0 for validity; no publication or image decode is performed. */
 int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t length,ARCameraProjectInfo* output);
+/* Pure catalog query; empty paper resolves the real target print. 1 =
+ * active optical expansion table, 0 = dormant/not available, -1 invalid. */
+int32_t ar_camera_project_print_edr_available(const char* film,const char* paper);
 /* Explicit, limited reverse mapping of existing Android-origin edited
  * recipes. Callers MUST already verify the original manifest and source
  * receipt; this only edits bounded JSON tokens and keeps untouched bytes. */
@@ -50,7 +54,8 @@ enum {
     AR_PROJECT_EDIT_GRAIN=1u<<8, AR_PROJECT_EDIT_AUTO_EXPOSURE=1u<<9,
     AR_PROJECT_EDIT_RAW_WB=1u<<10, AR_PROJECT_EDIT_CROP=1u<<11,
     AR_PROJECT_EDIT_MATERIALS=1u<<12, AR_PROJECT_EDIT_FRAME=1u<<13,
-    AR_PROJECT_EDIT_ALL=(1u<<14)-1
+    AR_PROJECT_EDIT_PRINT_EDR=1u<<14,
+    AR_PROJECT_EDIT_ALL=(1u<<15)-1
 };
 typedef struct {
     uint32_t mask;
@@ -65,6 +70,10 @@ typedef struct {
     const char* print_id;
     const char* frame_format;
     double frame_fog,frame_leaks;
+    /* A material change with active EDR requires proof the current native
+     * recipe actually represents that control. Zero known preserves legacy
+     * clients; an explicit EDR edit uses print_extended_range itself. */
+    int32_t material_edr_known,print_extended_range;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

@@ -58,8 +58,8 @@ The pure native writer retains every source byte and unknown recipe token.
 It maps only known film IDs, compatible active print stock, positive direct
 scan/negative print route, and an explicitly composition-preserving standard
 physical rebate. A recognized LC display transform is cleared only when the
-user deliberately changes to another ordinary stock. Unsupported old DI,
-negative scan, EDR, custom development, grain/grade/filtration combinations,
+user deliberately changes to another ordinary stock. The first ordinary-material milestone rejects old DI,
+negative scan, unmapped EDR, custom development, grain/grade/filtration combinations,
 fixed-gate or annotated frames reject the requested transition while allowing
 a copy of the original complete package.
 
@@ -73,3 +73,40 @@ also directly compared with explicit Android Y68/M0/C0 filtration of the same
 actual RAW. The Harmony host N-API model verifies exact file bytes against those
 Android-importer-validated outputs. These are bounded, reproducible host proofs,
 not a blanket cross-device or all-advanced-recipe color-equivalence claim.
+
+
+## Physical print highlight expansion (EDR)
+
+This later native mapping uses the existing paper-specific optical
+`edr_tone_map` engine stage. It is **not** display HDR. A previously saved
+native recipe without an explicit value still renders with the old native
+off default; an actual imported Android flag is applied and can be deliberately
+edited. Native material changes with active EDR require a known mapped value,
+rather than silently assuming the old native preview represented it. Reversal,
+negative direct scanning and silver prints do not activate this colour-paper
+stage.
+
+The actual driver reads the existing canonical stock catalog and exact profile
+tables. Host N-API checked all 1,750 film/paper/default combinations (814
+active); a real scene-linear CC0 source rendered 1,398,784 RGBA bytes at this
+host preview size, with absent/explicit off and reversal/silver bypasses
+exact, on producing genuinely changed image data. The independent shared
+engine proof at 504 x 378 (16-bit processed RAW) changed 79,743 of 762,048
+RGBA bytes for Portra 400 printed on Kodak 2383; maximum code change 159.
+Explicit Android optical flags and product bridge result matched exactly;
+legacy off SHA-256 `7231ccd64c5ef29774e902ba90c91dca3a5116f926e346da32c44e9194a19fa3`
+and on SHA-256 `32ec1dbcfcf14ab88e1f6eb22db0f3382c7da18552dc07bda9e4196553ac0c3b`.
+This demonstrates real functionality, not calibrated absolute colour accuracy.
+
+The `verify_print_edr_projects.py` writer derives six project combinations
+from the two actual Android export fixtures. Original DNG and all unrelated
+tokens are preserved. The native turn-on derivative has SHA-256
+`10bc7e0dd27550adc9b0a98a23e040c22898158d214ec0a76cd7b867e508b793`,
+identical to a previously actually produced Android container with the same
+source and EDR enabled. The actual Android
+`actualNativePrintHighlightExpansionDerivativesRoundTrip` test imported all
+six, verified independent source identities, exact source hash and actual
+engine print flags (including the positive dormant-flag route).
+Production Harmony N-API wrote each exact independent writer artifact and
+reopened its source and recipe. No device, install or hardware performance
+claim is made by these host checks.

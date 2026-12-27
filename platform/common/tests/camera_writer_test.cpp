@@ -25,6 +25,20 @@ int main(int argc,char** argv) {
         } else if (kind=="b" || kind=="jpeg") {
             c.filmEV=-.75; c.paperEV=1; c.shadows=-12;
             c.crop=Crop{true,.62,.39,.35,.25};
+        } else if (kind=="edr-on") {
+            c.printEDR=true;
+        } else if (kind=="edr-off") {
+            c.printEDR=false;
+        } else if (kind=="edr-switch") {
+            c.materials=Materials{"kodak_vision3_500t","",true};
+        } else if (kind=="edr-enable-switch") {
+            c.materials=Materials{"kodak_portra_400","kodak_portra_endura",true};c.printEDR=true;
+        } else if (kind=="edr-disable-switch") {
+            c.materials=Materials{"kodak_vision3_500t","",false};c.printEDR=false;
+        } else if (kind=="edr-positive") {
+            c.materials=Materials{"fujifilm_velvia_100","",true};
+        } else if (kind=="edr-legacy-off") {
+            c.materials=Materials{"kodak_vision3_500t","",false};
         } else if (kind=="slide") {
             c.materials=Materials{"fujifilm_velvia_100",""};
         } else if (kind=="negative") {

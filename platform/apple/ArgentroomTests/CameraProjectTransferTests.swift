@@ -19,6 +19,7 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(recipe.paperID,"kodak_2383")
         XCTAssertEqual(recipe.filmEV,0.5);XCTAssertEqual(recipe.shadows,25);XCTAssertEqual(recipe.highlights,-15)
         XCTAssertEqual(recipe.halo,0.75);XCTAssertEqual(recipe.headroom,3)
+        XCTAssertTrue(recipe.highlightExpansionEnabled,"Android's actual physical print flag is now represented")
         XCTAssertEqual(recipe.rawSettings.mode,.custom)
         XCTAssertEqual(recipe.rawSettings.temperature,4200)
         XCTAssertEqual(recipe.rawSettings.tint,1.15,accuracy:0.00001)
@@ -63,7 +64,11 @@ final class CameraProjectTransferTests:XCTestCase {
         let independentOriginal=try fresh.prepareOriginalAndroidPackage(independent.id)
         XCTAssertEqual(try Data(contentsOf:independentOriginal.url),sourceData)
         var differentStock=next;differentStock.film="fujifilm_velvia_100"
+        differentStock.printHighlightExpansion=nil // pre-EDR native stored look
         XCTAssertThrowsError(try fresh.prepareDerivedAndroidPackage(saved.id,recipe:differentStock,uprightWidth:4000,uprightHeight:3000))
+        differentStock.printHighlightExpansion=true
+        let confirmed=try fresh.prepareDerivedAndroidPackage(saved.id,recipe:differentStock,uprightWidth:4000,uprightHeight:3000)
+        XCTAssertTrue(try CameraProjectTransfer.read(confirmed.url).recipe.highlightExpansionEnabled)
         XCTAssertThrowsError(try fresh.prepareDerivedAndroidPackage(saved.id,recipe:recipe,uprightWidth:4000,uprightHeight:3000))
         XCTAssertEqual(try Data(contentsOf:manifestFile),transfer.manifest)
         XCTAssertEqual(try Data(contentsOf:untouched.url),sourceData)
@@ -134,6 +139,48 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(restored.pixels,original.pixels)
         XCTAssertEqual(try Data(contentsOf:fixture),originalBytes)
         XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
+    func testActualPrintHighlightExpansionPreservesLegacyAndForeignRecipes()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let standard=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-standard-materials",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let a=try CameraProjectTransfer.read(fixture),b=try CameraProjectTransfer.read(standard)
+        XCTAssertEqual(a.recipe.printHighlightExpansion,true);XCTAssertEqual(b.recipe.printHighlightExpansion,false)
+        let legacyData=try JSONEncoder().encode(Recipe())
+        let legacy=try JSONDecoder().decode(Recipe.self,from:legacyData)
+        XCTAssertNil(legacy.printHighlightExpansion);XCTAssertFalse(legacy.highlightExpansionEnabled)
+        func check(_ parent:CameraProjectTransfer,_ recipe:Recipe,_ expected:String)throws->CameraProjectTransfer{
+            let doc=try CameraProjectTransfer.derivedManifest(parent.manifest,current:recipe,uprightWidth:4032,uprightHeight:3024)
+            let package=try OriginalCameraPackage.make(manifest:doc,source:parent.source,derived:true)
+            let sha=SHA256.hash(data:try Data(contentsOf:package.url)).map{String(format:"%02x",$0)}.joined()
+            XCTAssertEqual(sha,expected)
+            let next=try CameraProjectTransfer.read(package.url)
+            XCTAssertEqual(next.hash,a.hash)
+            XCTAssertEqual(next.recipe.highlightExpansionEnabled,recipe.highlightExpansionEnabled)
+            return next
+        }
+        var off=a.recipe;off.printHighlightExpansion=false
+        let offProject=try check(a,off,"7cecb73eff58288ea5e145c76fbac2fe2246732fc6898e7eecb75a0a0d782ffd")
+        var on=b.recipe;on.printHighlightExpansion=true
+        _ = try check(b,on,"10bc7e0dd27550adc9b0a98a23e040c22898158d214ec0a76cd7b867e508b793")
+        var switchStock=a.recipe;switchStock.film="kodak_vision3_500t";switchStock.paperID=""
+        _ = try check(a,switchStock,"b1c15aacc618d6b72e31ce010f50b5ce622241fb35c70d59f59e1fc9b3495934")
+        var enableAndSwitch=b.recipe;enableAndSwitch.paperID="kodak_portra_endura";enableAndSwitch.printHighlightExpansion=true
+        _ = try check(b,enableAndSwitch,"e14f3ea65370720b3083cadb94ca36e08c0721580c1f1a14d5c13982316dee16")
+        var explicitLegacy=switchStock;explicitLegacy.printHighlightExpansion=nil
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(a.manifest,current:explicitLegacy,uprightWidth:4032,uprightHeight:3024))
+        // Real native RAW and paper are the inputs. Toggling optical EDR
+        // changes the actual output, but not the source or projection.
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:assets)
+        guard case .raw(let raw)=try a.workingSource()else{return XCTFail("DNG became JPEG")}
+        let decoded=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:240_000,settings:a.recipe.rawSettings)
+        let first=try await renderer.renderRaw(decoded,recipe:a.recipe)
+        let disabled=try await renderer.renderRaw(decoded,recipe:offProject.recipe)
+        let repeatOn=try await renderer.renderRaw(decoded,recipe:a.recipe)
+        XCTAssertNotEqual(first.pixels,disabled.pixels);XCTAssertEqual(first.pixels,repeatOn.pixels)
+        XCTAssertEqual(first.width,disabled.width);XCTAssertEqual(first.height,disabled.height)
+        XCTAssertEqual(raw.sha256,a.hash)
     }
 
     func testTruncatedOrChangedPackageDoesNotReturnOriginal()throws{

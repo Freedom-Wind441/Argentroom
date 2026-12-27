@@ -44,11 +44,18 @@ final class StudioContactSheetTests:XCTestCase{
         let vision=try XCTUnwrap(studio.films.first{$0.id=="kodak_vision3_500t"})
         let slide=try XCTUnwrap(studio.films.first{$0.id=="fujifilm_velvia_100"})
         studio.recipe.film=portra.id;studio.recipe.paperID="kodak_2383"
+        studio.recipe.printHighlightExpansion=true
+        XCTAssertTrue(studio.canExpandPrintHighlights)
         studio.selectFilm(portra);XCTAssertEqual(studio.recipe.paperID,"kodak_2383")
         studio.selectFilm(vision);XCTAssertEqual(studio.recipe.film,vision.id);XCTAssertEqual(studio.recipe.paperID,"")
         studio.recipe.paperID="kodak_portra_endura"
         studio.selectFilm(slide);XCTAssertTrue(studio.recipe.paperID.isEmpty)
+        XCTAssertFalse(studio.canExpandPrintHighlights)
+        XCTAssertTrue(studio.recipe.highlightExpansionEnabled,"Dormant flag is preserved, not active on a slide")
         studio.selectFilm(portra);XCTAssertTrue(studio.recipe.paperID.isEmpty)
+        XCTAssertTrue(studio.canExpandPrintHighlights)
+        studio.recipe.paperID="ilford_multigrade_iv_rc"
+        XCTAssertFalse(studio.canExpandPrintHighlights)
     }
     @MainActor func testCancelledContactSequenceDoesNotCompleteOtherProofsOrApplyAnything()async throws{
         let studio=StudioModel();studio.openSample()

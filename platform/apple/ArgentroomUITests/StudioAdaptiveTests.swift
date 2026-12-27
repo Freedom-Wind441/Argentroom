@@ -108,6 +108,43 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertTrue(selected.waitForExistence(timeout:8));XCTAssertTrue(selected.isSelected)
         let screenshot=XCTAttachment(screenshot:XCUIScreen.main.screenshot());screenshot.name="iPhone-darkroom-native-dock";screenshot.lifetime = .keepAlways;add(screenshot)
     }
+    @MainActor func testIPhonePrintHighlightExpansionControlsActualPaperRoute()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone paper control test")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
+        let search=app.textFields["film-search"].firstMatch
+        func choose(_ query:String,_ id:String)throws{
+            XCTAssertTrue(search.waitForExistence(timeout:10))
+            let clear=app.buttons["清空胶片搜索"]
+            if clear.exists&&clear.isHittable{clear.tap()}
+            search.tap()
+            if let previous=search.value as? String,previous != "搜索胶片 / ISO",!previous.isEmpty{
+                search.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:previous.count))
+            }
+            search.typeText(query)
+            let card=app.buttons["film."+id].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout:12))
+            expectation(for:NSPredicate(format:"hittable == true"),evaluatedWith:card);waitForExpectations(timeout:10)
+            card.tap();XCTAssertTrue(card.isSelected)
+        }
+        try choose("Portra 400","kodak_portra_400")
+        let panel=app.buttons["mobile-panel-1"]
+        XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let toggle=app.switches["print-highlight-expansion"].firstMatch
+        for _ in 0..<4 where !toggle.exists || !toggle.isHittable{app.swipeUp()}
+        XCTAssertTrue(toggle.waitForExistence(timeout:10));XCTAssertTrue(toggle.isHittable&&toggle.isEnabled)
+        XCTAssertEqual(toggle.value as? String,"0")
+        toggle.tap();XCTAssertEqual(toggle.value as? String,"1")
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        proof.name="iPhone-real-paper-highlight-expansion";proof.lifetime = .keepAlways;add(proof)
+        app.buttons["mobile-panel-0"].tap()
+        try choose("Tri-X 400","kodak_tri_x_400")
+        panel.tap()
+        for _ in 0..<4 where !toggle.exists || !toggle.isHittable{app.swipeUp()}
+        XCTAssertTrue(toggle.waitForExistence(timeout:10))
+        XCTAssertFalse(toggle.isEnabled,"A silver print has no active colour expansion curve")
+        XCTAssertEqual(toggle.value as? String,"0")
+    }
     @MainActor func testIPhonePersonalLookPersistsAcrossLaunch() throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone looks test")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()

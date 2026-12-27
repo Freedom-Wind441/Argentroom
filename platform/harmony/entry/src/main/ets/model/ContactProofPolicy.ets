@@ -25,6 +25,7 @@ export function proofVariant(base:Recipe,stock:ProofStock):Recipe{
   return {film:stock.id,filmEV:base.filmEV,paperID:selectedPaper(base.paperID,base.film,stock),paperEV:base.paperEV,
     highlights:base.highlights,shadows:base.shadows,whites:base.whites,blacks:base.blacks,halo:base.halo,
     headroom:base.headroom,fast:base.fast,grain:base.grain,autoExposure:base.autoExposure,
+    printHighlightExpansion:base.printHighlightExpansion,
     rawWhiteBalance:base.rawWhiteBalance,rawTemperature:base.rawTemperature,rawTint:base.rawTint,
     cropActive:base.cropActive,cropCenterX:base.cropCenterX,cropCenterY:base.cropCenterY,cropSizeX:base.cropSizeX,cropSizeY:base.cropSizeY,
     frameFormat:'',frameFog:0,frameLeaks:0};

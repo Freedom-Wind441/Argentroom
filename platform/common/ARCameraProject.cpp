@@ -120,6 +120,10 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
         out.whites=num(child(camera,"toneWhites"),0,-100,100);
         out.blacks=num(child(camera,"toneBlacks"),0,-100,100);
         out.auto_exposure=boolean(child(camera,"autoExposure"),true);
+        if(const auto* printSettings=child(recipe,"print")){
+            require(printSettings->is_object());
+            out.print_extended_range=boolean(child(*printSettings,"extendedDynamicRange"),false);
+        }
         const auto& print=object(recipe,"enlarger");
         out.paper_ev=std::log2(num(child(print,"printExposure"),1,1.0/256.0,256));
         const auto& hal=object(recipe,"halation");

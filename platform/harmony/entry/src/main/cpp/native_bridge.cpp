@@ -56,7 +56,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -97,6 +97,13 @@ void recipe(napi_env e,napi_value v,Task& t){
     t.options.fast=boolean(e,prop(e,v,"fast"));
     t.options.grain=boolean(e,prop(e,v,"grain"));
     t.options.auto_exposure=boolean(e,prop(e,v,"autoExposure"));
+    bool hasEDR=false;AR_NAPI(napi_has_named_property(e,v,"printHighlightExpansion",&hasEDR));
+    if(hasEDR){
+        napi_value value=prop(e,v,"printHighlightExpansion");napi_valuetype type;AR_NAPI(napi_typeof(e,value,&type));
+        if(type!=napi_undefined){
+            t.printEDRSpecified=true;t.options.print_extended_range=boolean(e,value)?1:0;
+        }
+    }
     if(t.raw){
         bool hasBalance=false;AR_NAPI(napi_has_named_property(e,v,"rawWhiteBalance",&hasBalance));
         if(hasBalance){
@@ -390,6 +397,15 @@ napi_value raw(napi_env e,napi_callback_info info){
         return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }
+napi_value supportsPrintHighlightExpansion(napi_env e,napi_callback_info call){
+    try{
+        size_t n=2;napi_value args[2];AR_NAPI(napi_get_cb_info(e,call,&n,args,nullptr,nullptr));
+        if(n!=2)throw std::runtime_error("expected film and print identity");
+        const auto film=str(e,args[0]),paper=str(e,args[1],true);
+        const auto status=ar_camera_project_print_edr_available(film.c_str(),paper.c_str());
+        napi_value result;AR_NAPI(napi_get_boolean(e,status==1,&result));return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
 napi_value inspectProject(napi_env e,napi_callback_info call){
     try{
         size_t n=1; napi_value arg[1]; AR_NAPI(napi_get_cb_info(e,call,&n,arg,nullptr,nullptr));
@@ -420,6 +436,7 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         setNumber(look,"whites",info.whites);setNumber(look,"blacks",info.blacks);
         setNumber(look,"halo",info.halation);setNumber(look,"headroom",info.headroom);
         setBool(e,look,"autoExposure",info.auto_exposure!=0);setBool(e,look,"grain",info.grain!=0);setBool(e,look,"fast",true);
+        setBool(e,look,"printHighlightExpansion",info.print_extended_range!=0);
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
         setNumber(look,"frameFog",info.frame_fog);setNumber(look,"frameLeaks",info.frame_leaks);
@@ -480,6 +497,10 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         ARProjectEdits edits{};
         if(changedMaterials){
             edits.mask|=AR_PROJECT_EDIT_MATERIALS;edits.film_id=t.film.c_str();edits.print_id=t.paper.c_str();
+            edits.material_edr_known=t.printEDRSpecified?1:0;edits.print_extended_range=t.options.print_extended_range;
+        }
+        if(t.printEDRSpecified&&t.options.print_extended_range!=info.print_extended_range){
+            edits.mask|=AR_PROJECT_EDIT_PRINT_EDR;edits.print_extended_range=t.options.print_extended_range;
         }
         if(changedFrame){
             edits.mask|=AR_PROJECT_EDIT_FRAME;edits.frame_format=t.frame.c_str();
@@ -532,7 +553,7 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         struct Owned { AREditedManifest v{};~Owned(){ar_camera_project_edited_manifest_free(&v);} } out;
         if(ar_camera_project_edit_manifest(static_cast<const uint8_t*>(data),length,&edits,&out.v)){
             if(changedMaterials||changedFrame)
-                throw std::runtime_error("原工程含尚未等价适配的显影、相纸或片边路径（高光恢复、负片扫描 / DI、专门冲洗、银盐级别或片边标记等）；可复制原 Android 工程，或保留独立本机版本。");
+                throw std::runtime_error("原工程含尚未等价适配的显影、相纸或片边路径（旧本机未确认高光扩展、负片扫描 / DI、专门冲洗、银盐级别或片边标记等）；可复制原 Android 工程，或保留独立本机版本。");
             throw std::runtime_error("changed controls are not compatible with the original Android recipe");
         }
         napi_value result;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,out.v.length,&dst,&result));
@@ -572,7 +593,8 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr},
-        {"deriveProjectManifest",nullptr,deriveProjectManifest,nullptr,nullptr,nullptr,napi_default,nullptr}
+        {"deriveProjectManifest",nullptr,deriveProjectManifest,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"supportsPrintHighlightExpansion",nullptr,supportsPrintHighlightExpansion,nullptr,nullptr,nullptr,napi_default,nullptr}
 #ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
         ,{"outputStorageStats",nullptr,outputStorageStats,nullptr,nullptr,nullptr,napi_default,nullptr}
 #endif

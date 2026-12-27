@@ -12,6 +12,7 @@ export interface Recipe {
   fast: boolean;
   grain: boolean;
   autoExposure: boolean;
+  printHighlightExpansion?: boolean;
   rawWhiteBalance?: number;
   rawTemperature?: number;
   rawTint?: number;
@@ -73,4 +74,5 @@ export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,
 
 export const validateRecipe:(recipe:Recipe)=>boolean;
 
+export const supportsPrintHighlightExpansion:(film:string,paper:string)=>boolean;
 export const deriveProjectManifest:(manifest:ArrayBuffer,recipe:Recipe,referenceWidth:number,referenceHeight:number)=>ArrayBuffer;

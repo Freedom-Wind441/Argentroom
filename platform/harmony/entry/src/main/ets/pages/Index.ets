@@ -3,6 +3,7 @@ import { common, appManager } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
 import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/NativeStudio';
 import { filmCover } from '../model/FilmCovers';
+import native from 'libentry.so';
 import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
 import { NativeCameraPage } from './NativeCameraPage';
 import { ProofStock, proofDefaults, proofVariant, selectedPaper } from '../model/ContactProofPolicy';
@@ -67,6 +68,8 @@ struct Index {
   @State private whites: number = 0;
   @State private blacks: number = 0;
   @State private paperEV: number = 0;
+  @State private printHighlightExpansion: boolean = false;
+  private printHighlightExplicit: boolean = false;
   @State private halo: number = 1;
   @State private headroom: number = 4;
   @State private fast: boolean = true;
@@ -146,6 +149,7 @@ struct Index {
     return { film: this.film, filmEV: this.filmEV, paperID: this.paperID, paperEV: this.paperEV,
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
       headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure,
+      printHighlightExpansion: this.printHighlightExplicit ? this.printHighlightExpansion : undefined,
       rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
       frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks,
       cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
@@ -186,6 +190,8 @@ struct Index {
       if (requestedRecipe) {
         const r=requestedRecipe;
         this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
+        this.printHighlightExplicit=r.printHighlightExpansion!==undefined;
+        this.printHighlightExpansion=r.printHighlightExpansion??false;
         this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
         this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
@@ -302,6 +308,9 @@ struct Index {
     const current = this.currentFilm();
     if (!current || current.group === 'color_reversal') { return []; }
     return this.papers.filter((paper: Film) => !current.monochrome || paper.monochrome);
+  }
+  private canExpandPrintHighlights():boolean{
+    return native.supportsPrintHighlightExpansion(this.film,this.paperID);
   }
   private chooseFilm(stock: Film): void {
     if (this.exporting) { return; }
@@ -835,6 +844,17 @@ struct Index {
               .onClick(()=>{this.showNote(this.compatiblePapers()[this.paperIndex()-1]);})
           }
           this.Dial('相纸亮度 · EV', this.paperEV, -3, 3, (v: number) => { this.paperEV = v; })
+          Row() {
+            Column({space:3}) {
+              Text('相纸高光扩展').fontSize(14).fontColor('#F4F0EA')
+              Text(this.canExpandPrintHighlights()?'使用相纸专属光学曲线，非屏幕 HDR':'此相纸没有可用的彩色印放扩展曲线')
+                .fontSize(11).fontColor('#AAA49B')
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Toggle({type:ToggleType.Switch,isOn:this.canExpandPrintHighlights()&&this.printHighlightExpansion}).selectedColor(this.accent)
+              .enabled(this.canExpandPrintHighlights()&&!this.exporting)
+              .accessibilityText('相纸高光扩展，非屏幕 HDR')
+              .onChange((v:boolean)=>{this.printHighlightExplicit=true;this.printHighlightExpansion=v;this.schedule();})
+          }
         }
         this.Dial('高光', this.highlights, -100, 100, (v: number) => { this.highlights = v; })
         this.Dial('阴影', this.shadows, -100, 100, (v: number) => { this.shadows = v; })

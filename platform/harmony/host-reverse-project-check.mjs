@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected,standard,expectedMaterials]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials,edrFixtures]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -52,7 +52,7 @@ try{
  await store.exportOriginal(project.id,immutable);assert.deepEqual(fs.readFileSync(immutable),sourceBytes);
  await assert.rejects(store.exportPrepared(derivative,immutable));assert.deepEqual(fs.readFileSync(immutable),sourceBytes);
  await assert.rejects(store.prepareDerived(project.id,base,4000,3000));
- await assert.rejects(store.prepareDerived(project.id,{...target,film:'fujifilm_velvia_100'},4000,3000));
+ await assert.rejects(store.prepareDerived(project.id,{...target,film:'fujifilm_velvia_100',printHighlightExpansion:undefined},4000,3000));
  const restarted=new CameraProjects(path.join(root,'files'));
  const clone=await restarted.importURI(derivedPath);
  assert.equal(clone.manifest.sourceSha256,sourceHash);assert.equal(clone.manifest.recipe.filmEV,-.75);
@@ -94,6 +94,31 @@ try{
    await store.exportOriginal(standardProject.id,copied);
    assert.deepEqual(fs.readFileSync(copied),parentBytes);
    assert.equal(digest(fs.readFileSync(standard)),originalSHA);
+   if(edrFixtures){
+     assert.equal(project.manifest.recipe.printHighlightExpansion,true);
+     assert.equal(standardProject.manifest.recipe.printHighlightExpansion,false);
+     const edrCases=[
+       ['edr-off',project,{...project.manifest.recipe,printHighlightExpansion:false}],
+       ['edr-on',standardProject,{...base,printHighlightExpansion:true}],
+       ['edr-switch',project,{...project.manifest.recipe,film:'kodak_vision3_500t',paperID:''}],
+       ['edr-enable-switch',standardProject,{...base,paperID:'kodak_portra_endura',printHighlightExpansion:true}],
+       ['edr-disable-switch',project,{...project.manifest.recipe,film:'kodak_vision3_500t',paperID:'',printHighlightExpansion:false}],
+       ['edr-positive',project,{...project.manifest.recipe,film:'fujifilm_velvia_100',paperID:''}]
+     ];
+     const proof=[];
+     for(const [name,source,recipe] of edrCases){
+       const transfer=await store.prepareDerived(source.id,recipe,4032,3024);
+       const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+       await store.exportPrepared(transfer,output);
+       const actual=fs.readFileSync(output);
+       assert.deepEqual(actual,fs.readFileSync(path.join(edrFixtures,name+'.argentroom')));
+       const fresh=await restarted.importURI(output);
+       assert.equal(fresh.manifest.recipe.printHighlightExpansion,recipe.printHighlightExpansion);
+       assert.equal(digest(fs.readFileSync(fresh.path)),sourceHash);
+       proof.push({name,sha:digest(actual),edr:recipe.printHighlightExpansion});
+     }
+     console.log(JSON.stringify({actualProductionPrintEDR:proof,legacyUndefinedRefused:true,sourcePreserved:true}));
+   }
    console.log(JSON.stringify({actualAndroidStandardParent:originalSHA,materialResults,
      androidImporterValidated:true,originalAndUnknownFieldsRetained:true,independentSourceCopies:true}));
  }

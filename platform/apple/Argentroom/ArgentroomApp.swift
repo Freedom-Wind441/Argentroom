@@ -514,6 +514,16 @@ struct StudioView:View {
                     ForEach(studio.compatiblePapers){paper in Text(paper.name).tag(paper.id)}
                 }.pickerStyle(.menu)
                 dial("相纸亮度",value:$studio.recipe.paperEV,range:-3...3,suffix:" EV")
+                Toggle(isOn:Binding(get:{studio.canExpandPrintHighlights && studio.recipe.highlightExpansionEnabled},
+                    set:{studio.recipe.printHighlightExpansion=$0})){
+                    VStack(alignment:.leading,spacing:3){
+                        Text("相纸高光扩展")
+                        Text(studio.canExpandPrintHighlights ? "使用所选相纸专属光学曲线，不是屏幕 HDR":"此相纸没有可用的彩色印放扩展曲线")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.disabled(!studio.canExpandPrintHighlights)
+                 .accessibilityIdentifier("print-highlight-expansion")
+                 .accessibilityHint("相纸光学高光扩展，非屏幕 HDR")
             }
             dial("高光",value:$studio.recipe.highlights,range:-100...100,suffix:"")
             dial("阴影",value:$studio.recipe.shadows,range:-100...100,suffix:"")

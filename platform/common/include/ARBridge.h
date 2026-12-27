@@ -35,6 +35,9 @@ typedef struct {
     // source axis, size uses the longest source edge, upright source space.
     int32_t crop_active;
     float crop_center_x,crop_center_y,crop_size_x,crop_size_y;
+    // Optical print highlight expansion, as in Android's physical paper
+    // model. Legacy native recipes leave it zero; not display HDR.
+    int32_t print_extended_range;
 } AROptions;
 
 typedef struct {

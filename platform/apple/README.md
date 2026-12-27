@@ -11,7 +11,9 @@ memory-bounded; physical camera validation is still required.
 The iPad workspace adapts to portrait, landscape and compact windows, preserving
 one editing state. Its contact sheet uses real same-original film renders,
 an adjustable visual comparison loupe and explicit application of a selected
-film. These are preview prints, not full-resolution final exports.
+film. The print highlight expansion control uses the actual selected paper's
+optical table, not display HDR; reversal and unsupported silver paper routes
+do not activate it. Earlier native recipes without that field remain off. These are preview prints, not full-resolution final exports.
 
 ## Build
 

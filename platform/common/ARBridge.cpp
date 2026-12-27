@@ -87,7 +87,8 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         !std::isfinite(o.camera_highlights)||std::abs(o.camera_highlights)>100.f||
         !std::isfinite(o.camera_shadows)||std::abs(o.camera_shadows)>100.f||
         !std::isfinite(o.camera_whites)||std::abs(o.camera_whites)>100.f||
-        !std::isfinite(o.camera_blacks)||std::abs(o.camera_blacks)>100.f)
+        !std::isfinite(o.camera_blacks)||std::abs(o.camera_blacks)>100.f||
+        (o.print_extended_range!=0&&o.print_extended_range!=1))
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
@@ -110,6 +111,7 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
     p.output_cctf_encoding=1;
     p.exposure_compensation_ev=o.film_ev;
     p.print_exposure=std::exp2(o.print_ev);
+    p.extended_dynamic_range=o.print_extended_range;
     p.fast_render=o.fast?1:0;
     p.grain_active=o.grain?1:0;
     p.auto_exposure=o.auto_exposure?1:0;

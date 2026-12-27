@@ -330,4 +330,39 @@ class CameraPortableProjectTest {
         File(dir,"android-import-evidence.json").writeText(results.toString(2))
     }
 
+    @Test fun actualNativePrintHighlightExpansionDerivativesRoundTrip() {
+        val root=System.getenv("ARGENTROOM_EDR_ROOT")
+        org.junit.Assume.assumeTrue("real print highlight expansion proof not requested",root!=null)
+        val dir=File(checkNotNull(root))
+        val original="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        data class EDR(val name:String,val film:String,val paper:String,val enabled:Boolean,val scan:Boolean=false)
+        val cases=listOf(
+            EDR("edr-off","kodak_portra_400","kodak_2383",false),
+            EDR("edr-on","kodak_portra_400","kodak_2383",true),
+            EDR("edr-switch","kodak_vision3_500t","kodak_2383",true),
+            EDR("edr-enable-switch","kodak_portra_400","kodak_portra_endura",true),
+            EDR("edr-disable-switch","kodak_vision3_500t","kodak_2383",false),
+            EDR("edr-positive","fujifilm_velvia_100","kodak_2383",true,true))
+        val expected=org.json.JSONObject(File(dir,"edr-fixtures-evidence.json").readText())
+        val results=org.json.JSONArray();val keys=mutableSetOf<String>()
+        for(case in cases){
+            val input=File(dir,case.name+".argentroom");val packageSha=digest(input.readBytes())
+            assertEquals(expected.getJSONObject(case.name).getString("sha"),packageSha)
+            val (copy,uri)=destination(input.name);input.copyTo(copy,overwrite=true)
+            val source=CameraPortableProject.restore(app,uri);assertEquals(original,digest(file(source).readBytes()))
+            val key=checkNotNull(Recipes.keyFor(source));assertTrue(keys.add(key))
+            val live=ParamsState();assertTrue(Recipes.load(app,key,live))
+            assertEquals(case.enabled,live.extendedDynamicRange);assertEquals(case.film,live.filmProfile)
+            assertEquals(case.paper,live.printProfile);assertEquals(case.scan,live.scanFilm)
+            val native=live.toParams();assertEquals(case.enabled,native.printRender.extendedDynamicRange)
+            assertEquals(case.scan,native.io.scanFilm);assertFalse(native.io.digitalIntermediate)
+            assertEquals(.5f,live.exposureCompensationEv,.00001f);assertEquals(4200f,live.rawTemperature,.00001f)
+            assertEquals(packageSha,digest(input.readBytes()))
+            results.put(org.json.JSONObject().put("package",case.name).put("packageSha",packageSha)
+                .put("sourceSha",original).put("extendedDynamicRange",live.extendedDynamicRange)
+                .put("scanFilm",live.scanFilm))
+        }
+        File(dir,"android-edr-import-evidence.json").writeText(results.toString(2))
+    }
+
 }

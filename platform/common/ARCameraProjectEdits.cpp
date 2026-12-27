@@ -38,7 +38,7 @@ std::string number(double value,double lo,double hi) {
 // independently resolve a default paper without trusting a UI label.
 struct Material {
     const char* id;
-    bool film, positive, silver;
+    bool film, positive, silver,printEDR;
     const char* target;
 };
 constexpr Material catalog[]{
@@ -153,9 +153,16 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
         check(!di&&scan==old.positive,"unsupported previous material route");
         check(numericValue(r,"filmDevelopmentSeconds")==0&&numericValue(r,"printDevelopmentSeconds")==0,
               "unsupported custom development");
-        if(const auto* print=child(r,"print"))
-            check((old.positive&&next.positive)||!flagValue(*print,"extendedDynamicRange"),
-                  "unsupported print highlight recovery");
+        const bool desiredEDR=c.printEDR.value_or(info.print_extended_range!=0);
+        // A legacy native project never rendered EDR merely because its
+        // foreign original contained it. Require an explicit local value
+        // when an active material route must carry that control.
+        if(!old.positive||!next.positive){
+            check(!desiredEDR||(c.materials->nativePrintEDR && *c.materials->nativePrintEDR),
+                  "legacy native project did not represent print highlight recovery");
+            if(c.materials->nativePrintEDR)
+                check(*c.materials->nativePrintEDR==desiredEDR,"inconsistent material highlight recovery");
+        }
         const auto& enlarger=r.at("enlarger");
         if(!old.positive||!next.positive){
             check(stringValue(enlarger,"paperGrade","2")=="2","unsupported non-standard paper grade");
@@ -204,6 +211,22 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
         if(paper!=info.print_id)put(r,"printProfile","\""+paper+"\"");
         if(scan!=next.positive)put(output,"scanFilm",next.positive?"true":"false");
     }
+    if(c.printEDR) {
+        const auto current=material(info.film_id,true);
+        const auto next=c.materials?material(c.materials->film,true):current;
+        const auto& output=r.at("output");
+        check(!flagValue(output,"digitalIntermediate")&&flagValue(output,"scanFilm")==current.positive,
+              "unsupported previous highlight recovery route");
+        std::string paper=c.materials?c.materials->paper:std::string(info.print_id);
+        if(paper.empty())paper=next.target;
+        // Like Android, EDR is paper highlight expansion, not a negative
+        // scan / reversal or silver-paper effect. Keep dormant original
+        // flags untouched unless the user selected a real colour print route.
+        check(!next.positive&&!next.silver&&material(paper,false).printEDR,"highlight recovery requires a colour print with a bundled expansion table");
+        if(const auto* settings=child(r,"print"))
+            put(*settings,"extendedDynamicRange",*c.printEDR?"true":"false");
+        else put(r,"print",*c.printEDR?"{\"extendedDynamicRange\":true}":"{\"extendedDynamicRange\":false}");
+    }
     if(c.frame) {
         check(!info.has_unmapped_geometry&&!info.has_unmapped_masks&&!info.has_unmapped_stamp,
               "unsupported previous frame geometry or annotation");
@@ -246,11 +269,19 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
     return result;
 }
 }
+bool printEDRAvailable(const std::string& filmID,const std::string& paperID){
+    const auto film=material(filmID,true);
+    return !film.positive&&!film.silver&&material(paperID.empty()?film.target:paperID,false).printEDR;
+}
 std::string editManifest(const std::string& original,const Changes& changes){
     return editTokens(original,inspect(original),changes);
 }
 }
 extern "C" {
+int32_t ar_camera_project_print_edr_available(const char* film,const char* paper){
+    if(!film||!paper)return -1;
+    try{return ar::portable::printEDRAvailable(film,paper)?1:0;}catch(...){return -1;}
+}
 int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,const ARProjectEdits* e,AREditedManifest* out){
     if(!out)return 1;
     *out={};
@@ -273,7 +304,9 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
         if(e->mask&AR_PROJECT_EDIT_MATERIALS){
             if(!e->film_id||!e->print_id)return 1;
             c.materials=ar::portable::Materials{e->film_id,e->print_id};
+            if(flag(e->material_edr_known))c.materials->nativePrintEDR=flag(e->print_extended_range);
         }
+        if(e->mask&AR_PROJECT_EDIT_PRINT_EDR)c.printEDR=flag(e->print_extended_range);
         if(e->mask&AR_PROJECT_EDIT_FRAME){
             if(!e->frame_format)return 1;
             c.frame=ar::portable::FilmRebate{e->frame_format,e->frame_fog,e->frame_leaks};

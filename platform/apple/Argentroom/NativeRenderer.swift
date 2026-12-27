@@ -358,6 +358,10 @@ struct Recipe: Equatable, Codable, Sendable {
     var fast = true
     var grain = false
     var autoExposure = true
+    // An absent value is the pre-EDR native recipe (off). Explicit imported
+    // Android values or user choices remain versioned with the recipe.
+    var printHighlightExpansion:Bool? = nil
+    var highlightExpansionEnabled:Bool { printHighlightExpansion ?? false }
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
     var frame:FilmFrame? = nil
     // Source-specific crop; looks without this field remain unchanged.
@@ -371,6 +375,7 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.film_ev=Float(filmEV);opts.print_ev=Float(paperEV)
         opts.halation_amount=Float(halo);opts.headroom_ev=Float(headroom)
         opts.fast=fast ? 1:0;opts.grain=grain ? 1:0;opts.auto_exposure=autoExposure ? 1:0
+        opts.print_extended_range=highlightExpansionEnabled ? 1:0
         opts.camera_highlights=Float(highlights);opts.camera_shadows=Float(shadows)
         opts.camera_whites=Float(whites);opts.camera_blacks=Float(blacks)
         opts.frame_fog=Float(frame?.fog ?? 0);opts.frame_leaks=Float(frame?.leaks ?? 0)

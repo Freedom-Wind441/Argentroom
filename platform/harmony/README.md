@@ -7,7 +7,9 @@ development, SDR decoding, album-save authorization, adaptive editing layout,
 contact sheet and capability-gated CameraKit viewfinder share one optical
 engine. Camera access requires explicit user action; original camera data is
 sealed before development. Independent Fast/Exact export controls use actual
-pixel ceilings and operation stages.
+pixel ceilings and operation stages. Paper highlight expansion queries actual
+bundled physical tables, not display HDR; explicit imported Android flags
+are preserved, and earlier native projects without the field keep their appearance.
 
 **Build evidence:** the OpenHarmony public API 26 Beta SDK can compile the
 native ArkTS/ArkUI and ARM64 C++ preview HAP through the independent CI workflow.
