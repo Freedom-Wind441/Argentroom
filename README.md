@@ -73,7 +73,7 @@ The [material catalogue](app/src/main/assets/silverphase/stock_catalog.json) lis
 
 ## Inside the darkroom
 
-**1.4.7**　The camera offers one coherent focal-length control, saved output recipes and a searchable film catalogue. Film borders preserve the actual portrait or landscape composition by default. Hold the editor image to view the original. A device-dependent experimental maximum-resolution RAW mode is available only when its public Camera2 capabilities and resource checks permit it; regular capture remains the default. See the [release notes](docs/releases/v1.4.7.md).
+**1.4.8**　Retain a real editable negative and its verified print relationship before publishing. Tap the latest camera image to review the saved print in the system photo viewer, or hold it to enter the explicit original-edit workflow. The original archive is available from the Library, and RAW scene white balance can be selected before the shutter. Device-dependent maximum-resolution Bayer RAW and [indoor DNG input calibration](docs/RAW_DNG.md) remain opt-in experiments; ordinary capture and the original as-shot input remain the defaults. See the [release notes](docs/releases/v1.4.8.md).
 
 **Shoot now, develop later.** Tap to meter in the camera. Development starts after the shutter. When the gallery recognises a camera print, reopen the retained source and try a different treatment.
 
