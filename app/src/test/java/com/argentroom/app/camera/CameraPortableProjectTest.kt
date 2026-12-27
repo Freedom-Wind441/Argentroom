@@ -412,4 +412,34 @@ class CameraPortableProjectTest {
         File(dir,"android-scan-import-evidence.json").writeText(results.toString(2))
     }
 
+    @Test fun actualNativeCreativeGradeDerivativesRoundTrip() {
+        val root=System.getenv("ARGENTROOM_GRADE_PROJECT_ROOT")
+        org.junit.Assume.assumeTrue("real creative grade proof not requested",root!=null)
+        val dir=File(checkNotNull(root))
+        val sha="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        data class Grade(val name:String,val sat:Float,val vib:Float,val gamut:Float,val shadows:Float=25f)
+        val cases=listOf(Grade("grade-mixed",28f,-19f,53f),Grade("grade-muted",-45f,32f,18f),
+            Grade("grade-neutral",0f,0f,0f),Grade("grade-other",28f,-19f,53f,-12f))
+        val expected=org.json.JSONObject(File(dir,"grade-fixtures-evidence.json").readText())
+        val results=org.json.JSONArray();val ids=mutableSetOf<String>()
+        for(c in cases){
+            val input=File(dir,c.name+".argentroom");val fileSHA=digest(input.readBytes())
+            assertEquals(expected.getJSONObject(c.name).getString("sha"),fileSHA)
+            val (copy,uri)=destination(input.name);input.copyTo(copy,overwrite=true)
+            val source=CameraPortableProject.restore(app,uri);assertEquals(sha,digest(file(source).readBytes()))
+            val key=checkNotNull(Recipes.keyFor(source));assertTrue(ids.add(key))
+            val st=ParamsState();assertTrue(Recipes.load(app,key,st))
+            assertEquals(c.sat,st.saturation,.00001f);assertEquals(c.vib,st.vibrance,.00001f)
+            assertEquals(c.gamut,st.gamutCompress,.00001f);assertEquals(c.shadows,st.cameraToneShadows,.00001f)
+            assertFalse(st.toneCurveActive);assertEquals(0f,st.contrast,.00001f)
+            assertEquals("kodak_portra_400",st.filmProfile);assertEquals("kodak_2383",st.printProfile)
+            assertTrue(st.toParams().printRender.extendedDynamicRange);assertFalse(st.scanFilm);assertFalse(st.digitalIntermediate)
+            assertEquals(4200f,st.rawTemperature,.00001f)
+            assertEquals(fileSHA,digest(input.readBytes()))
+            results.put(org.json.JSONObject().put("name",c.name).put("sha",fileSHA).put("sourceSHA",sha)
+                .put("saturation",st.saturation).put("vibrance",st.vibrance).put("gamut",st.gamutCompress))
+        }
+        File(dir,"android-grade-import-evidence.json").writeText(results.toString(2))
+    }
+
 }

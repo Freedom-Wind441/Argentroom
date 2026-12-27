@@ -45,6 +45,11 @@ typedef struct {
     // automatic positive direct scan / negative print behavior.
     int32_t output_route;
     int32_t digital_blue_compensation;
+    /* Creative display controls after real spectral development; zero is
+     * a strict no-op. Saturation/vibrance -100..100, gamut softness 0..100. */
+    float grade_saturation,grade_vibrance,grade_gamut;
+    /* Non-photographic execution budget; 0 auto ≤3, 1 serial fallback. */
+    int32_t grade_worker_limit;
 } AROptions;
 
 typedef struct {

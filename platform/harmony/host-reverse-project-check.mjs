@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -150,6 +150,31 @@ try{
      await assert.rejects(store.prepareDerived(di.id,{...di.manifest.recipe,outputRoute:1,printHighlightExpansion:undefined},4032,3024));
      await assert.rejects(store.prepareDerived(positive.id,{...positive.manifest.recipe,outputRoute:3},4032,3024));
      console.log(JSON.stringify({actualNativeRouteWriters:proof,sourcePreserved:true,dormantFlagsPreserved:true,legacyMismatchRefused:true}));
+   }
+   if(gradeFixtures){
+     const proof=[];
+     async function checkGrade(name,source,recipe){
+       const transfer=await store.prepareDerived(source.id,recipe,4032,3024);
+       const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+       await store.exportPrepared(transfer,output);
+       const bytes=fs.readFileSync(output);
+       assert.deepEqual(bytes,fs.readFileSync(path.join(gradeFixtures,name+'.argentroom')));
+       const fresh=await restarted.importURI(output);
+       for(const k of ['gradeSaturation','gradeVibrance','gradeGamut'])assert.equal(fresh.manifest.recipe[k],recipe[k]);
+       assert.equal(digest(fs.readFileSync(fresh.path)),sourceHash);
+       proof.push({name,sha:digest(bytes)});
+       return fresh;
+     }
+     const a=project.manifest.recipe;
+     const mixed=await checkGrade('grade-mixed',project,{...a,gradeSaturation:28,gradeVibrance:-19,gradeGamut:53});
+     await checkGrade('grade-muted',mixed,{...mixed.manifest.recipe,gradeSaturation:-45,gradeVibrance:32,gradeGamut:18});
+     await checkGrade('grade-neutral',mixed,{...mixed.manifest.recipe,gradeSaturation:0,gradeVibrance:0,gradeGamut:0});
+     await checkGrade('grade-other',mixed,{...mixed.manifest.recipe,shadows:-12});
+     await assert.rejects(store.prepareDerived(mixed.id,{...mixed.manifest.recipe,gradeSaturation:undefined,gradeVibrance:undefined,gradeGamut:undefined,shadows:-12},4032,3024));
+     const curve=await store.importURI(path.join(gradeFixtures,'controlled-curve-parent.argentroom'));
+     assert.equal(curve.manifest.toneCurvePending,true);
+     await assert.rejects(store.prepareDerived(curve.id,{...curve.manifest.recipe,gradeSaturation:28},4032,3024));
+     console.log(JSON.stringify({actualNativeColorGradeWriters:proof,sourcePreserved:true,unmappedCurveRefused:true,oldNativeGradeMismatchRefused:true}));
    }
    console.log(JSON.stringify({actualAndroidStandardParent:originalSHA,materialResults,
      androidImporterValidated:true,originalAndUnknownFieldsRetained:true,independentSourceCopies:true}));

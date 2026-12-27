@@ -28,6 +28,8 @@ struct Changes {
     int currentNativeRoute = 0;
     std::optional<bool> currentNativeEDR;
     std::optional<bool> diBlue;
+    bool nativeGradeKnown=false;
+    std::optional<double> saturation,vibrance,gamut;
     std::optional<CustomWB> customWB;  // DNG only
     std::optional<Crop> crop;
     std::optional<Materials> materials;

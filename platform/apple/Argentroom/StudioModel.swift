@@ -465,10 +465,16 @@ final class StudioModel: ObservableObject {
         guard value.valid else{return}
         recipe.rawImport=value == .standard ? nil:value
     }
+    func updateDisplayGrade(_ edit:(inout NativeDisplayGrade)->Void){
+        guard !exporting else{return}
+        var next=recipe.resolvedDisplayGrade;edit(&next)
+        if next.valid{recipe.displayGrade=next}
+    }
     func resetAdjustments(){
         endAdjustment()
         var next=Recipe();next.film=recipe.film;next.paperID=recipe.paperID;next.fast=recipe.fast
         next.outputRoute=recipe.outputRoute
+        if recipe.displayGrade != nil{next.displayGrade=NativeDisplayGrade()}
         next.printHighlightExpansion=canExpandPrintHighlights && recipe.printHighlightExpansion != nil ? false:recipe.printHighlightExpansion
         next.digitalBlueCompensation=recipe.resolvedRoute == .digitalIntermediate && recipe.digitalBlueCompensation != nil ? false:recipe.digitalBlueCompensation
         recipe=next

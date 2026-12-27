@@ -358,6 +358,18 @@ enum NativeOutputRoute:Int32,Codable,CaseIterable,Sendable {
     }
 }
 
+struct NativeDisplayGrade:Equatable,Codable,Sendable{
+    var saturation=0.0
+    var vibrance=0.0
+    var gamut=0.0
+    var valid:Bool {
+        saturation.isFinite && (-100.0...100.0).contains(saturation) &&
+        vibrance.isFinite && (-100.0...100.0).contains(vibrance) &&
+        gamut.isFinite && (0.0...100.0).contains(gamut)
+    }
+    var neutral:Bool{saturation==0 && vibrance==0 && gamut==0}
+}
+
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -379,6 +391,11 @@ struct Recipe: Equatable, Codable, Sendable {
     var outputRoute:NativeOutputRoute? = nil
     var digitalBlueCompensation:Bool? = nil
     var resolvedRoute:NativeOutputRoute { outputRoute ?? NativeOutputRoute.auto(film) }
+    // Absent in a saved older native document means the control was not
+    // represented. It renders neutral, but is not evidence for reverse
+    // writing over an originally non-neutral foreign grade.
+    var displayGrade:NativeDisplayGrade? = nil
+    var resolvedDisplayGrade:NativeDisplayGrade{displayGrade ?? NativeDisplayGrade()}
     // Optional field keeps existing Studio Looks / Projects v1 decodable.
     var frame:FilmFrame? = nil
     // Source-specific crop; looks without this field remain unchanged.
@@ -395,6 +412,15 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.print_extended_range=highlightExpansionEnabled ? 1:0
         opts.output_route=outputRoute?.rawValue ?? 0
         opts.digital_blue_compensation=(digitalBlueCompensation ?? false) ? 1:0
+        opts.grade_saturation=Float(resolvedDisplayGrade.saturation)
+        opts.grade_vibrance=Float(resolvedDisplayGrade.vibrance)
+        opts.grade_gamut=Float(resolvedDisplayGrade.gamut)
+        // Runtime power budget is not a recipe parameter. Keep optional
+        // large-image display grading serial when the system requests it.
+        let process=ProcessInfo.processInfo
+        if process.isLowPowerModeEnabled || process.thermalState == .serious || process.thermalState == .critical{
+            opts.grade_worker_limit=1
+        }
         opts.camera_highlights=Float(highlights);opts.camera_shadows=Float(shadows)
         opts.camera_whites=Float(whites);opts.camera_blacks=Float(blacks)
         opts.frame_fog=Float(frame?.fog ?? 0);opts.frame_leaks=Float(frame?.leaks ?? 0)

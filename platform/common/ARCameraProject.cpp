@@ -130,6 +130,27 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
             out.digital_intermediate=boolean(child(*route,"digitalIntermediate"),false);
             out.di_blue=boolean(child(*route,"diBlue"),false);
         }
+        double contrast=0;
+        if(const auto* grade=child(recipe,"grade")){
+            require(grade->is_object());
+            out.grade_saturation=num(child(*grade,"saturation"),0,-100,100);
+            out.grade_vibrance=num(child(*grade,"vibrance"),0,-100,100);
+            out.grade_gamut=num(child(*grade,"gamutCompress"),0,0,100);
+            out.has_unmapped_display_look=!string(child(*grade,"displayLook")).empty();
+            contrast=num(child(*grade,"contrast"),0,-100,100);
+        }
+        if(const auto* curve=child(recipe,"toneCurve")){
+            require(curve->is_object());
+            if(boolean(child(*curve,"active"),false)){
+                out.has_unmapped_curve=contrast!=0;
+                for(const char* key:{"master","red","green","blue"}){
+                    if(const auto* channel=child(*curve,key)){
+                        require(channel->is_array());
+                        if(!channel->array.empty())out.has_unmapped_curve=1;
+                    }
+                }
+            }
+        }
         const auto& print=object(recipe,"enlarger");
         out.paper_ev=std::log2(num(child(print,"printExposure"),1,1.0/256.0,256));
         const auto& hal=object(recipe,"halation");

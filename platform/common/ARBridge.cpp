@@ -1,6 +1,7 @@
 /* Argentroom — non-JNI bridge to the real spectral engine. GPL-3.0-or-later. */
 #include "ARBridge.h"
 #include "DisplayPacking.h"
+#include "CreativeGradeParallel.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -90,7 +91,8 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         !std::isfinite(o.camera_blacks)||std::abs(o.camera_blacks)>100.f||
         (o.print_extended_range!=0&&o.print_extended_range!=1)||
         o.output_route<AR_ROUTE_LEGACY_AUTO||o.output_route>AR_ROUTE_DI||
-        (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1))
+        (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1)||
+        !ar_grade::valid(o.grade_saturation,o.grade_vibrance,o.grade_gamut)||o.grade_worker_limit<0||o.grade_worker_limit>3)
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
@@ -185,7 +187,8 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
     // final frame, not cached density, an immutable RAW input or a borrowed
     // intermediate. Compact in place with precisely the existing byte rule.
     // This avoids a second whole-image RGBA allocation during conversion.
-    if(!ar_display::compact(rendered.image.data,static_cast<size_t>(n),cancelled,cancel))
+    const ar_grade::Controls grade{o.grade_saturation,o.grade_vibrance,o.grade_gamut};
+    if(!ar_grade::compact_for_render(rendered.image.data,static_cast<size_t>(n),grade,cancelled,cancel,o.grade_worker_limit))
         return fail(SPK_ERR_CANCELLED,"render cancelled");
     const int32_t w=rendered.image.width,h=rendered.image.height;
     auto* packed=ar_display::shrink(rendered.image.data,static_cast<size_t>(n));

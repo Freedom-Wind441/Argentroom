@@ -26,6 +26,14 @@ int main(int argc,char** argv) {
         } else if (kind=="b" || kind=="jpeg") {
             c.filmEV=-.75; c.paperEV=1; c.shadows=-12;
             c.crop=Crop{true,.62,.39,.35,.25};
+        } else if (kind=="grade-mixed") {
+            c.nativeGradeKnown=true;c.saturation=28;c.vibrance=-19;c.gamut=53;
+        } else if (kind=="grade-muted") {
+            c.nativeGradeKnown=true;c.saturation=-45;c.vibrance=32;c.gamut=18;
+        } else if (kind=="grade-neutral") {
+            c.nativeGradeKnown=true;c.saturation=0;c.vibrance=0;c.gamut=0;
+        } else if (kind=="grade-other") {
+            c.nativeGradeKnown=true;c.shadows=-12;
         } else if (kind=="route-scan") {
             c.outputRoute=AR_ROUTE_DIRECT_SCAN;c.currentNativeRoute=AR_ROUTE_DIRECT_SCAN;
         } else if (kind=="route-di") {

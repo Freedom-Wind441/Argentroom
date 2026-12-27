@@ -263,4 +263,45 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
     }
 
+    func testActualCreativeGradeDerivativesAndNativeRender()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let sourceData=try Data(contentsOf:fixture)
+        let parent=try CameraProjectTransfer.read(fixture)
+        XCTAssertEqual(parent.recipe.displayGrade,NativeDisplayGrade())
+        let legacy=try JSONDecoder().decode(Recipe.self,from:JSONEncoder().encode(Recipe()))
+        XCTAssertNil(legacy.displayGrade);XCTAssertTrue(legacy.resolvedDisplayGrade.neutral)
+        func sha(_ b:Data)->String{SHA256.hash(data:b).map{String(format:"%02x",$0)}.joined()}
+        func derive(_ p:CameraProjectTransfer,_ r:Recipe,_ hash:String)throws->CameraProjectTransfer{
+            let m=try CameraProjectTransfer.derivedManifest(p.manifest,current:r,uprightWidth:4032,uprightHeight:3024)
+            let pkg=try OriginalCameraPackage.make(manifest:m,source:p.source,derived:true)
+            XCTAssertEqual(sha(try Data(contentsOf:pkg.url)),hash)
+            let next=try CameraProjectTransfer.read(pkg.url)
+            XCTAssertEqual(next.hash,parent.hash)
+            XCTAssertEqual(next.recipe.displayGrade,r.displayGrade)
+            return next
+        }
+        var mixed=parent.recipe;mixed.displayGrade=NativeDisplayGrade(saturation:28,vibrance:-19,gamut:53)
+        let first=try derive(parent,mixed,"a323039dd249c3dc5bbe338112b5f1ad387b598d63d09ec9bb8156387125d6fa")
+        var muted=first.recipe;muted.displayGrade=NativeDisplayGrade(saturation:-45,vibrance:32,gamut:18)
+        let second=try derive(first,muted,"5787c79dc5cc7c3185623feea1decf2cad5e3a4c3309dd804b0e7a7542056bfe")
+        var neutral=first.recipe;neutral.displayGrade=NativeDisplayGrade()
+        let reset=try derive(first,neutral,"a2716529da4bdf3af5db8841a112a9f76b17e8603969259cc5be2366f5f7dec7")
+        var other=first.recipe;other.shadows = -12
+        _ = try derive(first,other,"b15bd9c4b26a4c7298f7642bb0814f9fb764c5993332b5462f243f30796b33c1")
+        var old=first.recipe;old.displayGrade=nil;old.shadows = -12
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(first.manifest,current:old,uprightWidth:4032,uprightHeight:3024))
+        guard case .raw(let raw)=try parent.workingSource()else{return XCTFail("DNG became JPEG")}
+        let assets=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:assets)
+        let linear=try await renderer.decodeRaw(raw,preview:true,pixelCeiling:350_000,settings:parent.recipe.rawSettings)
+        let base=try await renderer.renderRaw(linear,recipe:parent.recipe)
+        let color=try await renderer.renderRaw(linear,recipe:first.recipe)
+        let soft=try await renderer.renderRaw(linear,recipe:second.recipe)
+        let restored=try await renderer.renderRaw(linear,recipe:reset.recipe)
+        XCTAssertNotEqual(base.pixels,color.pixels);XCTAssertNotEqual(color.pixels,soft.pixels)
+        XCTAssertEqual(base.pixels,restored.pixels)
+        XCTAssertEqual(try Data(contentsOf:fixture),sourceData)
+        XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
 }

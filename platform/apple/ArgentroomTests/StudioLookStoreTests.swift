@@ -8,6 +8,7 @@ final class StudioLookStoreTests:XCTestCase{
         let store=StudioLookStore(directory:folder)
         let a=StudioModel(lookStore:store),b=StudioModel(lookStore:store)
         a.recipe.film="kodak_portra_400";a.recipe.filmEV=0.65;a.recipe.shadows=44
+        a.recipe.displayGrade=NativeDisplayGrade(saturation:28,vibrance:15,gamut:33)
         XCTAssertTrue(a.saveLook("傍晚"))
         b.recipe.filmEV = -0.5
         XCTAssertTrue(b.saveLook("清晨"))
@@ -20,6 +21,7 @@ final class StudioLookStoreTests:XCTestCase{
         let before=b.recipe
         XCTAssertTrue(b.applyLook(saved.id))
         XCTAssertEqual(b.recipe,a.recipe)
+        XCTAssertEqual(b.recipe.displayGrade,a.recipe.displayGrade)
         b.undo();XCTAssertEqual(b.recipe,before)
         XCTAssertFalse(b.saveLook("清晨"))
         XCTAssertEqual(try store.load().count,2)

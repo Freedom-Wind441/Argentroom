@@ -33,6 +33,7 @@ export function proofVariant(base:Recipe,stock:ProofStock,currentPositive:boolea
     headroom:base.headroom,fast:base.fast,grain:base.grain,autoExposure:base.autoExposure,
     printHighlightExpansion:base.printHighlightExpansion,
     outputRoute:selectedRoute(base,stock,currentPositive),digitalBlueCompensation:base.digitalBlueCompensation,
+    gradeSaturation:base.gradeSaturation,gradeVibrance:base.gradeVibrance,gradeGamut:base.gradeGamut,
     rawWhiteBalance:base.rawWhiteBalance,rawTemperature:base.rawTemperature,rawTint:base.rawTint,
     cropActive:base.cropActive,cropCenterX:base.cropCenterX,cropCenterY:base.cropCenterY,cropSizeX:base.cropSizeX,cropSizeY:base.cropSizeY,
     frameFormat:'',frameFog:0,frameLeaks:0};

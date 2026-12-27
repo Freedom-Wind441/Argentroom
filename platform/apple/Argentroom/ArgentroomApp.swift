@@ -16,6 +16,7 @@ struct StudioView:View {
     @State private var camera=false
     @State private var showLooks=false
     @State private var showContactSheet=false
+    @State private var showCreativeGrade=false
     @State private var showProjects=false
     @State private var stockNotes:FilmStock?
     @State private var comparing=false
@@ -549,6 +550,7 @@ struct StudioView:View {
             dial("阴影",value:$studio.recipe.shadows,range:-100...100,suffix:"")
             dial("白场",value:$studio.recipe.whites,range:-100...100,suffix:"")
             dial("黑场",value:$studio.recipe.blacks,range:-100...100,suffix:"")
+            creativeGradePanel
             dial("高光光晕",value:$studio.recipe.halo,range:0...4,suffix:"")
             dial("光晕余量",value:$studio.recipe.headroom,range:0...8,suffix:" EV")
             Toggle("自动测光",isOn:$studio.recipe.autoExposure)
@@ -556,6 +558,32 @@ struct StudioView:View {
             Button("重置调整（保留胶片与相纸）"){studio.resetAdjustments()}
                 .font(.caption).buttonStyle(.bordered)
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17)).disabled(studio.exporting)
+    }
+    private var creativeGradePanel:some View {
+        DisclosureGroup(isExpanded:$showCreativeGrade){
+            VStack(alignment:.leading,spacing:10){
+                Text("光谱显影完成后，在 sRGB 中感知式调整色度；不改变底片或相纸的物理模型。")
+                    .font(.caption).foregroundStyle(.secondary)
+                dial("饱和度",value:Binding(get:{studio.recipe.resolvedDisplayGrade.saturation},
+                    set:{v in studio.updateDisplayGrade{$0.saturation=v}}),range:-100...100,suffix:"")
+                dial("自然饱和",value:Binding(get:{studio.recipe.resolvedDisplayGrade.vibrance},
+                    set:{v in studio.updateDisplayGrade{$0.vibrance=v}}),range:-100...100,suffix:"")
+                dial("色域柔化",value:Binding(get:{studio.recipe.resolvedDisplayGrade.gamut},
+                    set:{v in studio.updateDisplayGrade{$0.gamut=v}}),range:0...100,suffix:"",signed:false)
+                Text("色域柔化仅平滑已有高饱和色彩，不能恢复已经截断的颜色。")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Button("色彩恢复中性"){studio.updateDisplayGrade{$0=NativeDisplayGrade()}}
+                    .font(.caption).buttonStyle(.bordered).accessibilityIdentifier("reset-native-creative-grade")
+            }.padding(.top,7)
+        }label:{
+            HStack{
+                Label("创意色彩",systemImage:"slider.horizontal.3").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(studio.recipe.resolvedDisplayGrade.neutral ? "中性":"已调整")
+                    .font(.caption.monospacedDigit()).foregroundStyle(accent)
+            }
+        }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
+        .accessibilityIdentifier("native-creative-grade")
     }
     private var rawInputPanel:some View {
         VStack(alignment:.leading,spacing:10){

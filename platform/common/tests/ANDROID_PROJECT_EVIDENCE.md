@@ -156,3 +156,59 @@ On the historical explicit positive print route, the active paper's
 real EDR table does matter, verified separately. These are host renderer
 and native model proofs, not measurements of any physical phone or
 claim that every advanced Android control has been ported.
+
+## Native creative display colour controls
+
+The independent native post-development controls use the current
+Android sRGB encoded `ColorGrade` order: decode the actual output
+transfer function, ACES-style gamut softness, Oklab saturation / muted
+colour-weighted vibrance, re-encode, then display-pack. They do not
+change the spectral film or paper. Gamut softness is a post-clip
+creative adjustment, not a reconstruction of clipped colour. Neutral
+controls follow the previous packing code, with no grade allocation or
+math. The optional grade is applied to the uniquely owned final frame;
+large selected grades use up to three existing shared-dispatch workers
+on disjoint FP32 ranges, then compact after every worker joins. No
+concurrent RGBA writes can overwrite unconsumed FP32. Cancellation
+never publishes even a partially modified allocation. The explicit
+one-lane runtime budget selects the fused path; Apple asks for this
+during low-power or serious/critical thermal state.
+
+`ar_native_display_grade_test` produces 11 control sets from 33,153
+finite synthetic pixels (threshold boundaries, negative/extended samples,
+random values) and one independently rendered real 504×378 16-bit
+DNG optical source. Historical neutral output is byte-exact. Android's
+actual original Kotlin `ColorGrade` implementation, executed against
+those exact inputs in `NativeCreativeGradeOracleTest`, reports zero FP32
+bit errors on the synthetic groups and zero encoded RGB code differences
+across all 22 groups (7,380,945 RGB component comparisons). The native
+actual source pipeline, large 2,001,113-pixel shared-worker path and serial
+fallback separately reproduce exact expected bytes. Those results do
+not establish mobile timing. Host-only optional-grade A/B timing is
+recorded separately from photographic pipeline timing.
+
+`verify_native_grade_projects.py` creates four exact derivatives from
+the same actual Android source. Resetting all three grade values
+reconstructs the original Android-origin package byte-for-byte; source
+DNG SHA and all untouched photographic values remain identical. A
+controlled active custom-curve fixture and a legacy LC display look
+are refused for creative-grade reverse writing; these are not claimed
+as equivalent or silently cleared. Native projects predating display
+grade support still render neutral, but cannot assert they represented
+a non-neutral foreign grade. Actual Android import verifies the new
+three controls and untouched source/film/print/scene settings. Actual
+Harmony production N-API + ArkTS writer reproduces all four exact
+packages; real native RAW renders have distinct colour output and
+deterministic repeat/neutral recovery. Apple-specific UI and runtime
+evidence requires actual simulator validation; no physical-device
+measurement is inferred from Linux tests.
+
+On the same host, three alternating 12MP/24MP runs repeatedly copied
+the actual 504×378 linear optical output to larger arrays to isolate the
+optional grade and packing (not a 24MP RAW decode). With
+`SPK_NUM_THREADS=3`, actual production shared-dispatch versus explicit
+one-lane policy median times were 1723.18 versus 3837.27 ms (12MP) and
+3501.21 versus 7745.70 ms (24MP), all bytes identical. Both policies
+operate in the existing owned FP32 block; the benchmark itself holds
+two arrays solely to verify equality. Mobile thermal/energy/time
+measurements are still outstanding.

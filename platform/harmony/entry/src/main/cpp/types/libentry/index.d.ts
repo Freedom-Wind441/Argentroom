@@ -15,6 +15,9 @@ export interface Recipe {
   printHighlightExpansion?: boolean;
   outputRoute?: number; // 1 print, 2 direct scan, 3 DI; undefined legacy auto
   digitalBlueCompensation?: boolean;
+  gradeSaturation?:number;
+  gradeVibrance?:number;
+  gradeGamut?:number;
   rawWhiteBalance?: number;
   rawTemperature?: number;
   rawTint?: number;
@@ -68,6 +71,8 @@ export interface CameraProjectProjection {
   geometryPending: boolean;
   masksPending: boolean;
   stampPending: boolean;
+  displayLookPending?:boolean;
+  toneCurvePending?:boolean;
   recipe: Recipe;
 }
 export const inspectProject: (manifest: ArrayBuffer) => CameraProjectProjection;

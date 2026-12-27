@@ -35,6 +35,8 @@ typedef struct {
     int32_t print_extended_range;
     /* Original raw flags, including a dormant DI flag under scan. */
     int32_t scan_film,digital_intermediate,di_blue;
+    double grade_saturation,grade_vibrance,grade_gamut;
+    int32_t has_unmapped_display_look,has_unmapped_curve;
 } ARCameraProjectInfo;
 
 /* Validates schema/version, exact bounded source identity and the currently
@@ -63,7 +65,9 @@ enum {
     AR_PROJECT_EDIT_MATERIALS=1u<<12, AR_PROJECT_EDIT_FRAME=1u<<13,
     AR_PROJECT_EDIT_PRINT_EDR=1u<<14,
     AR_PROJECT_EDIT_ROUTE=1u<<15, AR_PROJECT_EDIT_DI_BLUE=1u<<16,
-    AR_PROJECT_EDIT_ALL=(1u<<17)-1
+    AR_PROJECT_EDIT_SATURATION=1u<<17, AR_PROJECT_EDIT_VIBRANCE=1u<<18,
+    AR_PROJECT_EDIT_GAMUT=1u<<19,
+    AR_PROJECT_EDIT_ALL=(1u<<20)-1
 };
 typedef struct {
     uint32_t mask;
@@ -85,6 +89,8 @@ typedef struct {
     /* Current native effective route (0 = legacy auto). Explicit ROUTE
      * edits require a nonzero AR_ROUTE; never overwrite dormant flags. */
     int32_t output_route,di_blue;
+    int32_t grade_known;
+    double grade_saturation,grade_vibrance,grade_gamut;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

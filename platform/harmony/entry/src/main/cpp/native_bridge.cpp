@@ -56,7 +56,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -114,6 +114,14 @@ void recipe(napi_env e,napi_value v,Task& t){
         t.options.output_route=integer(e,value,AR_ROUTE_PRINT,AR_ROUTE_DI);
     if(auto value=optional("digitalBlueCompensation")){
         t.diBlueSpecified=true;t.options.digital_blue_compensation=boolean(e,value)?1:0;
+    }
+    const napi_value sat=optional("gradeSaturation"),vib=optional("gradeVibrance"),gamut=optional("gradeGamut");
+    if(sat||vib||gamut){
+        if(!sat||!vib||!gamut)throw std::runtime_error("incomplete creative display grade");
+        const double s=num(e,sat),vibValue=num(e,vib),g=num(e,gamut);
+        if(std::abs(s)>100||std::abs(vibValue)>100||g<0||g>100)
+            throw std::runtime_error("invalid creative display grade");
+        t.gradeSpecified=true;t.options.grade_saturation=float(s);t.options.grade_vibrance=float(vibValue);t.options.grade_gamut=float(g);
     }
     if(t.options.output_route==AR_ROUTE_DI&&ar_camera_project_default_route(t.film.c_str())==AR_ROUTE_DIRECT_SCAN)
         throw std::runtime_error("positive film has no DI route");
@@ -444,6 +452,8 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         setBool(e,result,"geometryPending",info.has_unmapped_geometry!=0);
         setBool(e,result,"masksPending",info.has_unmapped_masks!=0);
         setBool(e,result,"stampPending",info.has_unmapped_stamp!=0);
+        setBool(e,result,"displayLookPending",info.has_unmapped_display_look!=0);
+        setBool(e,result,"toneCurvePending",info.has_unmapped_curve!=0);
         setString(look,"film",info.film_id);setString(look,"paperID",info.print_id);
         setNumber(look,"filmEV",info.film_ev);setNumber(look,"paperEV",info.paper_ev);
         setNumber(look,"highlights",info.highlights);setNumber(look,"shadows",info.shadows);
@@ -455,6 +465,9 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
             const int route=ar_camera_project_effective_route(info.film_id,info.scan_film,info.digital_intermediate);
             if(route>0)setInt(e,look,"outputRoute",route);
             setBool(e,look,"digitalBlueCompensation",info.di_blue!=0);
+            setNumber(look,"gradeSaturation",info.grade_saturation);
+            setNumber(look,"gradeVibrance",info.grade_vibrance);
+            setNumber(look,"gradeGamut",info.grade_gamut);
         }
         setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
         setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
@@ -522,6 +535,15 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         const int currentRoute=t.options.output_route?t.options.output_route:ar_camera_project_default_route(t.film.c_str());
         if(currentRoute==AR_ROUTE_DI&&t.diBlueSpecified&&t.options.digital_blue_compensation!=info.di_blue){
             edits.mask|=AR_PROJECT_EDIT_DI_BLUE;edits.di_blue=t.options.digital_blue_compensation;
+        }
+        if(t.gradeSpecified){
+            edits.grade_known=1;
+            edits.grade_saturation=num(e,prop(e,target,"gradeSaturation"));
+            edits.grade_vibrance=num(e,prop(e,target,"gradeVibrance"));
+            edits.grade_gamut=num(e,prop(e,target,"gradeGamut"));
+            if(edits.grade_saturation!=info.grade_saturation)edits.mask|=AR_PROJECT_EDIT_SATURATION;
+            if(edits.grade_vibrance!=info.grade_vibrance)edits.mask|=AR_PROJECT_EDIT_VIBRANCE;
+            if(edits.grade_gamut!=info.grade_gamut)edits.mask|=AR_PROJECT_EDIT_GAMUT;
         }
         if(changedMaterials){
             edits.mask|=AR_PROJECT_EDIT_MATERIALS;edits.film_id=t.film.c_str();edits.print_id=t.paper.c_str();

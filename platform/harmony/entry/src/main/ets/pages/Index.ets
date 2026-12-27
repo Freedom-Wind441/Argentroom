@@ -73,6 +73,11 @@ struct Index {
   @State private outputRoute:number=0;
   @State private digitalBlueCompensation:boolean=false;
   private diBlueExplicit:boolean=false;
+  @State private gradeSat:number=0;
+  @State private gradeVib:number=0;
+  @State private gradeGamut:number=0;
+  @State private showCreativeGrade:boolean=false;
+  private gradeExplicit:boolean=false;
   private routeLabels:SelectOption[]=[{value:'光学印放'},{value:'直接扫描'},{value:'数字中间片 · DI'}];
   @State private halo: number = 1;
   @State private headroom: number = 4;
@@ -156,6 +161,9 @@ struct Index {
       printHighlightExpansion: this.printHighlightExplicit ? this.printHighlightExpansion : undefined,
       outputRoute:this.outputRoute===0?undefined:this.outputRoute,
       digitalBlueCompensation:this.diBlueExplicit?this.digitalBlueCompensation:undefined,
+      gradeSaturation:this.gradeExplicit?this.gradeSat:undefined,
+      gradeVibrance:this.gradeExplicit?this.gradeVib:undefined,
+      gradeGamut:this.gradeExplicit?this.gradeGamut:undefined,
       rawWhiteBalance: this.rawWhiteBalance, rawTemperature: this.rawTemperature, rawTint: this.rawTint,
       frameFormat: this.frameFormat, frameFog: this.frameFog, frameLeaks: this.frameLeaks,
       cropActive:this.cropActive,cropCenterX:this.cropCenterX,cropCenterY:this.cropCenterY,
@@ -200,6 +208,8 @@ struct Index {
         this.printHighlightExpansion=r.printHighlightExpansion??false;
         this.outputRoute=r.outputRoute??0;this.diBlueExplicit=r.digitalBlueCompensation!==undefined;
         this.digitalBlueCompensation=r.digitalBlueCompensation??false;
+        this.gradeExplicit=r.gradeSaturation!==undefined;
+        this.gradeSat=r.gradeSaturation??0;this.gradeVib=r.gradeVibrance??0;this.gradeGamut=r.gradeGamut??0;
         this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
         this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
         this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
@@ -888,6 +898,25 @@ struct Index {
               .onChange((v:boolean)=>{this.printHighlightExplicit=true;this.printHighlightExpansion=v;this.schedule();})
           }
         }
+        Column({space:8}){
+          Row(){
+            Text('创意色彩').fontSize(15).fontColor('#F4F0EA')
+            Blank()
+            Text(this.gradeSat===0&&this.gradeVib===0&&this.gradeGamut===0?'中性':'已调整').fontSize(12).fontColor(this.accent)
+            Button(this.showCreativeGrade?'收起':'展开').height(36).fontSize(12)
+              .backgroundColor('#35302B').accessibilityText('创意色彩面板')
+              .onClick(()=>{this.showCreativeGrade=!this.showCreativeGrade;})
+          }.width('100%')
+          if(this.showCreativeGrade){
+            Text('光谱显影后，在 sRGB 中感知式调整色度；不改变胶片物理模型。').fontSize(12).fontColor('#AAA49B')
+            this.Dial('饱和度',this.gradeSat,-100,100,(v:number)=>{this.gradeExplicit=true;this.gradeSat=v;})
+            this.Dial('自然饱和',this.gradeVib,-100,100,(v:number)=>{this.gradeExplicit=true;this.gradeVib=v;})
+            this.Dial('色域柔化',this.gradeGamut,0,100,(v:number)=>{this.gradeExplicit=true;this.gradeGamut=v;})
+            Text('仅平滑高饱和颜色，不恢复已截断的颜色。').fontSize(11).fontColor('#AAA49B')
+            Button('色彩恢复中性').height(40).fontSize(12).backgroundColor('#35302B')
+              .onClick(()=>{this.gradeExplicit=true;this.gradeSat=0;this.gradeVib=0;this.gradeGamut=0;this.schedule();})
+          }
+        }.padding(10).width('100%').backgroundColor('#292724').borderRadius(12)
         this.Dial('高光', this.highlights, -100, 100, (v: number) => { this.highlights = v; })
         this.Dial('阴影', this.shadows, -100, 100, (v: number) => { this.shadows = v; })
         this.Dial('白场', this.whites, -100, 100, (v: number) => { this.whites = v; })

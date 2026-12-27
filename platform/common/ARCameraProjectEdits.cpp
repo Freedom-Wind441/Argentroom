@@ -157,6 +157,32 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
         check(knownRoute ? knownRoute==originalRoute : originalRoute==originalAuto,
               "native projection does not represent original output route");
     }
+    const bool gradeEdit=c.saturation.has_value()||c.vibrance.has_value()||c.gamut.has_value();
+    const bool oldGrade=info.grade_saturation!=0||info.grade_vibrance!=0||info.grade_gamut!=0;
+    check(!oldGrade||c.nativeGradeKnown,"legacy native project did not represent the original creative colour grade");
+    if(gradeEdit){
+        check(c.nativeGradeKnown,"missing current creative grade");
+        check(!info.has_unmapped_curve,"unmapped active tone curve; preserve the original recipe");
+        if(info.has_unmapped_display_look){
+            const auto& g=r.at("grade");
+            check(c.materials&&c.materials->film!=info.film_id&&stringValue(g,"displayLook")=="filmic.lc_standard.219e3035",
+                  "unmapped display look cannot be represented as a creative grade");
+        }
+        if(const auto* g=child(r,"grade")){
+            if(c.saturation)put(*g,"saturation",number(*c.saturation,-100,100));
+            if(c.vibrance)put(*g,"vibrance",number(*c.vibrance,-100,100));
+            if(c.gamut)put(*g,"gamutCompress",number(*c.gamut,0,100));
+        }else{
+            std::string grade="{";
+            auto add=[&](const char* key,const std::optional<double>& v,double lo){
+                if(!v)return;
+                if(grade.size()>1)grade+=",";
+                grade+="\""+std::string(key)+"\":"+number(*v,lo,100);
+            };
+            add("saturation",c.saturation,-100);add("vibrance",c.vibrance,-100);add("gamutCompress",c.gamut,0);
+            grade+="}";put(r,"grade",grade);
+        }
+    }
     int destinationRoute=0;
     std::string destinationPaper;
     if (c.materials||c.outputRoute||c.diBlue) {
@@ -383,6 +409,10 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
             c.materials->nativeRoute=e->output_route;
         }
         c.currentNativeRoute=e->output_route;
+        c.nativeGradeKnown=flag(e->grade_known);
+        if(e->mask&AR_PROJECT_EDIT_SATURATION)c.saturation=e->grade_saturation;
+        if(e->mask&AR_PROJECT_EDIT_VIBRANCE)c.vibrance=e->grade_vibrance;
+        if(e->mask&AR_PROJECT_EDIT_GAMUT)c.gamut=e->grade_gamut;
         if(flag(e->material_edr_known))c.currentNativeEDR=flag(e->print_extended_range);
         if(e->mask&AR_PROJECT_EDIT_ROUTE)c.outputRoute=e->output_route;
         if(e->mask&AR_PROJECT_EDIT_DI_BLUE)c.diBlue=flag(e->di_blue);

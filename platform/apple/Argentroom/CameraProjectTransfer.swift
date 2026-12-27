@@ -52,6 +52,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
                 NativeOutputRoute(rawValue:ar_camera_project_effective_route($0,info.scan_film,info.digital_intermediate))
             }
             r.digitalBlueCompensation=info.di_blue != 0
+            r.displayGrade=NativeDisplayGrade(saturation:info.grade_saturation,vibrance:info.grade_vibrance,gamut:info.grade_gamut)
             if info.is_raw != 0,let mode=RawWhiteBalance(rawValue:Int(info.raw_white_balance)){
                 r.rawImport=RawImportSettings(mode:mode,temperature:info.raw_temperature,tint:info.raw_tint)
             }
@@ -87,6 +88,14 @@ final class CameraProjectTransfer:@unchecked Sendable {
         if current.resolvedRoute == .digitalIntermediate, let blue=current.digitalBlueCompensation,
            blue != (base.digitalBlueCompensation ?? false){
             e.mask |= UInt32(AR_PROJECT_EDIT_DI_BLUE);e.di_blue=blue ? 1:0
+        }
+        if let grade=current.displayGrade{
+            e.grade_known=1
+            e.grade_saturation=grade.saturation;e.grade_vibrance=grade.vibrance;e.grade_gamut=grade.gamut
+            let prior=base.resolvedDisplayGrade
+            if prior.saturation != grade.saturation{e.mask |= UInt32(AR_PROJECT_EDIT_SATURATION)}
+            if prior.vibrance != grade.vibrance{e.mask |= UInt32(AR_PROJECT_EDIT_VIBRANCE)}
+            if prior.gamut != grade.gamut{e.mask |= UInt32(AR_PROJECT_EDIT_GAMUT)}
         }
         if changedMaterials{
             e.mask |= UInt32(AR_PROJECT_EDIT_MATERIALS)
@@ -164,6 +173,8 @@ final class CameraProjectTransfer:@unchecked Sendable {
         if info.has_unmapped_geometry != 0{omitted.append("裁切/方向")}
         if info.has_unmapped_masks != 0{omitted.append("局部蒙版")}
         if info.has_unmapped_stamp != 0{omitted.append("片边文字")}
+        if info.has_unmapped_display_look != 0{omitted.append("高级显示调色")}
+        if info.has_unmapped_curve != 0{omitted.append("活动自定义曲线/反差")}
         let base=info.recipe_state==2
             ? "Android 工程：原片和完整配方已保留；载入当前支持的显影参数，其他高级控制可能不同。"
             : "Android 工程：完整原片，无已编辑配方；当前使用本机默认显影。"
