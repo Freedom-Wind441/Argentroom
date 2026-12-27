@@ -46,7 +46,11 @@ final class StudioModel: ObservableObject {
     private let lookStore:StudioLookStore
     private let stockFieldNotes:StockFieldNotes?
     private let projectStore:StudioProjectStore
+    private let cameraDirectory:URL?
+    private let cameraReceiptDirectory:URL?
     @Published private(set) var projects:[StudioProject]=[]
+    @Published private(set) var cameraOriginals:[CameraArchiveEntry]=[]
+    @Published private(set) var cameraArchiveError:String?
     @Published private(set) var activeProject:StudioProject?
     @Published private(set) var projectBusy=false
     @Published private(set) var projectError:String?
@@ -90,10 +94,12 @@ final class StudioModel: ObservableObject {
     var canExport:Bool{proxy != nil && !exporting && !importingRaw && !projectBusy}
     var hasPhoto:Bool{proxy != nil}
 
-    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore()) {
+    init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore(),
+         cameraDirectory:URL?=nil,cameraReceiptDirectory:URL?=nil) {
         self.lookStore=lookStore
         self.stockFieldNotes=StockFieldNotes.load(bundle:bundle)
         self.projectStore=projectStore
+        self.cameraDirectory=cameraDirectory;self.cameraReceiptDirectory=cameraReceiptDirectory
         do{looks=try lookStore.load()}
         catch{lookError=error.localizedDescription;lookStoreWritable=false}
         do {
@@ -180,6 +186,57 @@ final class StudioModel: ObservableObject {
         let store=projectStore
         do{projects=try await cancellableWork{try store.list()};projectError=nil}
         catch is CancellationError{}catch{projectError=error.localizedDescription}
+    }
+    func refreshCameraOriginals() async {
+        let directory=cameraDirectory,receipts=cameraReceiptDirectory
+        do{cameraOriginals=try await cancellableWork{try CameraOriginalStore.list(directory:directory,receiptDirectory:receipts)};cameraArchiveError=nil}
+        catch is CancellationError{}catch{cameraArchiveError=error.localizedDescription}
+    }
+    /// Open the exact camera archive snapshot. Keep the current photo and
+    /// recipe until the expected source hash and a real decoded proxy are
+    /// available; a changed/missing original cannot replace current work.
+    @discardableResult func openCameraOriginal(_ entry:CameraArchiveEntry)async->Bool{
+        guard !exporting,!projectBusy,!importingRaw,entry.canOpen,let renderer else{return false}
+        loadTask?.cancel();previewTask?.cancel()
+        let token=UUID();revision=token
+        importingRaw=true;projectBusy=true;busy=true;status="核对相机档案 · 原始字节"
+        defer{projectBusy=false;if revision==token{importingRaw=false}}
+        let receipts=cameraReceiptDirectory
+        do{
+            let source=try await cancellableWork{try CameraOriginalStore.open(entry,receiptDirectory:receipts)}
+            let raw:RawDocument?,linear:NativeRaw?,raster:Raster,data:Data?
+            switch source{
+            case .raw(let doc):
+                status="LibRaw · 验证实际相机原片"
+                let decoded=try await renderer.decodeRaw(doc,preview:true,pixelCeiling:2_000_000)
+                raster=try await renderer.reference(decoded);raw=doc;linear=decoded;data=nil
+            case .jpeg(let original):
+                raster=try await cancellableWork{try Raster.decode(original,pixelCeiling:2_000_000,edgeCeiling:1400)}
+                raw=nil;linear=nil;data=original
+            }
+            try Task.checkCancellation();guard revision==token else{return false}
+            photoIdentity=token;activeProject=nil;sourceName=entry.url.lastPathComponent
+            sourceData=data;rawDocument=raw;rawProxy=linear;rawProxyBalance=linear==nil ? nil:.standard
+            rawProxyShape=nil;jpegProxyShape=nil;sample=nil;proxy=raster;isRaw=raw != nil
+            clearSourceCalibration();clearHistory()
+            original=raster.image.map{UIImage(cgImage:$0)};uncroppedReference=original;developed=nil;displayHistogram=nil
+            if let doc=raw,let linear{
+                dimensions="RAW 代理 \(raster.width) × \(raster.height) · 线性 ProPhoto"
+                sourceReceipt=rawReceipt(name:doc.name,sha:doc.sha256,info:linear.info)
+            }else{
+                dimensions="预览 \(raster.width) × \(raster.height) · 系统色彩"
+                sourceReceipt=entry.receipt.map{"\(entry.url.lastPathComponent) · SHA-256 \($0.sha256.prefix(12))"} ?? entry.url.lastPathComponent
+            }
+            if let note=entry.receipt?.note {sourceReceipt += "\n"+note}
+            if entry.state == .unsealed{sourceReceipt += "\n旧原片 · 无首次封存凭证，已读取独立原始副本"}
+            cameraArchiveError=nil;importingRaw=false;schedulePreview();return true
+        }catch is CancellationError{
+            if revision==token{busy=false;status="已取消打开相机原片，原工作不变"}
+            return false
+        }catch{
+            if revision==token{busy=false;status="相机原片未被替换";cameraArchiveError=error.localizedDescription;self.error=error.localizedDescription}
+            return false
+        }
     }
     @discardableResult func saveProject(name:String,pixelCeiling:Int,update:Bool) async->Bool{
         guard canSaveProject else{return false}

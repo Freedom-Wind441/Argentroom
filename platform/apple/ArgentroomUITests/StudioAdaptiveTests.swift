@@ -12,6 +12,28 @@ final class StudioAdaptiveTests:XCTestCase {
                              "App is letterboxed in the long dimension",file:file,line:line)
     }
 
+    @MainActor func testIPhoneReopenLegacyCameraOriginal()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone camera archive test")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let library=app.buttons["open-studio-projects"]
+        XCTAssertTrue(library.waitForExistence(timeout:12));library.tap()
+        // Seeded by simctl into the real isolated Files-visible Documents,
+        // not a hidden app launch argument or pretend RAW fixture route.
+        let original=app.buttons["camera-original.3F17A397-BA3F-42E8-8A25-63030FA40002"]
+        let list=app.collectionViews.firstMatch
+        for _ in 0..<5 where !original.exists || !original.isHittable {
+            if list.exists{list.swipeUp()}else{app.swipeUp()}
+        }
+        XCTAssertTrue(original.waitForExistence(timeout:20));XCTAssertTrue(original.isHittable)
+        XCTAssertTrue(original.label.contains("旧原片"),"An old capture must not claim a verified first-seal receipt")
+        let archive=XCTAttachment(screenshot:XCUIScreen.main.screenshot());archive.name="iPhone-native-camera-archive";archive.lifetime = .keepAlways;add(archive)
+        original.tap()
+        let evidence=app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","SHA-256 50bc64ee8cfb")).firstMatch
+        XCTAssertTrue(evidence.waitForExistence(timeout:90))
+        let histogram=app.descendants(matching:.any)["native-display-histogram"].firstMatch
+        XCTAssertTrue(histogram.waitForExistence(timeout:60))
+        let preview=XCTAttachment(screenshot:XCUIScreen.main.screenshot());preview.name="iPhone-real-archived-camera-RAW";preview.lifetime = .keepAlways;add(preview)
+    }
     @MainActor func testIPhoneStockNotesDoNotSelectStock()throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else {throw XCTSkip("Phone stock notes test")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()

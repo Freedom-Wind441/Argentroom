@@ -122,6 +122,44 @@ struct StudioProjectsSheet:View {
                         }
                     }
                 }
+                Section("相机原片 · \(studio.cameraOriginals.count)"){
+                    Text("相机回调的实际文件单独保留。旧原片首次封存不可追溯时会明确标注；重新显影不覆盖原片。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let failure=studio.cameraArchiveError{
+                        Label(failure,systemImage:"exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if studio.cameraOriginals.isEmpty{
+                        Text("还没有相机原片").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(studio.cameraOriginals){entry in
+                        Button{
+                            Task{if await studio.openCameraOriginal(entry){onOpened();dismiss()}}
+                        }label:{
+                            HStack(alignment:.top,spacing:12){
+                                Image(systemName:entry.container == .rawContainer ? "camera.aperture":"photo")
+                                    .font(.title2).foregroundStyle(accent).frame(width:34,height:46)
+                                    .accessibilityHidden(true)
+                                VStack(alignment:.leading,spacing:4){
+                                    Text(entry.container.title+" · "+entry.modified.formatted(date:.abbreviated,time:.shortened))
+                                        .font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                                    Text(ByteCountFormatter.string(fromByteCount:Int64(entry.bytes),countStyle:.file)+" · "+entry.detail)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if let note=entry.receipt?.note{Text(note).font(.caption2).foregroundStyle(.secondary)}
+                                    Text(entry.state == .unsealed ? "导入旧原片":(entry.canOpen ? "核验后重新显影":"请从 Files 查看原始文件"))
+                                        .font(.caption.weight(.medium)).foregroundStyle(entry.canOpen ? accent:Color.secondary)
+                                }.layoutPriority(1)
+                                Spacer(minLength:2)
+                                if entry.canOpen{Image(systemName:"chevron.right").font(.caption).foregroundStyle(.tertiary)}
+                            }.padding(.vertical,5)
+                        }.buttonStyle(.plain).disabled(!entry.canOpen||studio.projectBusy)
+                            .accessibilityIdentifier("camera-original."+entry.id.uuidString)
+                    }
+                    Button("重新检查相机原片",systemImage:"arrow.clockwise"){
+                        Task{await studio.refreshCameraOriginals()}
+                    }.disabled(studio.projectBusy)
+                    Text("也可在系统 Files 的 Argentroom Originals 找到实际原片；卸载应用前请将重要原片和工程复制到外部位置。")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
                 if studio.projectBusy{
                     Section{HStack(spacing:10){ProgressView();Text("正在处理真实原片与工程记录").font(.footnote)}}
                 }
@@ -143,6 +181,7 @@ struct StudioProjectsSheet:View {
             .task {
                 if name.isEmpty{name=studio.activeProject?.name ?? ""}
                 await studio.refreshProjects()
+                await studio.refreshCameraOriginals()
             }
             .sensoryFeedback(.success,trigger:savedPulse)
     }

@@ -147,7 +147,9 @@ struct StudioView:View {
                     request=UUID();resetComparison();studio.openFile(url)
                 }
             }
-            .fullScreenCover(isPresented:$camera){NativeCamera{url in resetComparison();studio.openFile(url)}}
+            .fullScreenCover(isPresented:$camera){NativeCamera{entry in
+                Task{if await studio.openCameraOriginal(entry){resetComparison()}}
+            }}
             .sheet(item:$stockNotes){stock in
                 StockNotesSheet(stock:stock,note:studio.fieldNote(for:stock.id)).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
             }
