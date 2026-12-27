@@ -48,4 +48,13 @@
     <string name="camera_archive_all">全部</string>
     <string name="camera_archive_raw">RAW</string>
     <string name="camera_archive_jpeg">JPEG</string>
+    <string name="camera_project_import">导入显影工程</string>
+    <string name="camera_project_export">保存显影工程</string>
+    <string name="camera_project_scope">单图工程保留原片及当前已保存的显影配方或重置状态，不含已显影成片、编辑历史或整个原片库。</string>
+    <string name="camera_project_busy">正在传输并校验工程…</string>
+    <string name="camera_project_export_done">显影工程已保存，SHA-256 校验通过。</string>
+    <string name="camera_project_export_original_only">工程已保存。此原片尚无已保存的配方。</string>
+    <string name="camera_project_export_failed">无法核实工程，原片及现有配方未改变。</string>
+    <string name="camera_project_import_done">工程已校验并恢复为一张新原片，打开即可继续编辑。</string>
+    <string name="camera_project_import_failed">无法恢复工程，现有照片和配方未改变。</string>
 </resources>

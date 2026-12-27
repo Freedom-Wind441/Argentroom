@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration')
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,7 +75,12 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/heads/research/camera-indoor-calibration ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/research/camera-portable-project ]]; then
+            ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+              --tests '*CameraPortableProjectTest' --tests '*CameraOriginalArchiveTest' \
+              --tests '*CameraOriginalContinuityTest' --tests '*CameraPrintLedgerTest' \
+              --tests '*SpCameraCaptureFilesTest' --tests '*GalleryEntrySemanticsUiTest' --stacktrace
+          elif [[ "$GITHUB_REF" == refs/heads/research/camera-indoor-calibration ]]; then
             ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
               --tests '*CameraOutputRecipesUiTest' --tests '*CameraShotSettingsTest' \
               --tests '*FilmPreviewPolicyTest' --tests '*CameraOriginalContinuityTest' \

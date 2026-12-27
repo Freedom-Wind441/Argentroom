@@ -26,8 +26,29 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The camera's own FileProvider; a subclass so it can sit beside the shared-source one. */
-class SpCameraFileProvider : FileProvider()
+/**
+ * CameraX writes its own private staging files directly. Every URI exposed by
+ * this provider is a source, never a writable destination. FileProvider's
+ * default openFile("rwt") and delete are unnecessary for camera originals
+ * (including same-UID callers). Restrict both before considering an immutable
+ * RAW read path; other app-owned document providers are unaffected.
+ */
+class SpCameraFileProvider : FileProvider() {
+    override fun openFile(uri:Uri,mode:String):android.os.ParcelFileDescriptor {
+        if(mode!="r") throw java.io.FileNotFoundException("camera sources are read-only")
+        val app=context?.applicationContext ?: throw java.io.FileNotFoundException("camera provider unavailable")
+        val name=uri.lastPathSegment ?: throw java.io.FileNotFoundException("no camera source")
+        if(SpCameraCaptureFiles.shutterDate(name,EXPORT_BRAND)==null)
+            throw java.io.FileNotFoundException("not a camera image")
+        val exact=SpCameraStorage.isRetainedReference(app,uri) ||
+            runCatching { SpCameraStorage.uriFor(app,File(File(SpCameraStorage.directory(app),"staging"),name))==uri }.getOrDefault(false)
+        if(!exact) throw java.io.FileNotFoundException("not a camera image path")
+        return super.openFile(uri,mode)
+    }
+
+    override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int =
+        throw SecurityException("camera sources cannot be deleted through a URI")
+}
 
 internal object SpCameraStorage {
     /** filesDir sub-directory; must match res/xml/camera_capture_paths.xml. */

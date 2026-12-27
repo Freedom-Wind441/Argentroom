@@ -17,6 +17,11 @@ internal object ShotExif {
     val tags = camera + focal + aperture + time + iso
     val tagSet = tags.toSet()
 
+    /** Portable capture metadata has the same allowlist as actual camera
+     * shooting fields; it never carries GPS, identities, timestamps or paths. */
+    fun validated(values: Map<String,String>):Map<String,String> =
+        values.filter { (tag,value) -> tag in tagSet && value.length<=128 && valid(tag,value) }
+
     fun read(exif: Exif): Map<String, String> = tags.mapNotNull { tag ->
         exif.getAttribute(tag)?.takeIf { valid(tag, it) }?.let { tag to it }
     }.toMap()

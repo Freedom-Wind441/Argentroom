@@ -41,6 +41,28 @@ internal object SpCaptureShotExif {
         }
     }
 
+    fun portableFile(cameraDirectory:File,selected:File):File=file(cameraDirectory,selected.name)
+
+    /** Only the allowlisted fields from that verified project. The source
+     * image is untouched; this is the same optional auxiliary JPEG metadata. */
+    fun restorePortable(cameraDirectory:File,selected:File,tags:Map<String,String>) {
+        if(tags.isEmpty()) return
+        require(selected.extension=="dng" && tags==ShotExif.validated(tags))
+        val target=portableFile(cameraDirectory,selected)
+        check(!target.exists())
+        val parent=checkNotNull(target.parentFile)
+        check(parent.isDirectory||parent.mkdirs()||parent.isDirectory)
+        val atomic=AtomicFile(target)
+        val stream=atomic.startWrite()
+        try {
+            Properties().apply { putAll(tags) }.store(stream,null)
+            atomic.finishWrite(stream)
+        } catch(failure:Exception) {
+            atomic.failWrite(stream)
+            throw failure
+        }
+    }
+
     /** Only this app's camera, exact retained/staged paths and matching timestamped stem.
      * If the matching negative was deleted, stale data may not be used. */
     fun resolve(app: Context, uri: Uri, primaryTags: Map<String, String>): Map<String, String> {

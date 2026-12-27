@@ -209,7 +209,10 @@ internal fun prepareIncomingImage(
     if (isCurrent() && SpCameraStorage.isRetainedOriginal(app, source)) {
         // The private admission of a failed/incomplete develop is still a
         // real original. Restore only a missing, never-reset camera snapshot.
-        runCatching { com.argentroom.app.camera.SpCameraDevelop.restoreShutterVersion(app, source) }
+        runCatching {
+            if(!com.argentroom.app.camera.CameraPortableProject.restoreMissing(app,source))
+                com.argentroom.app.camera.SpCameraDevelop.restoreShutterVersion(app, source)
+        }
     }
     val print = if (metadata.kind.isStill && isCurrent()) {
         // Every route, including a temporary picker copy, verifies the bytes that would

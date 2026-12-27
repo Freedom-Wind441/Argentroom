@@ -36,6 +36,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -113,12 +115,17 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
     onOpenRoll: ((Uri,List<CameraOriginalEntry>) -> Unit)? = null) {
     val app = LocalContext.current.applicationContext
     val worker = rememberCoroutineScope()
-    val archive by produceState<CameraArchive?>(null, app) {
+    var revision by remember { mutableIntStateOf(0) }
+    val archive by produceState<CameraArchive?>(null, app,revision) {
         value = withContext(ProcessDispatchers.io) { CameraOriginalArchive.list(app) }
     }
     var pendingCopy by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingProject by rememberSaveable { mutableStateOf<String?>(null) }
     var format by rememberSaveable { mutableStateOf("ALL") }
     var copying by remember { mutableStateOf(false) }
+    var projectBusy by remember { mutableStateOf(false) }
+    val busy=copying||projectBusy
+    val awaiting=pendingCopy!=null||pendingProject!=null
     var status by remember { mutableStateOf<Int?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
         val source = pendingCopy?.let(Uri::parse)
@@ -131,73 +138,129 @@ internal fun CameraOriginalArchiveDialog(onClose: () -> Unit, onOpenInEditor: (U
                         CameraOriginalArchive.copyToNewDocument(app, source, target)
                     }
                     status = R.string.camera_archive_copy_done
-                } catch (failure: Exception) {
+                } catch (cancelled:CancellationException) { throw cancelled }
+                catch (failure: Exception) {
                     Diag.w("camera original copy failed: ${failure.javaClass.simpleName}")
                     status = R.string.camera_archive_copy_failed
                 } finally { copying = false }
             }
         }
     }
-    Dialog(onDismissRequest = { if (!copying) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val exportProject=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { target ->
+        val source=pendingProject?.let(Uri::parse)
+        pendingProject=null
+        if(target!=null&&source!=null) {
+            projectBusy=true;status=null
+            worker.launch {
+                try {
+                    val state=withContext(ProcessDispatchers.io) {
+                        CameraPortableProject.export(app,source,target) { isActive }
+                    }
+                    status=if(state==CameraProjectCodec.RecipeState.ORIGINAL_ONLY)
+                        R.string.camera_project_export_original_only else R.string.camera_project_export_done
+                } catch(cancelled:CancellationException) { throw cancelled }
+                catch(failure:Exception) {
+                    Diag.w("camera project export failed: ${failure.javaClass.simpleName}")
+                    status=R.string.camera_project_export_failed
+                } finally { projectBusy=false }
+            }
+        }
+    }
+    val importProject=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { document ->
+        if(document!=null) {
+            projectBusy=true;status=null
+            worker.launch {
+                try {
+                    withContext(ProcessDispatchers.io) {
+                        CameraPortableProject.restore(app,document,isCurrent={isActive})
+                    }
+                    revision++;format="ALL"
+                    status=R.string.camera_project_import_done
+                } catch(cancelled:CancellationException) { throw cancelled }
+                catch(failure:Exception) {
+                    Diag.w("camera project import failed: ${failure.javaClass.simpleName}")
+                    status=R.string.camera_project_import_failed
+                } finally { projectBusy=false }
+            }
+        }
+    }
+    Dialog(onDismissRequest = { if (!busy) onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.padding(14.dp).widthIn(max = 520.dp).fillMaxWidth()
                 .heightIn(max = 620.dp).clip(RoundedCornerShape(24.dp)).background(SpStyle.canvas).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(stringResource(R.string.camera_archive_title), style = SpDesign.panelTitle, color = SpStyle.primary)
-            val known = archive
-            if (known != null) {
-                Text(stringResource(R.string.camera_archive_size, known.originals.size,
-                    android.text.format.Formatter.formatFileSize(app, known.bytes),
-                    android.text.format.Formatter.formatFileSize(app, known.freeBytes)),
-                    style = SpDesign.label, color = SpStyle.accent)
-                Text(stringResource(R.string.camera_archive_privacy), style = SpDesign.help, color = SpStyle.secondaryText)
-                val shown=remember(known,format) { known.originals.filter {
-                    format == "ALL" || (format == "RAW") == it.raw
-                } }
-                if(known.originals.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for((kind,label) in listOf("ALL" to R.string.camera_archive_all,"RAW" to R.string.camera_archive_raw,"JPEG" to R.string.camera_archive_jpeg)) {
-                        ArchiveAction(label,!copying,Modifier.weight(1f),selected=kind==format) { format=kind }
+            val known=archive
+            LazyColumn(Modifier.weight(1f,fill=false).fillMaxWidth(),
+                verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                item {
+                    ArchiveAction(R.string.camera_project_import,!busy&&!awaiting,Modifier.fillMaxWidth()) {
+                        runCatching { importProject.launch(arrayOf("*/*")) }.onFailure {
+                            status=R.string.camera_project_import_failed
+                        }
                     }
+                    Spacer(Modifier.height(6.dp))
+                    Text(stringResource(R.string.camera_archive_privacy),style=SpDesign.help,color=SpStyle.secondaryText)
+                    Text(stringResource(R.string.camera_project_scope),style=SpDesign.help,color=SpStyle.secondaryText)
                 }
-                if (shown.isEmpty()) {
-                    Text(stringResource(R.string.camera_archive_empty), style = SpDesign.label, color = SpStyle.secondaryText)
-                } else LazyColumn(
-                    Modifier.weight(1f, fill = false).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(shown, key = { it.uri.toString() }) { original ->
-                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                            .background(SpStyle.well).padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (original.raw) "RAW" else "JPEG", style = SpDesign.label,
-                                    color = if (original.raw) SpStyle.accent else SpStyle.primary)
-                                Spacer(Modifier.width(8.dp))
-                                Text(original.shutter, Modifier.weight(1f), style = SpDesign.label,
-                                    color = SpStyle.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(android.text.format.Formatter.formatFileSize(app, original.bytes),
-                                    style = SpDesign.caption, color = SpStyle.secondaryText)
+                if(known==null) item { Text(stringResource(R.string.editor_loading),style=SpDesign.label,color=SpStyle.secondaryText) }
+                else {
+                    item {
+                        Text(stringResource(R.string.camera_archive_size,known.originals.size,
+                            android.text.format.Formatter.formatFileSize(app,known.bytes),
+                            android.text.format.Formatter.formatFileSize(app,known.freeBytes)),
+                            style=SpDesign.label,color=SpStyle.accent)
+                    }
+                    val shown=known.originals.filter {
+                        format=="ALL"||(format=="RAW")==it.raw
+                    }
+                    if(known.originals.isNotEmpty()) item {
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            for((kind,label) in listOf("ALL" to R.string.camera_archive_all,"RAW" to R.string.camera_archive_raw,"JPEG" to R.string.camera_archive_jpeg)) {
+                                ArchiveAction(label,!busy,Modifier.weight(1f),selected=kind==format) { format=kind }
                             }
-                            Text(original.name, style = SpDesign.caption, color = SpStyle.secondaryText,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ArchiveAction(R.string.camera_proof_edit, !copying, Modifier.weight(1f)) {
+                        }
+                    }
+                    if(shown.isEmpty()) item { Text(stringResource(R.string.camera_archive_empty),style=SpDesign.label,color=SpStyle.secondaryText) }
+                    items(shown,key={it.uri.toString()}) { original ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                            .background(SpStyle.well).padding(10.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                Text(if(original.raw)"RAW" else "JPEG",style=SpDesign.label,
+                                    color=if(original.raw)SpStyle.accent else SpStyle.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(original.shutter,Modifier.weight(1f),style=SpDesign.label,
+                                    color=SpStyle.primary,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Text(android.text.format.Formatter.formatFileSize(app,original.bytes),
+                                    style=SpDesign.caption,color=SpStyle.secondaryText)
+                            }
+                            Text(original.name,style=SpDesign.caption,color=SpStyle.secondaryText,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                ArchiveAction(R.string.camera_proof_edit,!busy,Modifier.weight(1f)) {
                                     if(onOpenRoll!=null) onOpenRoll(original.uri,shown) else onOpenInEditor(original.uri)
                                 }
-                                ArchiveAction(R.string.camera_archive_copy, !copying && pendingCopy == null, Modifier.weight(1f)) {
-                                    pendingCopy = original.uri.toString()
+                                ArchiveAction(R.string.camera_archive_copy,!busy&&!awaiting,Modifier.weight(1f)) {
+                                    pendingCopy=original.uri.toString()
                                     runCatching { save.launch(original.name) }.onFailure {
-                                        pendingCopy = null; status = R.string.camera_archive_copy_failed
+                                        pendingCopy=null;status=R.string.camera_archive_copy_failed
                                     }
+                                }
+                            }
+                            ArchiveAction(R.string.camera_project_export,!busy&&!awaiting,Modifier.fillMaxWidth()) {
+                                pendingProject=original.uri.toString()
+                                runCatching { exportProject.launch(original.name.substringBeforeLast('.')+".argentroom") }.onFailure {
+                                    pendingProject=null;status=R.string.camera_project_export_failed
                                 }
                             }
                         }
                     }
                 }
-            } else Text(stringResource(R.string.editor_loading), style = SpDesign.label, color = SpStyle.secondaryText)
-            if (copying) Text(stringResource(R.string.camera_archive_copying), style = SpDesign.label, color = SpStyle.accent)
-            status?.let { Text(stringResource(it), style = SpDesign.label, color = SpStyle.primary) }
-            ArchiveAction(R.string.spcam_back, !copying, Modifier.fillMaxWidth(), onClick=onClose)
+            }
+            if(copying) Text(stringResource(R.string.camera_archive_copying),style=SpDesign.label,color=SpStyle.accent)
+            if(projectBusy) Text(stringResource(R.string.camera_project_busy),style=SpDesign.label,color=SpStyle.accent)
+            status?.let { Text(stringResource(it),style=SpDesign.label,color=SpStyle.primary) }
+            ArchiveAction(R.string.spcam_back, !busy, Modifier.fillMaxWidth(), onClick=onClose)
         }
     }
 }

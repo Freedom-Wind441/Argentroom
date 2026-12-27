@@ -52,4 +52,13 @@
     <string name="camera_archive_all">All</string>
     <string name="camera_archive_raw">RAW</string>
     <string name="camera_archive_jpeg">JPEG</string>
+    <string name="camera_project_import">Restore photo project</string>
+    <string name="camera_project_export">Save photo project</string>
+    <string name="camera_project_scope">A photo project contains the original and its current saved recipe or reset state. It does not include developed prints, edit history, or the entire roll.</string>
+    <string name="camera_project_busy">Transferring and verifying the project…</string>
+    <string name="camera_project_export_done">Photo project saved and SHA-256 verified.</string>
+    <string name="camera_project_export_original_only">Project saved. There is no saved edit for this original yet.</string>
+    <string name="camera_project_export_failed">The project could not be verified. Your original and saved edit are unchanged.</string>
+    <string name="camera_project_import_done">Project verified and restored as a new original. Open it to continue editing.</string>
+    <string name="camera_project_import_failed">The project could not be restored. Existing photos and edits are unchanged.</string>
 </resources>
