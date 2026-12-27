@@ -33,6 +33,7 @@ export function proofVariant(base:Recipe,stock:ProofStock,currentPositive:boolea
     headroom:base.headroom,fast:base.fast,grain:base.grain,autoExposure:base.autoExposure,
     printHighlightExpansion:base.printHighlightExpansion,
     outputRoute:selectedRoute(base,stock,currentPositive),digitalBlueCompensation:base.digitalBlueCompensation,
+    filmDevelopmentSeconds:base.filmDevelopmentSeconds,printDevelopmentSeconds:base.printDevelopmentSeconds,
     toneCurve:base.toneCurve?{active:base.toneCurve.active,contrast:base.toneCurve.contrast,
       master:base.toneCurve.master.map((p:number[])=>p.slice()),red:base.toneCurve.red.map((p:number[])=>p.slice()),
       green:base.toneCurve.green.map((p:number[])=>p.slice()),blue:base.toneCurve.blue.map((p:number[])=>p.slice())}:undefined,

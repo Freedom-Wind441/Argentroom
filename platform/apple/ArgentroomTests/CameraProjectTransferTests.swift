@@ -407,4 +407,65 @@ final class CameraProjectTransferTests:XCTestCase {
         XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
     }
 
+    func testActualNativeDiscreteDevelopmentDerivatives()async throws{
+        let fixture=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"android-actual-cc0",withExtension:"argentroom",subdirectory:"Fixtures"))
+        let original=try Data(contentsOf:fixture),parent=try CameraProjectTransfer.read(fixture)
+        XCTAssertEqual(parent.recipe.development,NativeDevelopment())
+        XCTAssertNil(try JSONDecoder().decode(Recipe.self,from:JSONEncoder().encode(Recipe())).development)
+        func sha(_ b:Data)->String{SHA256.hash(data:b).map{String(format:"%02x",$0)}.joined()}
+        func derive(_ source:CameraProjectTransfer,_ recipe:Recipe,_ hash:String)throws->CameraProjectTransfer{
+            let m=try CameraProjectTransfer.derivedManifest(source.manifest,current:recipe,uprightWidth:4032,uprightHeight:3024)
+            let package=try OriginalCameraPackage.make(manifest:m,source:source.source,derived:true)
+            XCTAssertEqual(sha(try Data(contentsOf:package.url)),hash)
+            let next=try CameraProjectTransfer.read(package.url)
+            XCTAssertEqual(next.hash,parent.hash);XCTAssertEqual(next.recipe.development,recipe.development)
+            XCTAssertEqual(next.recipe.rawSettings,parent.recipe.rawSettings)
+            return next
+        }
+        var lab=parent.recipe;lab.film="lab_double_x";lab.paperID="lab_print_2302"
+        XCTAssertTrue(lab.developmentAvailable(.film));XCTAssertTrue(lab.developmentAvailable(.printFilm))
+        XCTAssertEqual(NativeDevelopmentFamily.film.choices,[240,300,390,540,720])
+        XCTAssertEqual(NativeDevelopmentFamily.printFilm.choices,[120,210,300,420,540])
+        XCTAssertNil(NativeDevelopmentFamily.film.stored(241))
+        let base=try derive(parent,lab,"1923b7139d8eb63380ee1da471de3c0d22e662ad74f6cbaf6a7f9a300220f0bf")
+        var short=base.recipe;short.development=NativeDevelopment(filmSeconds:240,printSeconds:120)
+        let shortProject=try derive(base,short,"4e47d10fd0a376801b0d17ff4f9171f9aa6766e20f58e17fae96fcc869130f5f")
+        var long=shortProject.recipe;long.development=NativeDevelopment(filmSeconds:720,printSeconds:540)
+        let longProject=try derive(shortProject,long,"6fcc466fe5a692107ec7aef9327b2ad0120d764088113da2e765375ce1fb0eb0")
+        var standard=shortProject.recipe;standard.development=NativeDevelopment()
+        let reset=try derive(shortProject,standard,"ed91eec8cd11531fbb664feac06a1784388cc50410b0ccc3d9d6d52de44262ad")
+        var printing=base.recipe;printing.development=NativeDevelopment(filmSeconds:0,printSeconds:210)
+        _=try derive(base,printing,"de43ca73f107262ba991c4de4151ba5798b02ab687701b9a42d1a92ffc03c855")
+        var di=shortProject.recipe;di.outputRoute = .digitalIntermediate
+        XCTAssertTrue(di.developmentAvailable(.film));XCTAssertFalse(di.developmentAvailable(.printFilm))
+        let diProject=try derive(shortProject,di,"23523cb40d04150c1ec2bd9ba858cfc0f6fd9757fd8096c48fd767fc270f9107")
+        var dormant=shortProject.recipe;dormant.film=parent.recipe.film;dormant.paperID=parent.recipe.paperID
+        XCTAssertFalse(dormant.developmentAvailable(.film));XCTAssertFalse(dormant.developmentAvailable(.printFilm))
+        let off=try derive(shortProject,dormant,"ff21703951e20de2b021be64e7d11789523cc66a118578a5c34e3e854ef4d662")
+        var reactivate=off.recipe;reactivate.film=lab.film;reactivate.paperID=lab.paperID
+        _=try derive(off,reactivate,"4e47d10fd0a376801b0d17ff4f9171f9aa6766e20f58e17fae96fcc869130f5f")
+        var legacy=shortProject.recipe;legacy.development=nil;legacy.shadows = -12
+        XCTAssertThrowsError(try CameraProjectTransfer.derivedManifest(shortProject.manifest,current:legacy,uprightWidth:4032,uprightHeight:3024))
+        var malformed=shortProject.recipe;malformed.development=NativeDevelopment(filmSeconds:241,printSeconds:120)
+        XCTAssertThrowsError(try StudioLookStore.validate(malformed))
+        guard case .raw(let source)=try parent.workingSource()else{return XCTFail("DNG became JPEG")}
+        let dir=try XCTUnwrap(Bundle.main.resourceURL?.appendingPathComponent("spektra"))
+        let renderer=try NativeRenderer(directory:dir)
+        let raw=try await renderer.decodeRaw(source,preview:true,pixelCeiling:350_000,settings:parent.recipe.rawSettings)
+        let a=try await renderer.renderRaw(raw,recipe:base.recipe)
+        let b=try await renderer.renderRaw(raw,recipe:shortProject.recipe)
+        let c=try await renderer.renderRaw(raw,recipe:longProject.recipe)
+        let center=try await renderer.renderRaw(raw,recipe:reset.recipe)
+        XCTAssertEqual(a.pixels,center.pixels);XCTAssertNotEqual(a.pixels,b.pixels);XCTAssertNotEqual(b.pixels,c.pixels)
+        var anotherDI=diProject.recipe;anotherDI.development?.printSeconds=540
+        let diA=try await renderer.renderRaw(raw,recipe:diProject.recipe)
+        let diB=try await renderer.renderRaw(raw,recipe:anotherDI)
+        XCTAssertEqual(diA.pixels,diB.pixels)
+        let originalRender=try await renderer.renderRaw(raw,recipe:parent.recipe)
+        let dormantRender=try await renderer.renderRaw(raw,recipe:off.recipe)
+        XCTAssertEqual(originalRender.pixels,dormantRender.pixels)
+        XCTAssertEqual(try Data(contentsOf:fixture),original)
+        XCTAssertEqual(sha(try Data(contentsOf:parent.source)),parent.hash)
+    }
+
 }

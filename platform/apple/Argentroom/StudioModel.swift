@@ -495,6 +495,10 @@ final class StudioModel: ObservableObject {
         var next=recipe.resolvedDisplayGrade;edit(&next)
         if next.valid{recipe.displayGrade=next}
     }
+    func updateDevelopment(_ family:NativeDevelopmentFamily,seconds:Int){
+        guard !exporting,recipe.developmentAvailable(family),family.stored(seconds) != nil else{return}
+        var next=recipe.resolvedDevelopment;next.set(family,seconds);recipe.development=next
+    }
     func updateToneCurve(_ edit:(inout NativeToneCurve)->Void){
         guard !exporting else{return}
         var next=recipe.resolvedToneCurve;edit(&next)
@@ -506,6 +510,7 @@ final class StudioModel: ObservableObject {
         next.outputRoute=recipe.outputRoute
         if recipe.displayGrade != nil{next.displayGrade=NativeDisplayGrade()}
         if recipe.toneCurve != nil{next.toneCurve=NativeToneCurve()}
+        if recipe.development != nil{next.development=NativeDevelopment()}
         if recipe.creativeWhiteBalance != nil{next.creativeWhiteBalance=NativeCreativeWB()}
         next.printHighlightExpansion=canExpandPrintHighlights && recipe.printHighlightExpansion != nil ? false:recipe.printHighlightExpansion
         next.digitalBlueCompensation=recipe.resolvedRoute == .digitalIntermediate && recipe.digitalBlueCompensation != nil ? false:recipe.digitalBlueCompensation

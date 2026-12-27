@@ -38,6 +38,8 @@ struct Changes {
     std::optional<int> rotation;
     bool nativeToneKnown=false;
     std::optional<ARToneCurve> toneCurve;
+    bool nativeDevelopmentKnown=false;
+    std::optional<int> filmDevelopment,printDevelopment;
     std::optional<Materials> materials;
     std::optional<FilmRebate> frame;
 };

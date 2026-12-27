@@ -531,6 +531,30 @@ struct NativeToneCurve:Equatable,Codable,Sendable{
     }
 }
 
+enum NativeDevelopmentFamily:Int32,CaseIterable,Hashable,Sendable{
+    case film=0,printFilm=1
+    var choices:[Int]{(0..<5).map{Int(ar_development_time_at(rawValue,Int32($0)))}}
+    var standard:Int{Int(ar_development_standard(rawValue))}
+    func stored(_ seconds:Int)->Int?{
+        guard let value=Int32(exactly:seconds) else{return nil}
+        let r=ar_development_stored(rawValue,value);return r<0 ? nil:Int(r)
+    }
+    func label(_ seconds:Int)->String{
+        let actual=stored(seconds).map{$0==0 ? standard:$0} ?? standard
+        return String(format:"%d:%02d",actual/60,actual%60)
+    }
+}
+struct NativeDevelopment:Equatable,Codable,Sendable{
+    var filmSeconds=0
+    var printSeconds=0
+    var valid:Bool{NativeDevelopmentFamily.film.stored(filmSeconds) != nil && NativeDevelopmentFamily.printFilm.stored(printSeconds) != nil}
+    func seconds(_ family:NativeDevelopmentFamily)->Int{family == .film ? filmSeconds:printSeconds}
+    mutating func set(_ family:NativeDevelopmentFamily,_ seconds:Int){
+        guard let value=family.stored(seconds) else{return}
+        if family == .film{filmSeconds=value}else{printSeconds=value}
+    }
+    var remembered:Bool{filmSeconds != 0 || printSeconds != 0}
+}
 struct Recipe: Equatable, Codable, Sendable {
     var film = "fujifilm_velvia_100"
     var filmEV = 0.0
@@ -557,6 +581,13 @@ struct Recipe: Equatable, Codable, Sendable {
     // writing over an originally non-neutral foreign grade.
     var displayGrade:NativeDisplayGrade? = nil
     var resolvedDisplayGrade:NativeDisplayGrade{displayGrade ?? NativeDisplayGrade()}
+    var development:NativeDevelopment?=nil
+    var resolvedDevelopment:NativeDevelopment{development ?? NativeDevelopment()}
+    func developmentAvailable(_ family:NativeDevelopmentFamily)->Bool{
+        film.withCString{f in paperID.withCString{p in
+            ar_camera_project_development_available(f,p,resolvedRoute.rawValue,family.rawValue)==1
+        }}
+    }
     var toneCurve:NativeToneCurve?=nil
     var resolvedToneCurve:NativeToneCurve{toneCurve ?? NativeToneCurve()}
     var creativeWhiteBalance:NativeCreativeWB?=nil
@@ -588,6 +619,10 @@ struct Recipe: Equatable, Codable, Sendable {
         opts.grade_saturation=Float(resolvedDisplayGrade.saturation)
         opts.grade_vibrance=Float(resolvedDisplayGrade.vibrance)
         opts.grade_gamut=Float(resolvedDisplayGrade.gamut)
+        if let development{
+            opts.film_development_seconds=Int32(NativeDevelopmentFamily.film.stored(development.filmSeconds) ?? -1)
+            opts.print_development_seconds=Int32(NativeDevelopmentFamily.printFilm.stored(development.printSeconds) ?? -1)
+        }
         if let curve=toneCurve{
             if let checked=curve.native(){opts.tone_curve=checked}
             else{opts.tone_curve.active = -1} // fail closed, not an identity substitution

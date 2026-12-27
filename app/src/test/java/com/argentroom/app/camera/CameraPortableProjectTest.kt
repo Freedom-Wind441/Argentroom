@@ -547,4 +547,44 @@ class CameraPortableProjectTest {
         File(dir,"android-tone-import-evidence.json").writeText(results.toString(2))
     }
 
+    @Test fun actualNativeDevelopmentClockDerivativesRoundTrip() {
+        val root=System.getenv("ARGENTROOM_DEVELOPMENT_PROJECT_ROOT")
+        org.junit.Assume.assumeTrue("real native development proof not requested",root!=null)
+        val dir=File(checkNotNull(root))
+        val sha="50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6"
+        val expected=org.json.JSONObject(File(dir,"development-fixtures-evidence.json").readText())
+        val results=org.json.JSONArray();val ids=mutableSetOf<String>()
+        val film=com.argentroom.engine.CinemaDevelopment.FILM;val paper=com.argentroom.engine.CinemaDevelopment.PRINT
+        for(name in listOf("development-lab","development-short","development-long","development-standard",
+            "development-print-only","development-di","development-dormant","development-reactivate")){
+            val input=File(dir,name+".argentroom");val fileSHA=digest(input.readBytes())
+            val e=expected.getJSONObject(name)
+            assertEquals(e.getString("sha"),fileSHA)
+            val (copy,uri)=destination(input.name);input.copyTo(copy,overwrite=true)
+            val source=CameraPortableProject.restore(app,uri);assertEquals(sha,digest(file(source).readBytes()))
+            val key=checkNotNull(Recipes.keyFor(source));assertTrue(ids.add(key))
+            val st=ParamsState();assertTrue(Recipes.load(app,key,st))
+            assertEquals(e.getString("film"),st.filmProfile);assertEquals(e.getString("paper"),st.printProfile)
+            assertEquals(e.getInt("filmTime"),st.filmDevelopmentSeconds)
+            assertEquals(e.getInt("printTime"),st.printDevelopmentSeconds)
+            assertEquals(e.getBoolean("di"),st.digitalIntermediate);assertFalse(st.scanFilm)
+            assertEquals(4200f,st.rawTemperature,.00001f);assertFalse(st.toneCurveActive)
+            val params=st.toParams()
+            assertEquals(st.filmDevelopmentSeconds,params.filmDevelopmentSeconds)
+            assertEquals(st.printDevelopmentSeconds,params.printDevelopmentSeconds)
+            assertEquals(st.filmProfile,params.filmProfile);assertEquals(st.printProfile,params.printProfile)
+            val filmAsset=film.asset(params.filmProfile,params.filmDevelopmentSeconds)
+            val printAsset=paper.asset(params.printProfile,params.printDevelopmentSeconds)
+            if(name=="development-dormant"){assertEquals("kodak_portra_400",filmAsset);assertEquals("kodak_2383",printAsset)}
+            if(name=="development-reactivate"||name=="development-short"){
+                assertEquals("lab_double_x_240s",filmAsset);assertEquals("lab_print_2302_120s",printAsset)
+            }
+            assertEquals(fileSHA,digest(input.readBytes()))
+            results.put(org.json.JSONObject().put("name",name).put("sha",fileSHA).put("sourceSHA",sha)
+                .put("filmTime",st.filmDevelopmentSeconds).put("printTime",st.printDevelopmentSeconds)
+                .put("filmAsset",filmAsset).put("printAsset",printAsset).put("di",st.digitalIntermediate))
+        }
+        File(dir,"android-development-import-evidence.json").writeText(results.toString(2))
+    }
+
 }

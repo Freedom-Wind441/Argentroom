@@ -7,6 +7,7 @@
 #define ARGENTROOM_CAMERA_PROJECT_H
 #include <stdint.h>
 #include "ARToneCurve.h"
+#include "ARDevelopment.h"
 #include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,8 @@ typedef struct {
     int32_t has_unmapped_stock_balance;
     int32_t tone_curve_known;
     ARToneCurve tone_curve;
+    int32_t development_known,has_unmapped_development;
+    int32_t film_development_seconds,print_development_seconds;
 } ARCameraProjectInfo;
 
 /* Validates schema/version, exact bounded source identity and the currently
@@ -57,6 +60,8 @@ int32_t ar_camera_project_print_edr_available_for_route(const char* film,const c
 /* AR_ROUTE enum in ARBridge.h. Returns -1 for an unknown film/flag. */
 int32_t ar_camera_project_effective_route(const char* film,int32_t scan,int32_t di);
 int32_t ar_camera_project_default_route(const char* film);
+/* The actual active material family, including implicit target print. */
+int32_t ar_camera_project_development_available(const char* film,const char* paper,int32_t route,int32_t family);
 /* Explicit, limited reverse mapping of existing Android-origin edited
  * recipes. Callers MUST already verify the original manifest and source
  * receipt; this only edits bounded JSON tokens and keeps untouched bytes. */
@@ -75,7 +80,8 @@ enum {
     AR_PROJECT_EDIT_CREATIVE_TEMP=1u<<20, AR_PROJECT_EDIT_CREATIVE_TINT=1u<<21,
     AR_PROJECT_EDIT_ROTATION=1u<<22,
     AR_PROJECT_EDIT_TONE_CURVE=1u<<23,
-    AR_PROJECT_EDIT_ALL=(1u<<24)-1
+    AR_PROJECT_EDIT_FILM_DEVELOPMENT=1u<<24, AR_PROJECT_EDIT_PRINT_DEVELOPMENT=1u<<25,
+    AR_PROJECT_EDIT_ALL=(1u<<26)-1
 };
 typedef struct {
     uint32_t mask;
@@ -104,6 +110,8 @@ typedef struct {
     int32_t manual_rotation;
     int32_t tone_curve_known;
     ARToneCurve tone_curve;
+    int32_t development_known;
+    int32_t film_development_seconds,print_development_seconds;
 } ARProjectEdits;
 typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
 /* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns

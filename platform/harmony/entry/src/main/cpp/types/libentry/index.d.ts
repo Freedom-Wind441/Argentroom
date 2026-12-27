@@ -26,6 +26,8 @@ export interface Recipe {
   creativeTint?:number;
   manualRotation?:number; // clockwise after EXIF/LibRaw, 0/90/180/270
   toneCurve?:NativeToneCurve;
+  filmDevelopmentSeconds?:number;
+  printDevelopmentSeconds?:number;
   rawWhiteBalance?: number;
   rawTemperature?: number;
   rawTint?: number;
@@ -82,6 +84,7 @@ export interface CameraProjectProjection {
   stampPending: boolean;
   displayLookPending?:boolean;
   toneCurvePending?:boolean;
+  developmentPending?:boolean;
   stockBalancePending?:boolean;
   recipe: Recipe;
 }
@@ -90,6 +93,8 @@ export interface NativeCropRect {x:number;y:number;width:number;height:number;}
 export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,sy:number)=>NativeCropRect;
 
 export const validateRecipe:(recipe:Recipe)=>boolean;
+export const developmentChoices:(family:number)=>number[];
+export const supportsDevelopment:(film:string,paper:string,route:number,family:number)=>boolean;
 export const sampleToneCurve:(curve:NativeToneCurve,channel:number,composedMaster:boolean,count:number)=>number[];
 
 export const supportsPrintHighlightExpansion:(film:string,paper:string,route?:number)=>boolean;

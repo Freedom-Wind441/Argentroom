@@ -70,7 +70,9 @@ struct NativeCurveInspector:View {
         }
     }
     var body:some View{
-        DisclosureGroup(isExpanded:$expanded){
+        NativeInspectorDisclosure(title:"反差与曲线",icon:"chart.xyaxis.line",
+            status:curve.active ? "启用":curve.hasSettings ? "休眠":"中性",
+            identifier:"native-tone-curve",accent:accent,expanded:$expanded){
             VStack(alignment:.leading,spacing:12){
                 Text("真实扫描曲线 · 对比度先于主曲线，再按 RGB 通道处理。虚线为组合后的有效主曲线。不改变底片、相纸或原片。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -101,9 +103,10 @@ struct NativeCurveInspector:View {
                                     .background(i==index ? channelInk.opacity(0.22):.white.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
                             }.buttonStyle(.plain).accessibilityLabel("曲线控制点 \(i+1)")
                              .accessibilityAddTraits(i==index ? .isSelected:[])
+                             .accessibilityIdentifier("native-curve-point-\(i)")
                         }
                     }
-                }.accessibilityIdentifier("native-curve-points")
+                }
                 coordinate("输入",value:Binding(get:{points[index].x},set:{editPoint(x:$0)}),range:coordinateBounds)
                 coordinate("输出",value:Binding(get:{points[index].y},set:{editPoint(y:$0)}),range:0...1)
                 HStack(spacing:8){
@@ -119,15 +122,8 @@ struct NativeCurveInspector:View {
                     Text("当前曲线休眠。所有数值与节点仍保存在配方中。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            }.padding(.top,8)
-        }label:{
-            HStack{
-                Label("反差与曲线",systemImage:"chart.xyaxis.line").font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(curve.active ? "启用":curve.hasSettings ? "休眠":"中性").font(.caption).foregroundStyle(accent)
             }
-        }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
-         .accessibilityIdentifier("native-tone-curve")
+        }
     }
     private var plot:some View{
         let sample=curve.samples(channel)

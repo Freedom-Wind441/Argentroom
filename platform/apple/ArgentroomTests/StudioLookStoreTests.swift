@@ -53,4 +53,32 @@ final class StudioLookStoreTests:XCTestCase{
         XCTAssertFalse(later.saveLook("new"))
         XCTAssertEqual(try Data(contentsOf:file),corrupted)
     }
+    @MainActor func testDiscreteProcessAndDormantCurvesRemainACompleteLook()throws{
+        let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:folder)}
+        let store=StudioLookStore(directory:folder),a=StudioModel(lookStore:store),b=StudioModel(lookStore:store)
+        a.recipe.film="lab_double_x";a.recipe.paperID="lab_print_2302";a.recipe.outputRoute = .paperPrint
+        a.updateDevelopment(.film,seconds:240);a.updateDevelopment(.printFilm,seconds:120)
+        a.updateToneCurve{
+            $0.active=false;$0.contrast=35.5
+            $0.red=[NativeCurvePoint(x:0,y:0),NativeCurvePoint(x:0.4,y:0.7),NativeCurvePoint(x:1,y:1)]
+        }
+        XCTAssertEqual(a.recipe.development,NativeDevelopment(filmSeconds:240,printSeconds:120))
+        XCTAssertFalse(a.recipe.resolvedToneCurve.active);XCTAssertEqual(a.recipe.resolvedToneCurve.red.count,3)
+        XCTAssertTrue(a.saveLook("Cinema bath"))
+        let saved=try XCTUnwrap(store.load().first)
+        XCTAssertEqual(saved.recipe.toneCurve,a.recipe.toneCurve);XCTAssertEqual(saved.recipe.development,a.recipe.development)
+        b.recipe.crop=NativeCrop();b.recipe.manualRotation=90;let old=b.recipe
+        b.refreshLooks();XCTAssertTrue(b.applyLook(saved.id))
+        XCTAssertEqual(b.recipe.crop,old.crop);XCTAssertEqual(b.recipe.manualRotation,90)
+        XCTAssertEqual(b.recipe.toneCurve,saved.recipe.toneCurve);XCTAssertEqual(b.recipe.development,saved.recipe.development)
+        b.undo();XCTAssertEqual(b.recipe,old)
+        var bad=saved.recipe;bad.development=NativeDevelopment(filmSeconds:241,printSeconds:0)
+        XCTAssertThrowsError(try StudioLookStore.validate(bad))
+        bad=saved.recipe
+        bad.toneCurve?.red=[NativeCurvePoint(x:0.8,y:0.4),NativeCurvePoint(x:0.4,y:0.7)]
+        XCTAssertThrowsError(try StudioLookStore.validate(bad))
+        XCTAssertEqual(try store.load().first?.recipe,saved.recipe)
+    }
+
 }

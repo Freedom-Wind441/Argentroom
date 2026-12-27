@@ -8,6 +8,7 @@ try{
  const stock=(id,group='color_negative',monochrome=false)=>({id,name:id,group,monochrome});
  const films=[stock('fujifilm_velvia_100','color_reversal'),stock('kodak_portra_400'),stock('fujifilm_provia_100f','color_reversal'),stock('kodak_vision3_500t'),stock('kodak_tri_x_400','black_and_white',true),stock('extra')];
  const base={film:films[1].id,filmEV:.7,paperID:'colour',paperEV:-.1,highlights:15,shadows:22,whites:5,blacks:-3,halo:.8,headroom:4,fast:false,grain:true,autoExposure:true,printHighlightExpansion:true,
+  filmDevelopmentSeconds:240,printDevelopmentSeconds:120,
   toneCurve:{active:false,contrast:35.5,master:[[0,0],[.5,.7],[1,1]],red:[],green:[],blue:[]},
   rawWhiteBalance:3,rawTemperature:3900,rawTint:1.14,creativeTemperature:35,creativeTint:-20,manualRotation:90,cropActive:true,cropCenterX:.51,cropCenterY:.43,cropSizeX:.66,cropSizeY:.41,frameFormat:'135',frameFog:1,frameLeaks:.4};
  assert.equal(new Set(proofDefaults(films[1].id,films)).size,5);assert.equal(proofDefaults('extra',films).length,6);

@@ -34,6 +34,19 @@ int main(int argc,char** argv) {
             c.nativeCreativeWBKnown=true;c.creativeTemperature=0;c.creativeTint=0;
         } else if (kind=="wb-other") {
             c.nativeCreativeWBKnown=true;c.shadows=-12;
+        } else if (kind=="development-lab" || kind=="development-reactivate" || kind=="development-legacy"){
+            c.nativeDevelopmentKnown=kind!="development-legacy";
+            c.materials=Materials{"lab_double_x","lab_print_2302",true,AR_ROUTE_PRINT};
+        } else if (kind=="development-short" || kind=="development-long" || kind=="development-standard" || kind=="development-invalid"){
+            c.nativeDevelopmentKnown=true;
+            c.filmDevelopment=kind=="development-short"?240:kind=="development-long"?720:kind=="development-invalid"?241:0;
+            c.printDevelopment=kind=="development-short"?120:kind=="development-long"?540:0;
+        } else if (kind=="development-print-only"){
+            c.nativeDevelopmentKnown=true;c.printDevelopment=210;
+        } else if (kind=="development-di"){
+            c.nativeDevelopmentKnown=true;c.outputRoute=AR_ROUTE_DI;c.currentNativeRoute=AR_ROUTE_DI;
+        } else if (kind=="development-dormant"){
+            c.nativeDevelopmentKnown=true;c.materials=Materials{"kodak_portra_400","kodak_2383",true,AR_ROUTE_PRINT};
         } else if (kind=="tone-mixed" || kind=="tone-dormant" || kind=="tone-neutral") {
             c.nativeToneKnown=true;c.toneCurve=ARToneCurve{};
             if(kind!="tone-neutral"){

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ARCameraProject.h"
+#include "NativeDevelopment.h"
 #include "profiles/json_min.h"
 #include <algorithm>
 #include <cmath>
@@ -175,6 +176,19 @@ extern "C" int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t count,
         }catch(...){validTone=false;}
         out.tone_curve_known=validTone?1:0;out.has_unmapped_curve=validTone?0:1;
         if(validTone)out.tone_curve=tone;
+        // Retain the actual Android discrete clock states, even if the
+        // current material/route renders them dormant. Unknown times are
+        // not silently converted into a represented native edit.
+        try{
+            const auto read=[&](const char* key,int family){
+                const auto* v=child(recipe,key);
+                const int time=v?int(uint_field(*v,INT32_MAX)):0;
+                const int stored=ar_development::stored(family,time);require(stored>=0);return stored;
+            };
+            const int film=read("filmDevelopmentSeconds",AR_DEVELOPMENT_FILM),
+                      paper=read("printDevelopmentSeconds",AR_DEVELOPMENT_PRINT);
+            out.development_known=1;out.film_development_seconds=film;out.print_development_seconds=paper;
+        }catch(...){out.has_unmapped_development=1;}
         const auto& print=object(recipe,"enlarger");
         out.paper_ev=std::log2(num(child(print,"printExposure"),1,1.0/256.0,256));
         const auto& hal=object(recipe,"halation");

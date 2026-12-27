@@ -12,6 +12,36 @@ final class StudioAdaptiveTests:XCTestCase {
                              "App is letterboxed in the long dimension",file:file,line:line)
     }
 
+    /// The screen centre is the real photo viewport, not the inspector.
+    /// Drag within the exposed inspector margin, with no hidden debug route.
+    @MainActor private func revealInspector(_ app:XCUIApplication,_ element:XCUIElement,
+                                            towardTop:Bool=false,tries:Int=8)->Bool{
+        for _ in 0..<tries{
+            if element.exists&&element.isHittable{return true}
+            let landscape=app.frame.width>app.frame.height
+            let panes=app.scrollViews.allElementsBoundByIndex.filter{
+                $0.frame.height>65 && $0.frame.width>app.frame.width*0.34
+            }
+            guard let pane=panes.max(by:{a,b in landscape ? a.frame.midX<b.frame.midX:a.frame.midY<b.frame.midY}) else{return false}
+            let target=element.exists ? element.frame:CGRect.zero
+            let towardEarlier=target != .zero ? target.midY<pane.frame.minY:towardTop
+            let from=pane.coordinate(withNormalizedOffset:CGVector(dx:0.97,dy:towardEarlier ? 0.19:0.83))
+            let to=pane.coordinate(withNormalizedOffset:CGVector(dx:0.97,dy:towardEarlier ? 0.83:0.19))
+            from.press(forDuration:0.04,thenDragTo:to)
+        }
+        return element.exists&&element.isHittable
+    }
+    @MainActor private func selectDevelopGroup(_ app:XCUIApplication,_ group:String,
+                                                file:StaticString=#filePath,line:UInt=#line){
+        let control=app.buttons["mobile-develop-"+group].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout:10),file:file,line:line)
+        if !control.isHittable{
+            let bars=app.scrollViews.allElementsBoundByIndex.filter{$0.frame.height<90&&$0.frame.width>140}
+            if let bar=bars.first{for _ in 0..<3 where !control.isHittable{bar.swipeLeft()}}
+        }
+        XCTAssertTrue(control.isHittable,file:file,line:line);control.tap()
+        XCTAssertTrue(control.isSelected,file:file,line:line)
+    }
     @MainActor func testIPhoneRealContactSheetAppliesOnlyConfirmedStock()throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone contact sheet test")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
@@ -129,9 +159,9 @@ final class StudioAdaptiveTests:XCTestCase {
         }
         try choose("Portra 400","kodak_portra_400")
         let panel=app.buttons["mobile-panel-1"]
-        XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap();selectDevelopGroup(app,"process")
         let toggle=app.switches["print-highlight-expansion"].firstMatch
-        for _ in 0..<4 where !toggle.exists || !toggle.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,toggle))
         XCTAssertTrue(toggle.waitForExistence(timeout:10));XCTAssertTrue(toggle.isHittable&&toggle.isEnabled)
         XCTAssertEqual(toggle.value as? String,"0")
         toggle.tap();XCTAssertEqual(toggle.value as? String,"1")
@@ -139,8 +169,8 @@ final class StudioAdaptiveTests:XCTestCase {
         proof.name="iPhone-real-paper-highlight-expansion";proof.lifetime = .keepAlways;add(proof)
         app.buttons["mobile-panel-0"].tap()
         try choose("Tri-X 400","kodak_tri_x_400")
-        panel.tap()
-        for _ in 0..<4 where !toggle.exists || !toggle.isHittable{app.swipeUp()}
+        panel.tap();selectDevelopGroup(app,"process")
+        XCTAssertTrue(revealInspector(app,toggle))
         XCTAssertTrue(toggle.waitForExistence(timeout:10))
         XCTAssertFalse(toggle.isEnabled,"A silver print has no active colour expansion curve")
         XCTAssertEqual(toggle.value as? String,"0")
@@ -153,20 +183,20 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
         let card=app.buttons["film.kodak_portra_400"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout:12));card.tap()
-        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap();selectDevelopGroup(app,"process")
         let selector=app.buttons["native-output-route"].firstMatch
-        for _ in 0..<4 where !selector.exists || !selector.isHittable {app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,selector))
         XCTAssertTrue(selector.waitForExistence(timeout:10));selector.tap()
         let di=app.buttons["数字中间片 · DI"].firstMatch
         XCTAssertTrue(di.waitForExistence(timeout:8));di.tap()
         let blue=app.switches["native-di-blue"].firstMatch
         XCTAssertTrue(blue.waitForExistence(timeout:10))
-        for _ in 0..<3 where !blue.isHittable {app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,blue))
         XCTAssertTrue(blue.isHittable&&blue.isEnabled);blue.tap()
         XCTAssertEqual(blue.value as? String,"1")
         let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         proof.name="iPhone-real-DI-workspace";proof.lifetime = .keepAlways;add(proof)
-        for _ in 0..<4 where !selector.isHittable {app.swipeDown()}
+        XCTAssertTrue(revealInspector(app,selector,towardTop:true))
         XCTAssertTrue(selector.isHittable);selector.tap()
         let direct=app.buttons["直接扫描"].firstMatch
         XCTAssertTrue(direct.waitForExistence(timeout:8));direct.tap()
@@ -177,34 +207,35 @@ final class StudioAdaptiveTests:XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone creative grade")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
         let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
-        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
-        let label=app.staticTexts["创意色彩"].firstMatch
-        for _ in 0..<5 where !label.exists || !label.isHittable {app.swipeUp()}
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap();selectDevelopGroup(app,"color")
+        let label=app.buttons["native-creative-grade"].firstMatch
+        XCTAssertTrue(revealInspector(app,label))
         XCTAssertTrue(label.waitForExistence(timeout:10));XCTAssertTrue(label.isHittable);label.tap()
         let saturation=app.sliders["饱和度"].firstMatch
-        for _ in 0..<4 where !saturation.exists || !saturation.isHittable {app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,saturation))
         XCTAssertTrue(saturation.waitForExistence(timeout:8));saturation.adjust(toNormalizedSliderPosition:0.78)
-        let adjusted=app.staticTexts["已调整"].firstMatch;XCTAssertTrue(adjusted.waitForExistence(timeout:8))
+        XCTAssertTrue((label.value as? String)?.contains("已调整")==true)
         let reset=app.buttons["reset-native-creative-grade"].firstMatch
-        for _ in 0..<4 where !reset.exists || !reset.isHittable {app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,reset))
         XCTAssertTrue(reset.waitForExistence(timeout:8));XCTAssertTrue(reset.isHittable)
         let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot());proof.name="iPhone-native-creative-color";proof.lifetime = .keepAlways;add(proof)
         reset.tap()
-        XCTAssertTrue(app.staticTexts["中性"].firstMatch.waitForExistence(timeout:8))
+        XCTAssertTrue(revealInspector(app,label,towardTop:true))
+        XCTAssertTrue((label.value as? String)?.contains("中性")==true)
     }
     @MainActor func testIPhoneNativeRotationControlRetainsCrop()throws{
         guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone composition controls")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
         let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
-        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap();selectDevelopGroup(app,"composition")
         let turn=app.buttons["native-rotate-clockwise"].firstMatch
-        for _ in 0..<4 where !turn.exists || !turn.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,turn))
         XCTAssertTrue(turn.waitForExistence(timeout:10));XCTAssertTrue(turn.isHittable)
         let crop=app.switches["native-crop-toggle"].firstMatch
-        for _ in 0..<3 where !crop.exists || !crop.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,crop))
         XCTAssertTrue(crop.waitForExistence(timeout:8));XCTAssertTrue(crop.isEnabled)
         if (crop.value as? String)=="0"{crop.tap()}
-        for _ in 0..<3 where !turn.isHittable{app.swipeDown()}
+        XCTAssertTrue(revealInspector(app,turn,towardTop:true))
         XCTAssertTrue(turn.isHittable);turn.tap()
         let angle=app.staticTexts["native-rotation-value"].firstMatch
         let first=NSPredicate(format:"label == %@", "90°")
@@ -221,13 +252,14 @@ final class StudioAdaptiveTests:XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone creative WB")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
         let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
-        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
-        let label=app.staticTexts["创意白平衡"].firstMatch
-        for _ in 0..<5 where !label.exists || !label.isHittable{app.swipeUp()}
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap();selectDevelopGroup(app,"color")
+        let label=app.buttons["native-creative-wb"].firstMatch
+        XCTAssertTrue(revealInspector(app,label))
         XCTAssertTrue(label.waitForExistence(timeout:10));XCTAssertTrue(label.isHittable);label.tap()
         let reset=app.buttons["reset-native-creative-wb"].firstMatch
-        for _ in 0..<4 where !reset.exists || !reset.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,reset))
         XCTAssertTrue(reset.waitForExistence(timeout:10));XCTAssertFalse(reset.isEnabled)
+        XCTAssertTrue((label.value as? String)?.contains("休眠")==true)
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","当前旧 SDR 路径不支持")).firstMatch.exists)
         let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot());proof.name="iPhone-creative-WB-dormant-legacy";proof.lifetime = .keepAlways;add(proof)
     }
@@ -514,34 +546,101 @@ final class StudioAdaptiveTests:XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone scan curve")}
         let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
         let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
-        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
-        let heading=app.staticTexts["反差与曲线"].firstMatch
-        for _ in 0..<6 where !heading.exists || !heading.isHittable{app.swipeUp()}
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap();selectDevelopGroup(app,"color")
+        let expand=app.buttons["mobile-develop-expand"];XCTAssertTrue(expand.isHittable);expand.tap()
+        let heading=app.buttons["native-tone-curve"].firstMatch
+        XCTAssertTrue(revealInspector(app,heading))
         XCTAssertTrue(heading.isHittable);heading.tap()
         let contrast=app.sliders["native-curve-contrast"].firstMatch
-        for _ in 0..<4 where !contrast.exists || !contrast.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,contrast))
         XCTAssertTrue(contrast.isHittable);contrast.adjust(toNormalizedSliderPosition:0.76)
         let enabled=app.switches["native-curve-enabled"].firstMatch
         XCTAssertTrue(enabled.waitForExistence(timeout:8));XCTAssertEqual(enabled.value as? String,"1")
         let channel=app.buttons["native-curve-channel"].firstMatch
-        for _ in 0..<4 where !channel.exists || !channel.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,channel))
         XCTAssertTrue(channel.isHittable);channel.tap()
         let red=app.buttons["红"].firstMatch;XCTAssertTrue(red.waitForExistence(timeout:8));red.tap()
         XCTAssertEqual(enabled.value as? String,"1")
         let addPoint=app.buttons["添加点"].firstMatch
-        for _ in 0..<5 where !addPoint.exists || !addPoint.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,addPoint))
         XCTAssertTrue(addPoint.isHittable);addPoint.tap()
-        XCTAssertTrue(app.buttons["曲线控制点 3"].exists)
+        let third=app.buttons["native-curve-point-2"];XCTAssertTrue(revealInspector(app,third,towardTop:true))
         let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         proof.name="iPhone-native-scan-curve-points";proof.lifetime = .keepAlways;add(proof)
         let reset=app.buttons["reset-native-curve-channel"].firstMatch
-        for _ in 0..<3 where !reset.exists || !reset.isHittable{app.swipeUp()}
+        XCTAssertTrue(revealInspector(app,reset))
         XCTAssertTrue(reset.isHittable);reset.tap()
-        XCTAssertFalse(app.buttons["曲线控制点 3"].exists)
-        for _ in 0..<6 where !enabled.isHittable{app.swipeDown()}
+        XCTAssertFalse(third.exists)
+        XCTAssertTrue(revealInspector(app,enabled,towardTop:true))
         XCTAssertTrue(enabled.isHittable);XCTAssertEqual(enabled.value as? String,"1")
         enabled.tap();XCTAssertEqual(enabled.value as? String,"0")
-        XCTAssertTrue(app.staticTexts["当前曲线休眠。所有数值与节点仍保存在配方中。"].exists)
+        XCTAssertTrue((heading.value as? String)?.contains("休眠")==true)
+        XCTAssertTrue(revealInspector(app,app.staticTexts["当前曲线休眠。所有数值与节点仍保存在配方中。"]))
+        expand.tap();XCTAssertEqual(expand.label,"展开显影工作台")
+    }
+
+    @MainActor func testIPhoneDiscreteDevelopmentAndDormancy()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone discrete development")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait;app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12));sample.tap()
+        func choose(_ id:String)throws{
+            let search=app.textFields["film-search"].firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout:10));search.tap()
+            if let old=search.value as? String,old != "搜索胶片 / ISO",!old.isEmpty{
+                search.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:old.count))
+            }
+            search.typeText(id)
+            let card=app.buttons["film."+id].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout:10));XCTAssertTrue(card.isHittable);card.tap();XCTAssertTrue(card.isSelected)
+        }
+        try choose("lab_double_x")
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        selectDevelopGroup(app,"process")
+        let expand=app.buttons["mobile-develop-expand"];expand.tap()
+        let clock=app.buttons["native-development-panel"].firstMatch
+        XCTAssertTrue(revealInspector(app,clock));clock.tap()
+        let film=app.buttons["native-film-development"].firstMatch
+        XCTAssertTrue(revealInspector(app,film));film.tap()
+        let short=app.buttons["4:00"].firstMatch;XCTAssertTrue(short.waitForExistence(timeout:8));short.tap()
+        let print=app.buttons["native-print-development"].firstMatch
+        XCTAssertTrue(revealInspector(app,print));print.tap()
+        let brief=app.buttons["2:00"].firstMatch;XCTAssertTrue(brief.waitForExistence(timeout:8));brief.tap()
+        XCTAssertTrue(revealInspector(app,clock,towardTop:true))
+        let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot());proof.name="iPhone-native-development-clocks";proof.lifetime = .keepAlways;add(proof)
+        app.buttons["mobile-panel-0"].tap()
+        try choose("kodak_portra_400");panel.tap();selectDevelopGroup(app,"process")
+        XCTAssertTrue(revealInspector(app,clock))
+        if (clock.value as? String)?.contains("已折叠")==true{clock.tap()}
+        XCTAssertTrue((clock.value as? String)?.contains("休眠")==true)
+        XCTAssertFalse(film.exists);XCTAssertFalse(print.exists)
+    }
+    @MainActor func testIPhoneExpandedInspectorAccessibilityAndOrientation()throws{
+        guard UIDevice.current.userInterfaceIdiom == .phone else{throw XCTSkip("iPhone adaptive inspector")}
+        let app=XCUIApplication();XCUIDevice.shared.orientation = .portrait
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName","UICTContentSizeCategoryAccessibilityXXL"]
+        app.launch()
+        let sample=app.buttons["打开色彩测试图"];XCTAssertTrue(sample.waitForExistence(timeout:12))
+        if !sample.isHittable{
+            let upper=app.scrollViews.allElementsBoundByIndex.filter{$0.frame.midY<app.frame.midY}.max(by:{$0.frame.height<$1.frame.height})
+            if let upper{for _ in 0..<4 where !sample.isHittable{upper.swipeUp()}}
+        }
+        XCTAssertTrue(sample.isHittable);sample.tap()
+        let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
+        selectDevelopGroup(app,"composition")
+        let expand=app.buttons["mobile-develop-expand"];XCTAssertTrue(expand.isHittable);expand.tap()
+        XCTAssertEqual(expand.label,"恢复照片预览")
+        XCTAssertTrue(panel.exists);XCTAssertTrue(app.buttons["mobile-develop-composition"].isSelected)
+        let crop=app.switches["native-crop-toggle"].firstMatch
+        XCTAssertTrue(revealInspector(app,crop));if (crop.value as? String)=="0"{crop.tap()}
+        XCTAssertEqual(crop.value as? String,"1")
+        let large=XCTAttachment(screenshot:XCUIScreen.main.screenshot());large.name="iPhone-large-type-expanded-composition";large.lifetime = .keepAlways;add(large)
+        expand.tap();XCTAssertEqual(expand.label,"展开显影工作台")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["mobile-develop-composition"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["mobile-develop-composition"].isSelected)
+        XCTAssertTrue(revealInspector(app,crop));XCTAssertEqual(crop.value as? String,"1")
+        let land=XCTAttachment(screenshot:XCUIScreen.main.screenshot());land.name="iPhone-large-type-landscape-composition";land.lifetime = .keepAlways;add(land)
+        XCUIDevice.shared.orientation = .portrait
     }
 
 }

@@ -73,6 +73,10 @@ struct Index {
   @State private outputRoute:number=0;
   @State private digitalBlueCompensation:boolean=false;
   private diBlueExplicit:boolean=false;
+  @State private filmDevelopment:number=0;
+  @State private printDevelopment:number=0;
+  @State private showDevelopment:boolean=false;
+  private developmentExplicit:boolean=false;
   @State private tone:NativeToneCurve={active:false,contrast:0,master:[],red:[],green:[],blue:[]};
   @State private showTone:boolean=false;
   @State private toneChannel:number=0;
@@ -177,6 +181,8 @@ struct Index {
       printHighlightExpansion: this.printHighlightExplicit ? this.printHighlightExpansion : undefined,
       outputRoute:this.outputRoute===0?undefined:this.outputRoute,
       digitalBlueCompensation:this.diBlueExplicit?this.digitalBlueCompensation:undefined,
+      filmDevelopmentSeconds:this.developmentExplicit?this.filmDevelopment:undefined,
+      printDevelopmentSeconds:this.developmentExplicit?this.printDevelopment:undefined,
       toneCurve:this.toneExplicit?this.copyTone(this.tone):undefined,
       gradeSaturation:this.gradeExplicit?this.gradeSat:undefined,
       gradeVibrance:this.gradeExplicit?this.gradeVib:undefined,
@@ -229,6 +235,8 @@ struct Index {
         this.printHighlightExpansion=r.printHighlightExpansion??false;
         this.outputRoute=r.outputRoute??0;this.diBlueExplicit=r.digitalBlueCompensation!==undefined;
         this.digitalBlueCompensation=r.digitalBlueCompensation??false;
+        this.developmentExplicit=r.filmDevelopmentSeconds!==undefined;
+        this.filmDevelopment=r.filmDevelopmentSeconds??0;this.printDevelopment=r.printDevelopmentSeconds??0;
         this.toneExplicit=r.toneCurve!==undefined;
         this.tone=r.toneCurve?this.copyTone(r.toneCurve):{active:false,contrast:0,master:[],red:[],green:[],blue:[]};
         this.toneSelected=0;this.drawToneCurve();
@@ -791,6 +799,68 @@ struct Index {
         })
     }
   }
+  private developmentAvailable(family:number):boolean{
+    return this.ready&&native.supportsDevelopment(this.film,this.paperID,this.resolvedRoute(),family);
+  }
+  private developmentValue(family:number):number{return family===0?this.filmDevelopment:this.printDevelopment;}
+  private developmentLabel(seconds:number):string{
+    const mins=Math.floor(seconds/60),secs=seconds%60;
+    return String(mins)+':'+String(secs).padStart(2,'0');
+  }
+  private developmentChoices(family:number):number[]{return native.developmentChoices(family);}
+  private developmentLabels(family:number):SelectOption[]{
+    return this.developmentChoices(family).map((v:number,i:number):SelectOption=>({value:this.developmentLabel(v)+(i===2?' · 标准':'')}));
+  }
+  private developmentIndex(family:number):number {
+    const seconds=this.developmentValue(family);
+    return seconds===0?2:Math.max(0,this.developmentChoices(family).indexOf(seconds));
+  }
+  @Builder
+  private DevelopmentClock(family:number){
+    Column({space:6}){
+      Row(){
+        Text(family===0?'Double-X · D-96':'银盐印片 2302 · D-97').fontSize(13).fontColor('#F4F0EA')
+        Blank()
+        Text(this.developmentLabel(this.developmentChoices(family)[this.developmentIndex(family)]))
+          .fontSize(12).fontColor(this.accent)
+      }.width('100%')
+      if(this.developmentAvailable(family)){
+        Select(this.developmentLabels(family)).selected(this.developmentIndex(family))
+          .accessibilityText(family===0?'底片冲洗时间':'印片冲洗时间')
+          .onSelect((i:number)=>{
+            if(!this.developmentAvailable(family)||i<0||i>=5){return;}
+            const time=i===2?0:this.developmentChoices(family)[i];
+            this.developmentExplicit=true;
+            if(family===0){this.filmDevelopment=time;}else{this.printDevelopment=time;}
+            this.schedule();
+          })
+      }else if(this.developmentValue(family)!==0){
+        Text(family===0?'当前底片不使用此时钟，设置仅保留。':'当前相纸或扫描路线不使用此时钟，设置仅保留。')
+          .fontSize(12).fontColor('#AAA49B')
+      }
+    }.width('100%')
+  }
+  @Builder
+  private DevelopmentPanel(){
+    if(this.developmentAvailable(0)||this.developmentAvailable(1)||this.filmDevelopment!==0||this.printDevelopment!==0){
+      Column({space:8}){
+        Row(){
+          Text('冲洗工艺').fontSize(15).fontColor('#F4F0EA');Blank()
+          Text(this.developmentAvailable(0)||this.developmentAvailable(1)?'离散拟合列':'休眠')
+            .fontSize(12).fontColor(this.accent)
+          Button(this.showDevelopment?'收起':'展开').fontSize(12).height(36)
+            .backgroundColor('#35302B').accessibilityText('冲洗工艺面板')
+            .onClick(()=>{this.showDevelopment=!this.showDevelopment;})
+        }.width('100%')
+        if(this.showDevelopment){
+          Text('Film Lab · 21 °C · 实验性光谱模型，每个时间使用独立感光拟合曲线，不插值。')
+            .fontSize(12).fontColor('#AAA49B')
+          if(this.developmentAvailable(0)||this.filmDevelopment!==0){this.DevelopmentClock(0)}
+          if(this.developmentAvailable(1)||this.printDevelopment!==0){this.DevelopmentClock(1)}
+        }
+      }.padding(10).width('100%').backgroundColor('#292724').borderRadius(12)
+    }
+  }
   @Builder
   private ToneCoordinate(label:string,value:number,low:number,high:number,axis:number){
     Column({space:4}){
@@ -1152,6 +1222,7 @@ struct Index {
               .onClick(()=>{this.gradeExplicit=true;this.gradeSat=0;this.gradeVib=0;this.gradeGamut=0;this.schedule();})
           }
         }.padding(10).width('100%').backgroundColor('#292724').borderRadius(12)
+        this.DevelopmentPanel()
         this.TonePanel()
         this.Dial('高光', this.highlights, -100, 100, (v: number) => { this.highlights = v; })
         this.Dial('阴影', this.shadows, -100, 100, (v: number) => { this.shadows = v; })

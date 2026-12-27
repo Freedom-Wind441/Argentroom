@@ -7,7 +7,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures,wbFixtures,toneFixtures]=process.argv.slice(2);
+const [addon,original,expected,standard,expectedMaterials,edrFixtures,scanFixtures,gradeFixtures,wbFixtures,toneFixtures,developmentFixtures]=process.argv.slice(2);
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'ar-reverse-harmony-'));
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const sourceBytes=fs.readFileSync(original),parentSHA=digest(sourceBytes);
@@ -242,6 +242,43 @@ try{
    await assert.rejects(store.prepareDerived(invalid.id,{...invalid.manifest.recipe,toneCurve:copyCurve(fixture['tone-mixed']),shadows:-12},4032,3024));
    await assert.rejects(store.prepareDerived(mixed.id,{...mixed.manifest.recipe,toneCurve:{...mixed.manifest.recipe.toneCurve,red:[[0.8,0.5],[0.3,0.9]]}},4032,3024));
    console.log(JSON.stringify({actualNativeToneWriters:proof,sourcePreserved:true,legacyMismatchRefused:true,invalidCurveRefused:true}));
+ }
+ if(developmentFixtures){
+   const proof=[];
+   const fixture=JSON.parse(fs.readFileSync(path.join(developmentFixtures,'development-fixtures-evidence.json'),'utf8'));
+   const target=(base,name)=>{
+     const def=fixture[name];return {...base,film:def.film,paperID:def.paper,outputRoute:def.di?3:1,
+       filmDevelopmentSeconds:def.filmTime,printDevelopmentSeconds:def.printTime};
+   };
+   async function checkDevelopment(name,source,recipe){
+     const transfer=await store.prepareDerived(source.id,recipe,4032,3024);
+     const output=path.join(root,name+'.argentroom');fs.writeFileSync(output,'');
+     await store.exportPrepared(transfer,output);
+     const bytes=fs.readFileSync(output);
+     assert.deepEqual(bytes,fs.readFileSync(path.join(developmentFixtures,name+'.argentroom')));
+     const fresh=await restarted.importURI(output);
+     for(const k of ['film','paperID','filmDevelopmentSeconds','printDevelopmentSeconds','outputRoute'])
+       assert.equal(fresh.manifest.recipe[k],recipe[k]);
+     assert.equal(digest(fs.readFileSync(fresh.path)),sourceHash);
+     proof.push({name,sha:digest(bytes)});
+     return fresh;
+   }
+   const a=await checkDevelopment('development-lab',project,target(project.manifest.recipe,'development-lab'));
+   const b=await checkDevelopment('development-short',a,target(a.manifest.recipe,'development-short'));
+   await checkDevelopment('development-long',b,target(b.manifest.recipe,'development-long'));
+   await checkDevelopment('development-standard',b,target(b.manifest.recipe,'development-standard'));
+   await checkDevelopment('development-print-only',a,target(a.manifest.recipe,'development-print-only'));
+   await checkDevelopment('development-di',b,target(b.manifest.recipe,'development-di'));
+   const dormant=await checkDevelopment('development-dormant',b,target(b.manifest.recipe,'development-dormant'));
+   await checkDevelopment('development-reactivate',dormant,target(dormant.manifest.recipe,'development-reactivate'));
+   await assert.rejects(store.prepareDerived(b.id,{...b.manifest.recipe,filmDevelopmentSeconds:undefined,printDevelopmentSeconds:undefined,shadows:-12},4032,3024));
+   await assert.rejects(store.prepareDerived(dormant.id,{...target(dormant.manifest.recipe,'development-reactivate'),filmDevelopmentSeconds:undefined,printDevelopmentSeconds:undefined},4032,3024));
+   const unknown=await store.importURI(path.join(developmentFixtures,'controlled-unmapped-time.argentroom'));
+   assert.equal(unknown.manifest.developmentPending,true);
+   await assert.rejects(store.prepareDerived(unknown.id,{...unknown.manifest.recipe,filmDevelopmentSeconds:240,printDevelopmentSeconds:120},4032,3024));
+   const grain=await store.importURI(path.join(developmentFixtures,'controlled-grain-time.argentroom'));
+   await assert.rejects(store.prepareDerived(grain.id,{...grain.manifest.recipe,filmDevelopmentSeconds:0,printDevelopmentSeconds:0},4032,3024));
+   console.log(JSON.stringify({actualNativeDevelopmentWriters:proof,sourcePreserved:true,unknownTimingRejected:true,legacyActivationRejected:true,silverGrainRejected:true}));
  }
  console.log(JSON.stringify({parentSHA,sourceSHA:sourceHash,derivedSHA:digest(actual),bytes:actual.length,
    exactToValidatedAndroidWriter:true,originalTransferBytePreserved:true,noOverwrite:true,unsupportedRejected:true,reimportedExactSourceAndRecipe:true}));

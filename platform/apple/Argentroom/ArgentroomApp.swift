@@ -9,6 +9,13 @@ import UniformTypeIdentifiers
 struct ArgentroomApp: App {
     var body:some Scene { WindowGroup { StudioView() } }
 }
+private enum MobileDevelopGroup:String,CaseIterable,Identifiable,Hashable{
+    case basic,composition,process,color
+    var id:String{rawValue}
+    var title:String{
+        switch self{case .basic:return "常用";case .composition:return "构图";case .process:return "工艺";case .color:return "色彩"}
+    }
+}
 struct StudioView:View {
     @StateObject private var studio=StudioModel()
     @State private var photo:PhotosPickerItem?
@@ -32,6 +39,8 @@ struct StudioView:View {
     @GestureState private var inspectorDelta = 0.0
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var mobilePanel=0
+    @State private var mobileDevelopGroup:MobileDevelopGroup = .basic
+    @State private var expandedDevelopPanel=false
     @State private var layoutMode=StudioLayout(wide:false,threeColumn:false)
     @FocusState private var searchingFilm:Bool
     @SceneStorage("studio.filmRail") private var railWidth=230.0
@@ -65,7 +74,7 @@ struct StudioView:View {
                                 filmRail.frame(width:CGFloat(rail.width(railDelta)))
                                 handle("胶片目录宽度",identifier:"panel-film-resize",value: $railWidth, bounds: rail, delta: $railDelta, sign: 1)
                             }
-                            preview.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            preview().frame(maxWidth:.infinity,maxHeight:.infinity)
                             if inspectorVisible {
                                 handle("显影面板宽度",identifier:"panel-develop-resize",value: $inspectorWidth, bounds: panel, delta: $inspectorDelta, sign: -1)
                                 ScrollView{
@@ -82,18 +91,31 @@ struct StudioView:View {
                             // Give search its own workspace while the keyboard is open.
                             // Its results must remain tappable on smaller phones.
                             let filmSearchActive=mobilePanel==0 && searchingFilm
-                            if !filmSearchActive{
-                                preview.frame(maxWidth:.infinity,maxHeight:.infinity)
+                            let developing=mobilePanel==1
+                            let fullInspector=developing && expandedDevelopPanel
+                            let shortLandscape=developing && geo.size.width>geo.size.height*1.45 && geo.size.height<440
+                            if developing{
+                                if shortLandscape && !fullInspector{
+                                    HStack(spacing:9){
+                                        preview(compact:true).frame(maxWidth:.infinity,maxHeight:.infinity)
+                                        mobileDevelopWorkspace.frame(width:geo.size.width*0.51)
+                                    }.frame(maxHeight:.infinity)
+                                }else{
+                                    if !fullInspector{preview(compact:true).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                                    let inspectorHeight=min(geo.size.height*(dynamicType.isAccessibilitySize ? 0.60:0.48),
+                                                            dynamicType.isAccessibilitySize ? 440:365)
+                                    mobileDevelopWorkspace.frame(maxHeight:fullInspector ? .infinity:inspectorHeight)
+                                }
+                            }else{
+                                if !filmSearchActive{preview().frame(maxWidth:.infinity,maxHeight:.infinity)}
+                                ScrollView{
+                                    VStack(alignment:.leading,spacing:13){
+                                        if mobilePanel==0 {filmShelf}else{exportPanel}
+                                    }.padding(12)
+                                }.scrollDismissesKeyboard(.interactively)
+                                 .frame(maxHeight:filmSearchActive ? .infinity : min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
+                                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
                             }
-                            ScrollView{
-                                VStack(alignment:.leading,spacing:13){
-                                    if mobilePanel==0 {filmShelf}
-                                    else if mobilePanel==1 {VStack(spacing:12){histogramPanel;cropPanel;tonePanel;framePanel}}
-                                    else {exportPanel}
-                                }.padding(12)
-                            }.scrollDismissesKeyboard(.interactively)
-                                .frame(maxHeight:filmSearchActive ? .infinity : min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
-                                .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
                             if !filmSearchActive{mobileDock}
                         }.padding(.horizontal,12).padding(.bottom,7)
                     }
@@ -224,12 +246,12 @@ struct StudioView:View {
                 }
             }
     }
-    private var preview:some View {
-        VStack(spacing:10) {
+    private func preview(compact:Bool=false)->some View {
+        VStack(spacing:compact ? 5:10) {
             HStack(alignment:.center){
                 VStack(alignment:.leading,spacing:4){
-                    Text("DARKROOM").font(.caption2.monospaced().weight(.semibold)).tracking(3).foregroundStyle(accent)
-                    Text("光谱暗房").font(.title3.weight(.semibold))
+                    if !compact{Text("DARKROOM").font(.caption2.monospaced().weight(.semibold)).tracking(3).foregroundStyle(accent)}
+                    Text(compact ? "显影预览":"光谱暗房").font(compact ? .caption.weight(.semibold):.title3.weight(.semibold))
                 }
                 Spacer()
                 if studio.hasPhoto {
@@ -275,18 +297,24 @@ struct StudioView:View {
                         reference:splitComparing && canSplitCompare ? studio.original:nil,splitFraction:splitFraction)
                         .clipped()
                 } else {
-                    VStack(spacing:15){
-                        Image(systemName:"film.stack").font(.system(size:48,weight:.ultraLight)).foregroundStyle(accent)
-                        Text("让光成为记忆").font(.title2.weight(.medium))
-                        Text("选择一张照片，沿底片与印相的路径显影。").font(.footnote).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        PhotosPicker(selection:$photo,matching:.images,preferredItemEncoding:.current){
-                            Label("从相册开始",systemImage:"photo.on.rectangle")
-                        }.buttonStyle(.borderedProminent)
-                        Button("从文件导入 RAW"){importing=true;request=UUID()}.buttonStyle(.bordered)
-                        Button("试用色彩测试图"){studio.openSample()}
-                            .font(.caption).buttonStyle(.plain).accessibilityLabel("打开色彩测试图")
-                    }.padding(18)
+                    // The empty photo surface must remain usable at the
+                    // largest type and in a short landscape window.
+                    GeometryReader{geo in
+                        ScrollView{
+                            VStack(spacing:15){
+                                Image(systemName:"film.stack").font(.system(size:48,weight:.ultraLight)).foregroundStyle(accent)
+                                Text("让光成为记忆").font(.title2.weight(.medium))
+                                Text("选择一张照片，沿底片与印相的路径显影。").font(.footnote).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                PhotosPicker(selection:$photo,matching:.images,preferredItemEncoding:.current){
+                                    Label("从相册开始",systemImage:"photo.on.rectangle")
+                                }.buttonStyle(.borderedProminent)
+                                Button("从文件导入 RAW"){importing=true;request=UUID()}.buttonStyle(.bordered)
+                                Button("试用色彩测试图"){studio.openSample()}
+                                    .font(.caption).buttonStyle(.plain).accessibilityLabel("打开色彩测试图")
+                            }.padding(18).frame(maxWidth:.infinity,minHeight:geo.size.height)
+                        }.scrollIndicators(.visible)
+                    }
                 }
             }.clipShape(RoundedRectangle(cornerRadius:24))
                 .overlay(RoundedRectangle(cornerRadius:24).strokeBorder(.white.opacity(0.08),lineWidth:0.7))
@@ -312,7 +340,7 @@ struct StudioView:View {
                     Text(studio.sourceReceipt).font(.caption2.monospaced()).foregroundStyle(.secondary)
                         .lineLimit(3).accessibilityLabel("原始文件校验 "+studio.sourceReceipt)
                 }
-            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+            }.padding(compact ? 7:12).frame(maxWidth:.infinity,alignment:.leading)
                 .background(.thinMaterial,in:RoundedRectangle(cornerRadius:17))
         }.padding(4)
     }
@@ -502,12 +530,80 @@ struct StudioView:View {
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17))
             .disabled(studio.exporting || !studio.hasPhoto)
     }
-    private var tonePanel:some View{
-        VStack(alignment:.leading,spacing:12){
-            HStack{Text("光与影").font(.headline);Spacer();Text("DEVELOP").font(.caption2.monospaced()).foregroundStyle(accent)}
-            if studio.isRaw {rawInputPanel}
-            creativeWhiteBalancePanel
-            dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
+    private var mobileDevelopWorkspace:some View{
+        VStack(spacing:3){
+            mobileDevelopBar
+            ScrollView{
+                mobileDevelopContent.padding(.horizontal,12).padding(.vertical,6)
+            }.id(mobileDevelopGroup)
+             .scrollDismissesKeyboard(.interactively).scrollIndicators(.visible)
+        }.background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
+    }
+    private var mobileDevelopBar:some View{
+        HStack(spacing:5){
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:5){
+                    ForEach(MobileDevelopGroup.allCases){group in
+                        Button{
+                            withAnimation(reduceMotion ? nil:.easeInOut(duration:0.16)){mobileDevelopGroup=group}
+                        }label:{
+                            Text(group.title).font(.subheadline.weight(.medium))
+                                .fixedSize(horizontal:true,vertical:false).padding(.horizontal,12)
+                                .frame(minWidth:58,minHeight:44)
+                                .foregroundStyle(mobileDevelopGroup==group ? accent:Color.primary)
+                                .background(mobileDevelopGroup==group ? accent.opacity(0.13):.clear,in:Capsule())
+                        }.buttonStyle(.plain).accessibilityLabel(group.title)
+                         .accessibilityIdentifier("mobile-develop-"+group.rawValue)
+                         .accessibilityAddTraits(mobileDevelopGroup==group ? .isSelected:[])
+                    }
+                }.padding(.leading,7)
+            }
+            Button{
+                withAnimation(reduceMotion ? nil:.spring(response:0.3,dampingFraction:0.86)){expandedDevelopPanel.toggle()}
+            }label:{
+                Image(systemName:expandedDevelopPanel ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
+                    .font(.system(size:17,weight:.medium)).frame(width:44,height:44)
+            }.buttonStyle(.plain).foregroundStyle(accent)
+             .accessibilityLabel(expandedDevelopPanel ? "恢复照片预览":"展开显影工作台")
+             .accessibilityIdentifier("mobile-develop-expand")
+        }.padding(.top,4).padding(.trailing,6)
+    }
+    @ViewBuilder private var mobileDevelopContent:some View{
+        switch mobileDevelopGroup{
+        case .basic:
+            VStack(alignment:.leading,spacing:12){
+                Text("光与影").font(.headline)
+                dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
+                if studio.recipe.resolvedRoute != .directScan{
+                    dial(studio.recipe.resolvedRoute == .digitalIntermediate ? "DI 亮度":"相纸亮度",
+                         value:$studio.recipe.paperEV,range:-3...3,suffix:" EV")
+                }
+                cameraToneControls
+                Toggle("自动测光",isOn:$studio.recipe.autoExposure)
+                Button("重置调整（保留胶片与相纸）"){studio.resetAdjustments()}.font(.caption).buttonStyle(.bordered)
+                histogramPanel
+            }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:14)).disabled(studio.exporting)
+        case .composition:
+            VStack(spacing:12){cropPanel;framePanel}
+        case .process:
+            VStack(alignment:.leading,spacing:12){
+                Text("光学工艺").font(.headline)
+                outputProcessControls
+                developmentControls
+                halationControls
+                Toggle("胶片颗粒",isOn:$studio.recipe.grain)
+            }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:14)).disabled(studio.exporting)
+        case .color:
+            VStack(alignment:.leading,spacing:12){
+                if studio.isRaw {rawInputPanel}
+                creativeWhiteBalancePanel
+                creativeGradePanel
+                NativeCurveInspector(studio:studio,accent:accent)
+                histogramPanel
+            }.disabled(studio.exporting)
+        }
+    }
+    @ViewBuilder private var outputProcessControls:some View{
             if studio.currentFilm?.positive == true {
                 if studio.recipe.resolvedRoute == .paperPrint{
                     Text("历史配方 · 正片反相印放").font(.caption).foregroundStyle(.secondary)
@@ -556,14 +652,34 @@ struct StudioView:View {
                  .accessibilityIdentifier("print-highlight-expansion")
                  .accessibilityHint("相纸光学高光扩展，非屏幕 HDR")
             }
+    }
+    @ViewBuilder private var cameraToneControls:some View{
             dial("高光",value:$studio.recipe.highlights,range:-100...100,suffix:"")
             dial("阴影",value:$studio.recipe.shadows,range:-100...100,suffix:"")
             dial("白场",value:$studio.recipe.whites,range:-100...100,suffix:"")
             dial("黑场",value:$studio.recipe.blacks,range:-100...100,suffix:"")
+    }
+    @ViewBuilder private var developmentControls:some View{
+        if studio.recipe.developmentAvailable(.film) || studio.recipe.developmentAvailable(.printFilm) || studio.recipe.resolvedDevelopment.remembered {
+            NativeDevelopmentInspector(studio:studio,accent:accent)
+        }
+    }
+    @ViewBuilder private var halationControls:some View{
+        dial("高光光晕",value:$studio.recipe.halo,range:0...4,suffix:"")
+        dial("光晕余量",value:$studio.recipe.headroom,range:0...8,suffix:" EV")
+    }
+    private var tonePanel:some View{
+        VStack(alignment:.leading,spacing:12){
+            HStack{Text("光与影").font(.headline);Spacer();Text("DEVELOP").font(.caption2.monospaced()).foregroundStyle(accent)}
+            if studio.isRaw {rawInputPanel}
+            creativeWhiteBalancePanel
+            dial("底片曝光",value:$studio.recipe.filmEV,range:-4...4,suffix:" EV")
+            outputProcessControls
+            cameraToneControls
+            developmentControls
             NativeCurveInspector(studio:studio,accent:accent)
             creativeGradePanel
-            dial("高光光晕",value:$studio.recipe.halo,range:0...4,suffix:"")
-            dial("光晕余量",value:$studio.recipe.headroom,range:0...8,suffix:" EV")
+            halationControls
             Toggle("自动测光",isOn:$studio.recipe.autoExposure)
             Toggle("胶片颗粒",isOn:$studio.recipe.grain)
             Button("重置调整（保留胶片与相纸）"){studio.resetAdjustments()}
@@ -571,7 +687,8 @@ struct StudioView:View {
         }.padding(12).background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:17)).disabled(studio.exporting)
     }
     private var creativeWhiteBalancePanel:some View {
-        DisclosureGroup(isExpanded:$showCreativeWB){
+        NativeInspectorDisclosure(title:"创意白平衡",icon:"thermometer.sun",status:!studio.supportsCreativeWhiteBalance ? "休眠":(studio.recipe.resolvedCreativeWB.neutral ? "中性":"已调整"),
+            identifier:"native-creative-wb",accent:accent,expanded:$showCreativeWB){
             VStack(alignment:.leading,spacing:9){
                 Text(studio.supportsCreativeWhiteBalance ?
                     "在真实线性 ProPhoto 上进行 D50 创意色温与绿—品红调整，先于胶片测光与显影；不同于 RAW 传感器白平衡。" :
@@ -586,19 +703,12 @@ struct StudioView:View {
                 Button("创意白平衡恢复中性"){studio.updateCreativeWB{$0=NativeCreativeWB()}}
                     .font(.caption).buttonStyle(.bordered).disabled(!studio.supportsCreativeWhiteBalance)
                     .accessibilityIdentifier("reset-native-creative-wb")
-            }.padding(.top,7)
-        }label:{
-            HStack{
-                Label("创意白平衡",systemImage:"thermometer.sun").font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(!studio.supportsCreativeWhiteBalance ? "休眠":(studio.recipe.resolvedCreativeWB.neutral ? "中性":"已调整"))
-                    .font(.caption.monospacedDigit()).foregroundStyle(accent)
             }
-        }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
-         .accessibilityIdentifier("native-creative-wb")
+        }
     }
     private var creativeGradePanel:some View {
-        DisclosureGroup(isExpanded:$showCreativeGrade){
+        NativeInspectorDisclosure(title:"创意色彩",icon:"slider.horizontal.3",status:studio.recipe.resolvedDisplayGrade.neutral ? "中性":"已调整",
+            identifier:"native-creative-grade",accent:accent,expanded:$showCreativeGrade){
             VStack(alignment:.leading,spacing:10){
                 Text("光谱显影完成后，在 sRGB 中感知式调整色度；不改变底片或相纸的物理模型。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -612,16 +722,8 @@ struct StudioView:View {
                     .font(.caption2).foregroundStyle(.secondary)
                 Button("色彩恢复中性"){studio.updateDisplayGrade{$0=NativeDisplayGrade()}}
                     .font(.caption).buttonStyle(.bordered).accessibilityIdentifier("reset-native-creative-grade")
-            }.padding(.top,7)
-        }label:{
-            HStack{
-                Label("创意色彩",systemImage:"slider.horizontal.3").font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(studio.recipe.resolvedDisplayGrade.neutral ? "中性":"已调整")
-                    .font(.caption.monospacedDigit()).foregroundStyle(accent)
             }
-        }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
-        .accessibilityIdentifier("native-creative-grade")
+        }
     }
     private var rawInputPanel:some View {
         VStack(alignment:.leading,spacing:10){

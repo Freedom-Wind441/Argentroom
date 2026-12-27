@@ -4,6 +4,7 @@
 #define ARGENTROOM_AR_BRIDGE_H
 #include <stdint.h>
 #include "ARToneCurve.h"
+#include "ARDevelopment.h"
 #include <stddef.h>
 #include "ARCameraProject.h"
 #ifdef __cplusplus
@@ -60,6 +61,7 @@ typedef struct {
     /* Shared physical engine scan-stage tone curve, not a post-render
      * approximating filter. Original defaults remain inactive. */
     ARToneCurve tone_curve;
+    int32_t film_development_seconds,print_development_seconds;
 } AROptions;
 
 typedef struct {

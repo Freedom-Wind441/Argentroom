@@ -2,6 +2,7 @@
 #include "ARCameraProjectWriter.hpp"
 #include "ARCameraProject.h"
 #include "ARBridge.h"
+#include "NativeDevelopment.h"
 #include "profiles/json_min.h"
 #include <algorithm>
 #include <cmath>
@@ -322,8 +323,6 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
                 check(matches,"activating print requires an explicit highlight expansion value");
             }
         }
-        check(numericValue(r,"filmDevelopmentSeconds")==0&&numericValue(r,"printDevelopmentSeconds")==0,
-              "unsupported custom development");
         const bool desiredEDR=c.printEDR.value_or(info.print_extended_range!=0);
         // A legacy native project never rendered EDR merely because its
         // foreign original contained it. Require an explicit local value
@@ -386,6 +385,44 @@ std::string editTokens(const std::string& s,const ARCameraProjectInfo& info,cons
         if(c.diBlue&&*c.diBlue!=flagValue(output,"diBlue"))put(output,"diBlue",*c.diBlue?"true":"false");
         destinationPaper=paper;
     }
+    // A native client that did not have the clock must not publish an
+    // edit as though it had represented an active original timing.
+    check(!info.has_unmapped_development,"unknown development timing; preserve the original recipe");
+    if(c.filmDevelopment||c.printDevelopment)
+        check(c.nativeDevelopmentKnown&&info.development_known,"missing current development clock");
+    const auto nextFilm=c.materials?material(c.materials->film,true):originalFilm;
+    const int nextRoute=destinationRoute?destinationRoute:originalRoute;
+    std::string oldPaper=info.print_id;
+    if(oldPaper.empty())oldPaper=originalFilm.target;
+    std::string nextPaper=destinationPaper.empty()?oldPaper:destinationPaper;
+    if(nextPaper.empty())nextPaper=nextFilm.target;
+    const int f=ar_development::stored(AR_DEVELOPMENT_FILM,c.filmDevelopment.value_or(info.film_development_seconds));
+    const int p=ar_development::stored(AR_DEVELOPMENT_PRINT,c.printDevelopment.value_or(info.print_development_seconds));
+    check(f>=0&&p>=0,"invalid development time");
+    const bool oldFilmClock=info.film_development_seconds>0&&ar_development::supported(AR_DEVELOPMENT_FILM,originalFilm.id);
+    const bool oldPaperClock=info.print_development_seconds>0&&originalRoute==AR_ROUTE_PRINT&&ar_development::supported(AR_DEVELOPMENT_PRINT,oldPaper);
+    const bool filmClock=f>0&&ar_development::supported(AR_DEVELOPMENT_FILM,nextFilm.id);
+    const bool paperClock=p>0&&nextRoute==AR_ROUTE_PRINT&&ar_development::supported(AR_DEVELOPMENT_PRINT,nextPaper);
+    check(!(oldFilmClock||oldPaperClock||filmClock||paperClock)||c.nativeDevelopmentKnown,
+          "legacy native project did not represent active development time");
+    if((c.filmDevelopment||c.printDevelopment)&&(oldFilmClock||oldPaperClock||filmClock||paperClock)){
+        // The tested equivalence is the standard silver path, no
+        // unrepresented grain sublayers or variable enlarger grade.
+        check(!info.grain||(!originalFilm.silver&&!nextFilm.silver),"unsupported silver grain configuration");
+        check(!info.has_unmapped_display_look&&!info.has_unmapped_stock_balance,"unsupported creative source controls");
+        if(originalRoute==AR_ROUTE_PRINT||nextRoute==AR_ROUTE_PRINT){
+            const auto& enlarger=r.at("enlarger");
+            check(stringValue(enlarger,"paperGrade","2")=="2"&&stringValue(enlarger,"illuminant","TH-KG3")=="TH-KG3"&&
+                numericValue(enlarger,"yFilterShift")==0&&numericValue(enlarger,"mFilterShift")==0&&
+                numericValue(enlarger,"preflashExposure")==0&&numericValue(enlarger,"lensBlur")==0&&
+                numericValue(enlarger,"preflashYFilterShift")==0&&numericValue(enlarger,"preflashMFilterShift")==0&&
+                flagValue(enlarger,"printExposureCompensation",true),"unsupported precision enlarger controls");
+            if(const auto* diffusion=child(enlarger,"diffusion"))
+                check(!flagValue(*diffusion,"active"),"unsupported enlarger diffusion");
+        }
+    }
+    if(c.filmDevelopment&&f!=info.film_development_seconds)put(r,"filmDevelopmentSeconds",std::to_string(f));
+    if(c.printDevelopment&&p!=info.print_development_seconds)put(r,"printDevelopmentSeconds",std::to_string(p));
     if(c.printEDR) {
         const auto current=material(info.film_id,true);
         const auto next=c.materials?material(c.materials->film,true):current;
@@ -452,6 +489,15 @@ bool printEDRAvailable(const std::string& filmID,const std::string& paperID,int 
     const int actual=selectedRoute?selectedRoute:defaultRoute(filmID);
     return actual==AR_ROUTE_PRINT&&!film.silver&&material(paperID.empty()?film.target:paperID,false).printEDR;
 }
+bool developmentAvailable(const std::string& filmID,const std::string& paperID,int selectedRoute,int family){
+    const auto film=material(filmID,true);
+    check(selectedRoute>=AR_ROUTE_LEGACY_AUTO&&selectedRoute<=AR_ROUTE_DI,"invalid route");
+    if(family==AR_DEVELOPMENT_FILM)return ar_development::supported(family,filmID);
+    check(family==AR_DEVELOPMENT_PRINT,"invalid time family");
+    if((selectedRoute?selectedRoute:defaultRoute(filmID))!=AR_ROUTE_PRINT)return false;
+    const std::string paper=paperID.empty()?film.target:paperID;
+    return !paper.empty()&&ar_development::supported(family,material(paper,false).id);
+}
 std::string editManifest(const std::string& original,const Changes& changes){
     return editTokens(original,inspect(original),changes);
 }
@@ -472,6 +518,10 @@ int32_t ar_camera_project_print_edr_available(const char* film,const char* paper
 int32_t ar_camera_project_print_edr_available_for_route(const char* film,const char* paper,int32_t route){
     if(!film||!paper)return -1;
     try{return ar::portable::printEDRAvailable(film,paper,route)?1:0;}catch(...){return -1;}
+}
+int32_t ar_camera_project_development_available(const char* film,const char* paper,int32_t route,int32_t family){
+    if(!film||!paper)return -1;
+    try{return ar::portable::developmentAvailable(film,paper,route,family)?1:0;}catch(...){return -1;}
 }
 int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,const ARProjectEdits* e,AREditedManifest* out){
     if(!out)return 1;
@@ -502,6 +552,9 @@ int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,co
         c.currentNativeRoute=e->output_route;
         c.nativeGradeKnown=flag(e->grade_known);
         c.nativeCreativeWBKnown=flag(e->creative_wb_known);
+        c.nativeDevelopmentKnown=flag(e->development_known);
+        if(e->mask&AR_PROJECT_EDIT_FILM_DEVELOPMENT)c.filmDevelopment=e->film_development_seconds;
+        if(e->mask&AR_PROJECT_EDIT_PRINT_DEVELOPMENT)c.printDevelopment=e->print_development_seconds;
         c.nativeToneKnown=flag(e->tone_curve_known);
         if(e->mask&AR_PROJECT_EDIT_TONE_CURVE)c.toneCurve=e->tone_curve;
         if(e->mask&AR_PROJECT_EDIT_CREATIVE_TEMP)c.creativeTemperature=e->creative_temperature;

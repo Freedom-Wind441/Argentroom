@@ -5,6 +5,7 @@
 #include "CreativeWhiteBalance.h"
 #include "OrthogonalRotation.h"
 #include "NativeToneCurveMath.h"
+#include "NativeDevelopment.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -113,7 +114,9 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         o.output_route<AR_ROUTE_LEGACY_AUTO||o.output_route>AR_ROUTE_DI||
         (o.digital_blue_compensation!=0&&o.digital_blue_compensation!=1)||
         !ar_grade::valid(o.grade_saturation,o.grade_vibrance,o.grade_gamut)||o.grade_worker_limit<0||o.grade_worker_limit>3||
-        !ar_wb::valid(o.creative_temperature,o.creative_tint)||!ar_turn::valid(o.manual_rotation)||!ar_curve::valid_state(o.tone_curve))
+        !ar_wb::valid(o.creative_temperature,o.creative_tint)||!ar_turn::valid(o.manual_rotation)||!ar_curve::valid_state(o.tone_curve)||
+        ar_development::stored(AR_DEVELOPMENT_FILM,o.film_development_seconds)<0||
+        ar_development::stored(AR_DEVELOPMENT_PRINT,o.print_development_seconds)<0)
         return fail(SPK_ERR_BAD_ARGS,"invalid film recipe");
     std::lock_guard<std::mutex> guard(context->lock);
     if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
@@ -139,8 +142,18 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
     // Same shared scan-stage tone curve as the Android native engine;
     // contrast is composed under the user's raw master points exactly.
     install_curve(o.tone_curve,p);
-    p.film_profile=o.film_id;
-    p.print_profile=paper.empty()?"kodak_2383":paper.c_str();
+    // Keep canonical IDs for route/compatibility/UI and only resolve the
+    // two actual timed asset families at the optical render boundary.
+    std::string effectiveFilm,effectivePaper;
+    if(ar_development::stored(AR_DEVELOPMENT_FILM,o.film_development_seconds)>0&&
+       ar_development::supported(AR_DEVELOPMENT_FILM,o.film_id))
+        effectiveFilm=ar_development::asset(AR_DEVELOPMENT_FILM,o.film_id,o.film_development_seconds);
+    if(printing&&ar_development::stored(AR_DEVELOPMENT_PRINT,o.print_development_seconds)>0&&
+       ar_development::supported(AR_DEVELOPMENT_PRINT,paper))
+        effectivePaper=ar_development::asset(AR_DEVELOPMENT_PRINT,paper,o.print_development_seconds);
+    // No additional allocation in the ordinary/default or dormant path.
+    p.film_profile=effectiveFilm.empty()?o.film_id:effectiveFilm.c_str();
+    p.print_profile=effectivePaper.empty()?(paper.empty()?"kodak_2383":paper.c_str()):effectivePaper.c_str();
     p.scan_film=direct?1:0;
     p.digital_intermediate=di?1:0;
     p.digital_intermediate_blue_compensation=o.digital_blue_compensation;

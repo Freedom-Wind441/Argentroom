@@ -53,6 +53,9 @@ final class CameraProjectTransfer:@unchecked Sendable {
             }
             r.digitalBlueCompensation=info.di_blue != 0
             r.displayGrade=NativeDisplayGrade(saturation:info.grade_saturation,vibrance:info.grade_vibrance,gamut:info.grade_gamut)
+            if info.development_known != 0{
+                r.development=NativeDevelopment(filmSeconds:Int(info.film_development_seconds),printSeconds:Int(info.print_development_seconds))
+            }
             if info.tone_curve_known != 0{
                 guard let curve=NativeToneCurve(native:info.tone_curve) else{throw StudioProjectFailure.invalid}
                 r.toneCurve=curve
@@ -108,6 +111,13 @@ final class CameraProjectTransfer:@unchecked Sendable {
             if prior.saturation != grade.saturation{e.mask |= UInt32(AR_PROJECT_EDIT_SATURATION)}
             if prior.vibrance != grade.vibrance{e.mask |= UInt32(AR_PROJECT_EDIT_VIBRANCE)}
             if prior.gamut != grade.gamut{e.mask |= UInt32(AR_PROJECT_EDIT_GAMUT)}
+        }
+        if let dev=current.development{
+            guard let fi=NativeDevelopmentFamily.film.stored(dev.filmSeconds),
+                  let pi=NativeDevelopmentFamily.printFilm.stored(dev.printSeconds) else{throw StudioProjectFailure.invalid}
+            e.development_known=1;e.film_development_seconds=Int32(fi);e.print_development_seconds=Int32(pi)
+            if fi != Int(info.film_development_seconds){e.mask |= UInt32(AR_PROJECT_EDIT_FILM_DEVELOPMENT)}
+            if pi != Int(info.print_development_seconds){e.mask |= UInt32(AR_PROJECT_EDIT_PRINT_DEVELOPMENT)}
         }
         if let curve=current.toneCurve{
             guard var checked=curve.native() else{throw StudioProjectFailure.invalid}
@@ -205,6 +215,7 @@ final class CameraProjectTransfer:@unchecked Sendable {
         if info.has_unmapped_stamp != 0{omitted.append("片边文字")}
         if info.has_unmapped_display_look != 0{omitted.append("高级显示调色")}
         if info.has_unmapped_curve != 0{omitted.append("活动自定义曲线/反差")}
+        if info.has_unmapped_development != 0{omitted.append("未支持的冲洗时间")}
         if info.has_unmapped_stock_balance != 0{omitted.append("胶片专属白平衡补偿")}
         let base=info.recipe_state==2
             ? "Android 工程：原片和完整配方已保留；载入当前支持的显影参数，其他高级控制可能不同。"

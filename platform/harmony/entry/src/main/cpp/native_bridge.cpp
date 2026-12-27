@@ -56,7 +56,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0,encoding=0;
     uint64_t budget=0,retainedPixels=0;
-    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false,rotationSpecified=false,toneSpecified=false;
+    bool raw=false,proxy=false,includeReference=true,analyzeDisplay=false,success=false,printEDRSpecified=false,diBlueSpecified=false,gradeSpecified=false,creativeWBSpecified=false,rotationSpecified=false,toneSpecified=false,developmentSpecified=false;
     AROptions options{};
     RawBalance balance;
     Cancel cancel;
@@ -155,6 +155,14 @@ void recipe(napi_env e,napi_value v,Task& t){
         napi_value value=prop(e,v,key);napi_valuetype type;AR_NAPI(napi_typeof(e,value,&type));
         return type==napi_undefined?nullptr:value;
     };
+    const auto filmTime=optional("filmDevelopmentSeconds"),paperTime=optional("printDevelopmentSeconds");
+    if(filmTime||paperTime){
+        if(!filmTime||!paperTime)throw std::runtime_error("incomplete development clocks");
+        const int fi=ar_development_stored(AR_DEVELOPMENT_FILM,integer(e,filmTime,0,720));
+        const int pi=ar_development_stored(AR_DEVELOPMENT_PRINT,integer(e,paperTime,0,540));
+        if(fi<0||pi<0)throw std::runtime_error("invalid discrete development times");
+        t.developmentSpecified=true;t.options.film_development_seconds=fi;t.options.print_development_seconds=pi;
+    }
     if(auto value=optional("toneCurve")){
         t.options.tone_curve=readTone(e,value);t.toneSpecified=true;
     }
@@ -525,6 +533,7 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
         setBool(e,result,"stampPending",info.has_unmapped_stamp!=0);
         setBool(e,result,"displayLookPending",info.has_unmapped_display_look!=0);
         setBool(e,result,"toneCurvePending",info.has_unmapped_curve!=0);
+        setBool(e,result,"developmentPending",info.has_unmapped_development!=0);
         setBool(e,result,"stockBalancePending",info.has_unmapped_stock_balance!=0);
         setString(look,"film",info.film_id);setString(look,"paperID",info.print_id);
         setNumber(look,"filmEV",info.film_ev);setNumber(look,"paperEV",info.paper_ev);
@@ -543,6 +552,10 @@ napi_value inspectProject(napi_env e,napi_callback_info call){
             setNumber(look,"creativeTemperature",info.creative_temperature);
             setNumber(look,"creativeTint",info.creative_tint);
             setInt(e,look,"manualRotation",info.rotation);
+            if(info.development_known){
+                setInt(e,look,"filmDevelopmentSeconds",info.film_development_seconds);
+                setInt(e,look,"printDevelopmentSeconds",info.print_development_seconds);
+            }
             if(info.tone_curve_known){
                 auto tone=toneValue(e,info.tone_curve);
                 AR_NAPI(napi_set_named_property(e,look,"toneCurve",tone));
@@ -666,6 +679,12 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
                 edits.mask|=AR_PROJECT_EDIT_RAW_WB;edits.raw_temperature=temp;edits.raw_tint=tint;
             }
         }
+        if(t.developmentSpecified){
+            edits.development_known=1;edits.film_development_seconds=t.options.film_development_seconds;
+            edits.print_development_seconds=t.options.print_development_seconds;
+            if(!info.development_known||edits.film_development_seconds!=info.film_development_seconds)edits.mask|=AR_PROJECT_EDIT_FILM_DEVELOPMENT;
+            if(!info.development_known||edits.print_development_seconds!=info.print_development_seconds)edits.mask|=AR_PROJECT_EDIT_PRINT_DEVELOPMENT;
+        }
         if(t.toneSpecified){
             edits.tone_curve_known=1;edits.tone_curve=t.options.tone_curve;
             if(!info.tone_curve_known||!ar_tone_curve_equal(&edits.tone_curve,&info.tone_curve))
@@ -705,6 +724,26 @@ napi_value deriveProjectManifest(napi_env e,napi_callback_info call){
         }
         napi_value result;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,out.v.length,&dst,&result));
         std::memcpy(dst,out.v.bytes,out.v.length);return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
+napi_value developmentChoices(napi_env e,napi_callback_info call){
+    try{
+        size_t n=1;napi_value a;AR_NAPI(napi_get_cb_info(e,call,&n,&a,nullptr,nullptr));
+        if(n!=1)throw std::runtime_error("expected development family");
+        const int family=integer(e,a,0,1);
+        napi_value result;AR_NAPI(napi_create_array_with_length(e,5,&result));
+        for(int i=0;i<5;++i){napi_value v;AR_NAPI(napi_create_int32(e,ar_development_time_at(family,i),&v));AR_NAPI(napi_set_element(e,result,i,v));}
+        return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
+napi_value supportsDevelopment(napi_env e,napi_callback_info call){
+    try{
+        size_t n=4;napi_value a[4];AR_NAPI(napi_get_cb_info(e,call,&n,a,nullptr,nullptr));
+        if(n!=4)throw std::runtime_error("expected film, paper, route and development family");
+        auto film=str(e,a[0]),paper=str(e,a[1],true);
+        const int v=ar_camera_project_development_available(film.c_str(),paper.c_str(),integer(e,a[2],0,3),integer(e,a[3],0,1));
+        if(v<0)throw std::runtime_error("unknown development material");
+        napi_value result;AR_NAPI(napi_get_boolean(e,v!=0,&result));return result;
     }catch(const std::exception& err){return error(e,err);}
 }
 napi_value sampleToneCurve(napi_env e,napi_callback_info call){
@@ -753,6 +792,8 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"sampleToneCurve",nullptr,sampleToneCurve,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"developmentChoices",nullptr,developmentChoices,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"supportsDevelopment",nullptr,supportsDevelopment,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"deriveProjectManifest",nullptr,deriveProjectManifest,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"supportsPrintHighlightExpansion",nullptr,supportsPrintHighlightExpansion,nullptr,nullptr,nullptr,napi_default,nullptr}
