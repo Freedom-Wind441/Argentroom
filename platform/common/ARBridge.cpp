@@ -1,6 +1,7 @@
 /* Argentroom — non-JNI bridge to the real spectral engine. GPL-3.0-or-later. */
 #include "ARBridge.h"
 #include "DisplayPacking.h"
+#include "RawAreaCompaction.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -444,28 +445,24 @@ int32_t ar_decode_raw_fd(int32_t source_fd,int32_t scratch_fd,
                 return fail(SPK_ERR_BAD_ARGS,"crop cannot fit the requested real pixel ceiling");
         }
         // Fractional-area linear resampling, no source enlargement or proxy export.
-        // Integrate the source pixel square over every destination footprint.
+        // DecodeResult owns this transient allocation exclusively. Compact
+        // into its already-consumed prefix, with the identical area weights
+        // and FP64 sum used by the old separate-buffer route.
         if(nw!=w||nh!=h){
-            argentroom::DecodedFloatBuffer scaled;
-            scaled.allocateUninitialized(static_cast<size_t>(nw)*nh*3u);
-            for(int y=0;y<nh;++y){
-                if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"RAW resize cancelled");
-                const double y0=double(y)*h/nh,y1=double(y+1)*h/nh;
-                for(int x=0;x<nw;++x){
-                    const double x0=double(x)*w/nw,x1=double(x+1)*w/nw;
-                    double sum[3]={},weight=0.;
-                    for(int iy=int(y0);iy<std::min(h,int(std::ceil(y1)));++iy)
-                    for(int ix=int(x0);ix<std::min(w,int(std::ceil(x1)));++ix){
-                        double a=(std::min(y1,iy+1.)-std::max(y0,double(iy)))*
-                                 (std::min(x1,ix+1.)-std::max(x0,double(ix)));
-                        size_t i=(static_cast<size_t>(iy)*w+ix)*3;
-                        for(int c=0;c<3;++c)sum[c]+=a*r.rgb[i+c];weight+=a;
-                    }
-                    size_t i=(static_cast<size_t>(y)*nw+x)*3;
-                    for(int c=0;c<3;++c)scaled[i+c]=static_cast<float>(sum[c]/weight);
-                }
+            const auto status=ar_raw_area::compact(r.rgb.data(),r.rgb.size(),w,h,nw,nh,cancelled,cancel);
+            if(status==ar_raw_area::Result::cancelled)return fail(SPK_ERR_CANCELLED,"RAW resize cancelled");
+            if(status!=ar_raw_area::Result::ok)return fail(SPK_ERR_INTERNAL,"invalid native RAW resize geometry");
+            const size_t target=static_cast<size_t>(nw)*nh*3u;
+            // Shrinking can fail. The already-calculated prefix remains
+            // valid; copy ONLY it into the old-sized destination allocation.
+            // Never run the resampler a second time over overwritten source.
+            if(!r.rgb.shrinkToCount(target)){
+                argentroom::DecodedFloatBuffer scaled;scaled.allocateUninitialized(target);
+                std::memcpy(scaled.data(),r.rgb.data(),target*sizeof(float));
+                r.rgb=std::move(scaled);
             }
-            r.rgb=std::move(scaled);w=nw;h=nh;
+            if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"RAW resize cancelled");
+            w=nw;h=nh;
         }
         auto buffer=std::make_unique<ARLinearRaw>();
         buffer->rgb=std::move(r.rgb);buffer->width=w;buffer->height=h;

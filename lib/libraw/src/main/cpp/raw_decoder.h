@@ -353,6 +353,20 @@ class DecodedFloatBuffer final {
         size_ = count;
     }
 
+    // The caller must already have produced a complete contiguous prefix
+    // of `count` floats in this unique allocation. A failed shrink retains
+    // the exact original pointer and size, so its prefix is still readable
+    // and the destructor remains the sole owner. Never enlarge here.
+    [[nodiscard]] bool shrinkToCount(std::size_t count) noexcept {
+        if (count == 0U || count > size_ || data_ == nullptr) return false;
+        if (count == size_) return true;
+        void* reduced = std::realloc(data_, count * sizeof(float));
+        if (reduced == nullptr) return false;
+        data_ = static_cast<float*>(reduced);
+        size_ = count;
+        return true;
+    }
+
     void reset() noexcept {
         std::free(data_);
         data_ = nullptr;
