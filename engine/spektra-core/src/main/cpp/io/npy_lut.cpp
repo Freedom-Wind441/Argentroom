@@ -372,6 +372,47 @@ SpectraTable parse_spectra_npy(const char* data, size_t len, const std::string& 
     return parse_npy_storage(data, len, path, true);
 }
 
+size_t restore_delta_spectra(std::vector<char>& bytes, const std::string& name) {
+    // The build-time transform is pinned to the exact shipped 192x192x81 f16
+    // source. Original NPY stays authoritative in git and host/fallback builds.
+    constexpr char magic[8] = {'S','P','K','D','1',0,0,0};
+    constexpr size_t header = 128, n = 192u * 192u * 81u;
+    if (bytes.size() != kDeltaSpectraBytes ||
+        std::memcmp(bytes.data(), magic, sizeof(magic)) != 0)
+        throw std::runtime_error(name + ": invalid compact spectra envelope");
+    char* raw = bytes.data() + kDeltaSpectraHeader;
+    char* payload = raw + header;
+    const auto read_word = [&](size_t i) {
+        uint16_t v;
+        std::memcpy(&v, payload + i * 2u, sizeof(v));
+        return v;
+    };
+    const auto add_word = [&](size_t i, size_t previous) {
+        const uint16_t v = static_cast<uint16_t>(read_word(i) + read_word(previous));
+        std::memcpy(payload + i * 2u, &v, sizeof(v));
+    };
+    // Reverse the three modular differences in reverse order; every pass
+    // reads contiguous source bytes. All math is on unsigned bit patterns.
+    for (size_t i = 0; i < n; i += 81u)
+        for (size_t k = 1; k < 81u; ++k) add_word(i+k, i+k-1u);
+    for (size_t y = 0; y < 192u; ++y)
+        for (size_t i = y * 192u * 81u + 81u; i < (y+1u)*192u*81u; ++i)
+            add_word(i, i-81u);
+    for (size_t i = 192u * 81u; i < n; ++i) add_word(i, i-192u*81u);
+
+    // Fast corruption sanity check for the canonical asset. This is NOT an
+    // authenticity mechanism: APK signature and pinned build-time SHA-256 do
+    // that. No unexpected or damaged compact payload is used as a film model.
+    uint64_t check = 14695981039346656037ull;
+    for (size_t i = 0; i < kCanonicalSpectraBytes; ++i) {
+        check ^= static_cast<uint8_t>(raw[i]);
+        check *= 1099511628211ull;
+    }
+    if (check != 0xc540d8e7d968296dull)
+        throw std::runtime_error(name + ": compact spectra checksum mismatch");
+    return kDeltaSpectraHeader;
+}
+
 NdArray load_npy(const std::string& path) {
     std::vector<char> buf = read_all(path, kMaxNpyFileBytes);
     return parse_npy(buf.data(), buf.size(), path);

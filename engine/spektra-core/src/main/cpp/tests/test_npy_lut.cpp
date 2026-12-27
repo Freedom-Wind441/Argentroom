@@ -282,6 +282,33 @@ int main(int argc, char** argv) {
         ok &= exact;
         if (exact) std::printf("SPECTRA_EXACT_STORAGE: %zu values, %zu bytes\n",
                               spectral.size(), spectral.exact_half.size() * sizeof(float));
+        std::vector<char> packed = {'S','P','K','D','1',0,0,0};
+        packed.insert(packed.end(), bytes.begin(), bytes.end());
+        constexpr size_t n = 192u * 192u * 81u;
+        char* pay = packed.data() + 8u + 128u;
+        for (const auto stride : {192u * 81u, 81u, 1u}) {
+            const size_t dim = stride == 1u ? 81u : 192u;
+            for (size_t i = n; i-- > 0;) if ((i / stride) % dim != 0u) {
+                uint16_t v, prev;
+                std::memcpy(&v, pay + i*2u, 2u);
+                std::memcpy(&prev, pay + (i-stride)*2u, 2u);
+                v = static_cast<uint16_t>(v-prev);
+                std::memcpy(pay + i*2u, &v, 2u);
+            }
+        }
+        auto rejected_delta = [&](std::vector<char> corrupt) {
+            try { (void)spk::restore_delta_spectra(corrupt, "corrupt"); return false; }
+            catch (const std::runtime_error&) { return true; }
+        };
+        auto corrupt = packed; corrupt[0] ^= 1; ok &= rejected_delta(std::move(corrupt));
+        corrupt = packed; corrupt.pop_back(); ok &= rejected_delta(std::move(corrupt));
+        corrupt = packed; corrupt[500] ^= 1; ok &= rejected_delta(std::move(corrupt));
+        const size_t off = spk::restore_delta_spectra(packed, "shipped delta fixture");
+        const bool same_npy = off == 8u && packed.size() == bytes.size()+off &&
+            std::memcmp(packed.data()+off, bytes.data(), bytes.size()) == 0;
+        ok &= same_npy;
+        if (same_npy) std::puts("DELTA_SPECTRA_RESTORED: identical NPY bytes");
+
     } catch (const std::exception& error) {
         std::fprintf(stderr, "shipped spectra NPY rejected: %s\n", error.what());
         ok = false;

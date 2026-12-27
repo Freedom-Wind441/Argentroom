@@ -187,6 +187,7 @@ bool ends_with(const std::string& s, const std::string& suf) {
 // (prefixed by asset_base) to AAssetManager_open.
 namespace {
 constexpr char kSpectraLutRel[] = "luts/spectral_upsampling/irradiance_xy_tc.npy";
+constexpr char kDeltaSpectraLutRel[] = "luts/spectral_upsampling/irradiance_xy_tc.spkdelta";
 constexpr char kNeutralFiltersRel[] = "filters/neutral_print_filters.json";
 }  // namespace
 
@@ -527,10 +528,23 @@ static const spk::SpectraTable& engine_spectra(spk_engine* eng) {
     std::lock_guard<std::mutex> g(eng->lut_mutex);
     if (!eng->lut_loaded) {
         std::vector<char> buf;
-        if (!spk_read_asset(eng, kSpectraLutRel, buf,
+        size_t offset = 0;
+        AssetReadFailure packed_failure;
+        const bool packed = spk_read_asset(eng, kDeltaSpectraLutRel, buf,
+                                          spk::kDeltaSpectraBytes, &packed_failure);
+        if (packed) {
+            offset = spk::restore_delta_spectra(buf, kDeltaSpectraLutRel);
+        } else {
+            // Only an absent compact asset can fall back. A malformed or
+            // truncated one is not silently treated as another model.
+            if (packed_failure != AssetReadFailure::kNotFound)
+                throw std::runtime_error("spektra: cannot read compact spectra LUT asset");
+            if (!spk_read_asset(eng, kSpectraLutRel, buf,
                             spk::kMaxNpyFileBytes))
-            throw std::runtime_error("spektra: cannot read spectra LUT asset");
-        eng->spectra_lut = spk::parse_spectra_npy(buf.data(), buf.size(), kSpectraLutRel);
+                throw std::runtime_error("spektra: cannot read spectra LUT asset");
+        }
+        eng->spectra_lut = spk::parse_spectra_npy(offset ? buf.data() + offset : buf.data(), buf.size() - offset,
+                                              packed ? kDeltaSpectraLutRel : kSpectraLutRel);
         if (eng->spectra_lut.shape != std::vector<int>({192, 192, 81}) ||
             eng->spectra_lut.size() != 2'985'984u) {
             eng->spectra_lut = {};

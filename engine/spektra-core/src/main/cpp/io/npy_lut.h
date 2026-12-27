@@ -65,6 +65,15 @@ struct SpectraTable {
 // Same bounded NPY parser, with exact compact storage ONLY when input dtype is f2.
 SpectraTable parse_spectra_npy(const char* data, size_t len, const std::string& name);
 
+// Optional APK storage transform. ZIP already decompresses this asset, so no
+// second compression runtime or third-party library is required. Restore the
+// canonical NPY bytes in place; return its offset. Throws on any bad input.
+inline constexpr size_t kDeltaSpectraHeader = 8u;
+inline constexpr size_t kCanonicalSpectraBytes = 5'972'096u;
+inline constexpr size_t kDeltaSpectraBytes = kDeltaSpectraHeader + kCanonicalSpectraBytes;
+size_t restore_delta_spectra(std::vector<char>& bytes, const std::string& name);
+
+
 // Load a NumPy .npy file. Supports version 1.0/2.0 headers and the dtypes the
 // Hanatos2025 spectra LUT uses: '<f2' (float16), '<f4' (float32), '<f8'
 // (float64), all little-endian, C-order. Values are promoted to double, exactly

@@ -21,6 +21,7 @@ p.add_argument("--out", type=Path, required=True)
 p.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
 p.add_argument("--jobs", type=int, default=4)
 p.add_argument("--shipping", action="store_true")
+p.add_argument("--packed-assets", type=Path, help="candidate asset root with only the verified compact LUT")
 args = p.parse_args()
 assert 1 <= args.jobs <= 32
 baseline, candidate = args.baseline.resolve(), args.candidate.resolve()
@@ -60,7 +61,8 @@ def build_and_render(repo, leg):
     run([*flags, str(fixture), *map(str, objects), "-o", str(binary)], out / "compare.build.log")
     frames = out / "frames"
     started = time.monotonic()
-    run([str(binary), str(assets), str(frames)], out / "compare.run.log")
+    render_assets = args.packed_assets.resolve() if leg == "candidate" and args.packed_assets else assets
+    run([str(binary), str(render_assets), str(frames)], out / "compare.run.log")
     elapsed = time.monotonic() - started
     hashes = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(frames.glob("*.bin"))}
     if not hashes:
@@ -70,8 +72,8 @@ def build_and_render(repo, leg):
     if leg == "candidate":
         for name, argv in [
             ("test_npy_lut", [assets / "luts/spectral_upsampling/irradiance_xy_tc.npy"]),
-            ("test_fast_route", [assets]),
-            ("test_lut_cache_e2e", [assets, src / "tests/scan_portra_input_rgb.f64"]),
+            ("test_fast_route", [render_assets]),
+            ("test_lut_cache_e2e", [render_assets, src / "tests/scan_portra_input_rgb.f64"]),
         ]:
             test = out / name
             run([*flags, str(src / "tests" / (name + ".cpp")), *map(str, objects), "-o", str(test)],
