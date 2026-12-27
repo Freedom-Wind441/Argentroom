@@ -49,6 +49,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -645,6 +646,14 @@ internal fun FilmStrip(
     favorites: List<String> = emptyList(), recent: List<String> = emptyList(),
     onLook: (() -> Unit)? = null, onPick: (SpStock) -> Unit,
 ) {
+    var findRoll by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (findRoll && enabled) {
+        CameraRollSearchPanel(films,if(filmicLc)LcPreset.CARD else selectedId,
+            offerLook=onLook!=null && films.any{it.id==LcPreset.BASE && it.isPositive},
+            onDismiss={findRoll=false},onPick=onPick,onLook=onLook)
+        return
+    }
+    LaunchedEffect(enabled) { if(!enabled)findRoll=false }
     val rail = rememberScrollState()
     val groups = remember(films, favorites, recent, onLook != null) {
         cameraRollBanks(films, favorites, recent, onLook != null)
@@ -668,11 +677,6 @@ internal fun FilmStrip(
         }
     }
     val studioTouch = rememberSpHaptics()
-    var findRoll by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    if (findRoll && enabled) CameraRollSearchDialog(films, if (filmicLc) LcPreset.CARD else selectedId,
-        offerLook = groups.values.any { it.look >= 0 }, onDismiss = { findRoll = false },
-        onPick = onPick, onLook = onLook)
-    LaunchedEffect(enabled) { if (!enabled) findRoll = false }
     Column {
         Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
           Row(
@@ -728,7 +732,7 @@ internal fun FilmStrip(
 }
 
 @Composable
-private fun FilmBank(
+internal fun FilmBank(
     films: List<SpStock>, selectedId: String, enabled: Boolean, lcIndex: Int,
     onLook: (() -> Unit)?, onPick: (SpStock) -> Unit,
 ) {
@@ -764,6 +768,7 @@ private fun FilmBank(
                 Modifier
                     .width(104.dp)
                     .heightIn(min = SpDesign.cardHeight)
+                    .then(androidx.compose.ui.Modifier.testTag("camera.roll.${stock?.id ?: LcPreset.CARD}"))
                     .spPressable(enabled = enabled, role = Role.RadioButton) {
                         if (!selected) {
                             if (stock == null) onLook?.invoke() else onPick(stock)

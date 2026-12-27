@@ -3,6 +3,11 @@ package com.argentroom.app.camera
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -35,7 +40,7 @@ class CameraRollSearchUiTest {
     private fun label(id:Int)=app.getString(id)
     private fun proof(name:String) {
         if(System.getenv("ARGENTROOM_STUDIO_PROOFS")!="1")return
-        val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+        val image=compose.onRoot().captureToImage().asAndroidBitmap()
         File("build/reports/studio").apply{mkdirs()}.resolve("$name.png")
             .outputStream().use { check(image.compress(Bitmap.CompressFormat.PNG,100,it)) }
     }
@@ -59,7 +64,9 @@ class CameraRollSearchUiTest {
         val picks=mutableListOf<String>()
         compose.setContent {
             SpektraTheme(dark=true,dynamicColor=false) {
-                FilmStrip(films,selected,onLook={picks.add(LcPreset.CARD)},onPick={selected=it.id;picks.add(it.id)})
+                Box(Modifier.fillMaxWidth().height(236.dp)) {
+                    FilmStrip(films,selected,onLook={picks.add(LcPreset.CARD)},onPick={selected=it.id;picks.add(it.id)})
+                }
             }
         }
         val search=compose.onNodeWithContentDescription(label(R.string.camera_roll_search_title))
@@ -70,7 +77,7 @@ class CameraRollSearchUiTest {
         compose.waitUntil(8_000) { compose.onAllNodes(wanted).fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle{assertTrue(picks.isEmpty());assertEquals("cinestill_800t",selected)}
         proof("camera-roll-search")
-        compose.onNodeWithText(label(R.string.editor_cancel)).performClick()
+        compose.onNodeWithContentDescription(label(R.string.editor_cancel)).performClick()
         compose.runOnIdle{assertTrue(picks.isEmpty())}
         search.performClick()
         query.performTextInput("Velvia 100")
