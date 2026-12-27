@@ -23,8 +23,8 @@
     <string name="camera_source_jpeg">JPEG da câmera</string>
     <string name="cam_quick">Captura rápida · JPEG</string>
     <string name="cam_save_busy">Câmera · %1$d fotos pendentes. Tente salvar novamente depois.</string>
-    <string name="camera_source_fallback">JPEG neste zoom · preferência por RAW</string>
-    <string name="camera_source_note">DNG com enquadramento nativo ou campo RAW fixo confirmado. Caso contrário, usa-se o JPEG já enquadrado; os originais do sensor são preservados.</string>
+    <string name="camera_source_fallback">RAW indisponível neste enquadramento</string>
+    <string name="camera_source_note">O DNG real é revelado quando a lente e o campo de visão são confirmados. Se RAW não estiver disponível, escolha uma lente compatível ou selecione JPEG explicitamente. Sem troca silenciosa.</string>
     <string name="spcam_prefer_raw">Preferir RAW</string>
     <string name="cam_meter_toggle">Histograma · contornos · filme</string>
     <string name="cam_meter_scope">Luzes / bordas</string>

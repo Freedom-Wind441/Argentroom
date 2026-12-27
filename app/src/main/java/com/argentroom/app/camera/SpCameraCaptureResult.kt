@@ -7,9 +7,9 @@ package com.argentroom.app.camera
  * valid DNG was written, emit [Input.RETAIN_RAW_ONLY] so the DNG is kept privately instead of
  * being deleted or auto-published uncropped.
  */
-internal class SpCameraCaptureResult(private val expectsDng: Boolean, private val useDng: Boolean) {
+internal class SpCameraCaptureResult(private val expectsDng: Boolean, private val useDng: Boolean, private val requireRaw: Boolean = false) {
     enum class SavedImage { JPEG, DNG }
-    enum class Input { JPEG, RAW, RETAIN_RAW_ONLY, FAILED }
+    enum class Input { JPEG, RAW, RETAIN_RAW_ONLY, RETAIN_JPEG_ONLY, FAILED }
 
     private var jpegSaved = false
     private var dngSaved = false
@@ -46,6 +46,8 @@ internal class SpCameraCaptureResult(private val expectsDng: Boolean, private va
 
     private fun settle(): Input = when {
         jpegSaved && useDng && dngSaved && errorCount == 0 -> Input.RAW
+        requireRaw && dngSaved -> Input.RETAIN_RAW_ONLY
+        requireRaw && jpegSaved -> Input.RETAIN_JPEG_ONLY
         jpegSaved -> Input.JPEG
         dngSaved -> Input.RETAIN_RAW_ONLY
         else -> Input.FAILED

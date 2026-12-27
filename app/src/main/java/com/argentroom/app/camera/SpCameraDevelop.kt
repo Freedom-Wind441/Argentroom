@@ -172,7 +172,7 @@ internal data class SpCameraShot(
  * A RAW failure happens before the decoded-frame callback. Its JPEG fallback therefore
  * uses the same choice but gets its own actual dimensions, not a second Settings read.
  * Only this one develop job owns the mutable edit; it never points at the live editor. */
-internal class CameraRawFramingMismatch : IllegalStateException("RAW does not match advertised sensor field of view")
+internal class CameraRawFramingMismatch(reason: String = "RAW does not match advertised sensor field of view") : IllegalStateException(reason)
 
 internal class CameraDevelopPlan(private val edit: BatchPhotoEdit, private val square: Boolean) {
     private var rawFraming = CameraRawFraming()
@@ -312,6 +312,17 @@ internal object SpCameraDevelop {
             .getOrNull() ?: return null
         Diag.w("camera JPEG missing; retained DNG privately (${retained.name})")
         return addShot(app, retained, recipe, SpShotPhase.FAILED, failed = true, retainOnlyRaw = true)
+    }
+
+    /** RAW was requested but only the companion was saved. Keep it for
+     * deliberate later editing, without silently publishing a JPEG print. */
+    fun retainJpegOnly(context: Context, capture: SpCameraCaptureFiles, recipe: SpCameraRecipe): Long? {
+        val app=context.applicationContext
+        val file=runCatching { capture.retainCompleted(false) }
+            .onFailure { Diag.w("camera companion retain failed: ${it.javaClass.simpleName}") }
+            .getOrNull() ?: return null
+        Diag.w("camera RAW unavailable; unprinted JPEG companion retained")
+        return addShot(app,file,recipe,SpShotPhase.FAILED,failed=true)
     }
 
     /** Salvage a valid file arriving after timeout/failure into private storage without publishing. */
@@ -745,25 +756,18 @@ internal object SpCameraDevelop {
                 metadataUri = if (p.dedicatedRawOnly) raw else jpeg,
                 onRawDecoded = { state, image ->
                     val framing = shotSettings.rawFraming
-                    // A vendor may omit or mishandle the DNG orientation tag.
-                    // Never guess a quarter turn or publish an obviously
-                    // sideways image: use the same-shutter upright JPEG and
-                    // retain the unchanged DNG as an editable backup.
+                    val metadata = CameraDngMetadata.read(p.capture.dng)
                     if (!p.dedicatedRawOnly && captureOrientationsConflict(aspect, image.width, image.height)) {
-                        Diag.w("camera DNG/JPEG orientation mismatch; retaining DNG")
-                        throw CameraRawFramingMismatch()
-                    }
-                    if (framing.zoom > 1f || framing.strictFocalMatch) {
-                        val focal = runCatching {
-                            androidx.exifinterface.media.ExifInterface(p.capture.dng)
-                                .getAttributeDouble(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, Double.NaN)
-                                .toFloat().takeIf { it.isFinite() && it > 0f }
-                        }.getOrNull()
-                        if (!framing.matchesFullFrame(image.width, image.height) || !framing.matchesFocalLength(focal)) {
-                            // The actual DNG disagrees with the advertised full sensor.
-                            // A framed JPEG plus untouched DNG is safer than a double crop.
-                            throw CameraRawFramingMismatch()
+                        if (metadata.malformed || !framing.provesUprightOrientation(metadata.orientation,image.width,image.height)) {
+                            Diag.w("camera DNG/JPEG orientation mismatch; retaining DNG")
+                            throw CameraRawFramingMismatch("unproven DNG orientation")
                         }
+                        Diag.i("camera DNG orientation confirmed by shutter and full native geometry")
+                    }
+                    if (!framing.validatesCapturedRaw(image.width,image.height,metadata,p.dedicatedRawOnly) {
+                            sameShotRawCropMatches(image,p.capture.jpeg,framing) { developJob?.ensureActive() }
+                        }) {
+                        throw CameraRawFramingMismatch("unproven DNG focal length or full sensor geometry")
                     }
                     if ((p.dedicatedRawOnly || framing.zoom > 1f) && mutable.value.lastOrNull()?.id == p.id) {
                         // A deep in-sensor JPEG crop may really be soft even at
@@ -806,7 +810,6 @@ internal object SpCameraDevelop {
                 // Do NOT delete the DNG: decode failure can be OOM or memory-budget refusal
                 // rather than file corruption. Keep the DNG privately as a backup while
                 // binding this developed print's original/recipe/ledger to the JPEG.
-                Diag.w("camera RAW decode failed (${decodeFailure.javaClass.simpleName}); developing JPEG and retaining DNG backup")
                 fallback=when(val failed=decodeFailure){
                     is CameraRawFramingMismatch->CaptureFallback.RAW_GEOMETRY
                     is OutOfMemoryError->CaptureFallback.RAW_MEMORY
@@ -814,15 +817,27 @@ internal object SpCameraDevelop {
                         CaptureFallback.RAW_MEMORY else CaptureFallback.RAW_DECODE
                     else->CaptureFallback.RAW_DECODE
                 }
-                p.useDng = false
                 p.preserveBackupDng = true
-                setShot(p.id) { it.copy(
-                    original = jpeg, name = p.capture.jpeg.name,
-                    captureProof = if (it.captureProofIsRaw) null else it.captureProof,
-                    captureProofIsRaw = false,
-                    latent = if (it.captureProofIsRaw && it.latent === it.captureProof) null else it.latent,
-                ) }
-                developJpeg()
+                if (shotSettings.shutterEvidence?.let { it.requestedRaw && !it.quickJpeg } == true) {
+                    // New RAW shutters never publish a vendor JPEG without
+                    // consent. The genuine DNG remains the editable original.
+                    Diag.w("camera RAW rejected (${decodeFailure.javaClass.simpleName}); both originals kept, no JPEG print")
+                    setShot(p.id) { it.copy(retainOnlyRaw=true) }
+                    if (fallback == CaptureFallback.RAW_GEOMETRY) plan.selectSource(CameraRawFraming(),aspect)
+                    rawOutcome
+                } else {
+                    // Old queue journals predate explicit source selection;
+                    // preserve their original compatibility behavior.
+                    Diag.w("legacy RAW failed (${decodeFailure.javaClass.simpleName}); developing paired JPEG")
+                    p.useDng = false
+                    setShot(p.id) { it.copy(
+                        original = jpeg, name = p.capture.jpeg.name,
+                        captureProof = if (it.captureProofIsRaw) null else it.captureProof,
+                        captureProofIsRaw = false,
+                        latent = if (it.captureProofIsRaw && it.latent === it.captureProof) null else it.latent,
+                    ) }
+                    developJpeg()
+                }
             } else {
                 rawOutcome
             }
@@ -883,9 +898,8 @@ internal object SpCameraDevelop {
             if (exif != null) {
                 val w = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, 0)
                 val h = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, 0)
-                val focal = exif.getAttributeDouble(androidx.exifinterface.media.ExifInterface.TAG_FOCAL_LENGTH, Double.NaN)
-                    .toFloat().takeIf { it.isFinite() && it > 0f }
-                if (w > 0 && h > 0 && requested.matchesFullFrame(w,h) && requested.matchesFocalLength(focal)) {
+                val metadata = CameraDngMetadata.read(File(SpCameraStorage.directory(app),checkNotNull(original.lastPathSegment)))
+                if (!metadata.malformed && w > 0 && h > 0 && requested.matchesFullFrame(w,h) && requested.matchesFocalLength(metadata.focalMm)) {
                     val turn = readExifOrientation(app,original).rotation.degrees
                     val sourceAspect = w.toFloat()/h
                     aspect = if (turn == 90 || turn == 270) 1f/sourceAspect else sourceAspect

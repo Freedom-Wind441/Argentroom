@@ -23,12 +23,15 @@ internal data class CameraRawFraming(
     val fullSizes: List<Pair<Int, Int>> = emptyList(),
     val expectedFocalMm: Float? = null,
     val strictFocalMatch: Boolean = false,
+    /** Expected EXIF orientation from the admitted shutter, not the JPEG. */
+    val expectedOrientation: Int? = null,
 ) {
     init {
         require(zoom.isFinite() && zoom in 1f..100f)
         require(fullSizes.size <= 64 && fullSizes.all { it.first in 1..32768 && it.second in 1..32768 })
         require(expectedFocalMm == null || expectedFocalMm.isFinite() && expectedFocalMm > 0f)
         require(zoom == 1f || fullSizes.isNotEmpty())
+        require(expectedOrientation == null || expectedOrientation in setOf(1,3,6,8))
     }
 
     /** DNG decode may trim optical-black margins or a conservative ActiveArea.
@@ -50,6 +53,39 @@ internal data class CameraRawFraming(
         if (actual == null) !strictFocalMatch else expectedFocalMm == null ||
             actual.isFinite() && actual > 0f && kotlin.math.abs(actual - expectedFocalMm) <=
                 maxOf(.25f, expectedFocalMm * .08f)
+
+    /** Companion JPEG dimensions may be rotated/recorded differently. The
+     * DNG's own orientation plus the actual decoded full sensor geometry and
+     * the admitted shutter together are stronger proof than its JPEG alone. */
+    fun provesUprightOrientation(actualExif: Int?, w: Int, h: Int): Boolean {
+        if(expectedOrientation == null || actualExif != expectedOrientation || w <= 0 || h <= 0) return false
+        val swap = expectedOrientation == 6 || expectedOrientation == 8
+        return fullSizes.any { (sw,sh) ->
+            val ow=if(swap)sh else sw
+            val oh=if(swap)sw else sh
+            w.toDouble()/ow in .92..1.02 && h.toDouble()/oh in .92..1.02
+        }
+    }
+
+    /** Actual decoder and shutter evidence, not an AndroidX missing-tag
+     * value. Unknown focal length at a genuine unity frame never causes a
+     * second crop; a digital crop instead requires positive independent
+     * evidence. A malformed/contradictory record never grants permission. */
+    fun validatesCapturedRaw(
+        w: Int, h: Int, metadata: CameraDngMetadata,
+        dedicatedRaw: Boolean, companionGeometryProven: () -> Boolean,
+    ): Boolean {
+        if (metadata.malformed) return false
+        if ((zoom > 1f || strictFocalMatch) && !matchesFullFrame(w,h)) return false
+        if (metadata.focalMm != null) return matchesFocalLength(metadata.focalMm)
+        // Native dedicated capture must have its own capture-result proof.
+        if (dedicatedRaw && strictFocalMatch) return false
+        if (zoom == 1f) return true
+        // A bound fixed physical lens previously accepted missing metadata.
+        // In a logical multi-camera session, prove that the raw is really
+        // full-view rather than just trusting the zoomed JPEG's filename.
+        return !strictFocalMatch || companionGeometryProven()
+    }
 
     fun extent(aspect: Float, square: Boolean): Pair<Float, Float> {
         require(aspect.isFinite() && aspect > 0)

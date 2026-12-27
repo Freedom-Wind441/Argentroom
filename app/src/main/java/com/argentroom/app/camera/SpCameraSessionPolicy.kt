@@ -37,6 +37,10 @@ internal fun planCameraSession(
     observedRawCropRatio: Float? = null,
     /** Null when physical RAW capability cannot be observed. */
     opticalRawSupport: Boolean? = null,
+    /** A logical camera already bound as RAW+JPEG at true unity can provide
+     * a genuine RAW even if its preview's physical metadata lacks a RAW map.
+     * Do not apply this exception to explicitly selected or wider optics. */
+    automaticLogicalCamera: Boolean = false,
 ): CameraSessionPlan {
     val capable = !frontCamera && rawSupported
     val preferred = if (capable && prefersRaw) CameraCaptureFormat.RAW_JPEG else CameraCaptureFormat.JPEG
@@ -56,7 +60,8 @@ internal fun planCameraSession(
             !requestedRatio.isFinite() || !confirmedRatio.isFinite() || requestedRatio <= 0f || confirmedRatio <= 0f ||
             kotlin.math.abs(requestedRatio - confirmedRatio) > 0.0001f ||
             (requestedRatio == 1f) != (confirmedRatio == 1f) -> CameraDevelopSource.CAMERA_JPEG to "zoom_unconfirmed"
-        opticalRawSupport == false -> CameraDevelopSource.CAMERA_JPEG to "active_lens_no_raw"
+        opticalRawSupport == false && !(automaticLogicalCamera && unityConfirmed) ->
+            CameraDevelopSource.CAMERA_JPEG to "active_lens_no_raw"
         observedRawCropRatio != null && fixedRawFieldOfView && observedRawCropRatio in 1f..100f ->
             CameraDevelopSource.RAW_DNG to (if (observedRawCropRatio > 1f) "linear_raw_crop" else "optical_raw")
         !unityConfirmed && fixedRawFieldOfView && confirmedRatio!! in 1f..100f ->

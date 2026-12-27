@@ -66,6 +66,7 @@ internal data class CameraShotSettings(
         })
         put("rawFocalMm", rawFraming.expectedFocalMm?.toDouble() ?: JSONObject.NULL)
         if (rawFraming.strictFocalMatch) put("rawStrictFocal", true)
+        rawFraming.expectedOrientation?.let { put("rawExpectedOrientation", it) }
         shutterEvidence?.let{put("shutterEvidence",it.json())}
     }.toString()
 
@@ -101,6 +102,7 @@ internal data class CameraShotSettings(
                     },
                     if (json.isNull("rawFocalMm")) null else json.getDouble("rawFocalMm").toFloat(),
                     json.optBoolean("rawStrictFocal", false),
+                    if (json.isNull("rawExpectedOrientation")) null else json.getInt("rawExpectedOrientation"),
                 ) else CameraRawFraming(),
                 json.optJSONObject("shutterEvidence")?.let(CameraShutterEvidence::read),
             ).also { require(outputPreset == null || outputPreset.outputFrame() == it.frame) }

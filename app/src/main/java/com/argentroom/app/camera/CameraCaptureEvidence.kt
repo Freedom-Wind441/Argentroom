@@ -138,8 +138,9 @@ internal data class CaptureSourceHeader(
     companion object{
         fun read(file:File,input:CaptureActualInput):CaptureSourceHeader{
             val exif=runCatching{ExifInterface(file)}.getOrNull()
-            val f=exif?.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH,Double.NaN)?.toFloat()
-                ?.takeIf{it.isFinite()&&it in .01f..10000f}
+            val f=if(input==CaptureActualInput.DNG) CameraDngMetadata.read(file).focalMm else
+                exif?.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH,Double.NaN)?.toFloat()
+                    ?.takeIf{it.isFinite()&&it in .01f..10000f}
             val eq=exif?.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,0)
                 ?.takeIf{it in 1..1200}
             return CaptureSourceHeader(if(input==CaptureActualInput.JPEG)encodedImageExtent(file)else null,f,eq)

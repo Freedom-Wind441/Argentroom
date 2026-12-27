@@ -104,7 +104,8 @@ internal object SpCameraIntake {
         private val useRawDevelop: Boolean,
         private val privateShot: Boolean,
     ) : ImageCapture.OnImageSavedCallback {
-        private val pair = SpCameraCaptureResult(expectsDng = raw, useDng = raw && useRawDevelop)
+        private val pair = SpCameraCaptureResult(expectsDng = raw, useDng = raw && useRawDevelop,
+            requireRaw = recipe.shotSettings?.shutterEvidence?.let { it.requestedRaw && !it.quickJpeg } == true)
         private var timeout: Job? = null
 
         @MainThread
@@ -147,7 +148,8 @@ internal object SpCameraIntake {
             val prior = pair.input
             if (prior != null) {
                 when {
-                    (prior == Input.FAILED || (prior == Input.RETAIN_RAW_ONLY && format == SavedImage.JPEG)) && file.length() > 0L -> {
+                    (prior == Input.FAILED || (prior == Input.RETAIN_RAW_ONLY && format == SavedImage.JPEG) ||
+                        (prior == Input.RETAIN_JPEG_ONLY && format == SavedImage.DNG)) && file.length() > 0L -> {
                         // A valid original arrived after timeout/failure: salvage privately
                         // instead of deleting the user's only surviving file, never double-publishing.
                         SpCameraDevelop.retainLateOriginal(app, target, recipe, format == SavedImage.DNG)
@@ -188,6 +190,12 @@ internal object SpCameraIntake {
                         if (SpCameraDevelop.retainRawOnly(app, target, recipe) != null) {
                             mutable.update { it.retained(token) }
                         }
+                        return
+                    }
+                    Input.RETAIN_JPEG_ONLY -> {
+                        mutable.update { it.filing(token) }
+                        if (SpCameraDevelop.retainJpegOnly(app,target,recipe)!=null)
+                            mutable.update { it.retained(token,rawUnavailable=true) }
                         return
                     }
                     Input.JPEG -> {

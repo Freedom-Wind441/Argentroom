@@ -31,6 +31,8 @@ internal data class SpDriveState(
     val started: Boolean = false,
     val processPercent: Int? = null,
     val shotId: Long? = null,
+    /** Explicit RAW request could not deliver a usable DNG. */
+    val rawUnavailable: Boolean = false,
 ) {
     val busy: Boolean
         get() = phase == SpDrivePhase.ARMING || phase == SpDrivePhase.EXPOSING ||
@@ -50,8 +52,8 @@ internal data class SpDriveState(
     fun filing(token: Long): SpDriveState =
         if (serial != token || !busy) this else copy(phase = SpDrivePhase.FILING)
 
-    fun retained(token: Long): SpDriveState =
-        if (serial == token && phase == SpDrivePhase.FILING) copy(phase = SpDrivePhase.RETAINED) else this
+    fun retained(token: Long, rawUnavailable: Boolean = false): SpDriveState =
+        if (serial == token && phase == SpDrivePhase.FILING) copy(phase = SpDrivePhase.RETAINED,rawUnavailable=rawUnavailable) else this
 
     fun finish(token: Long, id: Long?): SpDriveState =
         if (serial != token || !busy) this

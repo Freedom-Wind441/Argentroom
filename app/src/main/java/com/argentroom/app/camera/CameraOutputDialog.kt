@@ -82,7 +82,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
     var draft by remember(current) { mutableStateOf(current ?: CameraOutputPreset()) }
     var limit by remember(pixelLimit) { mutableStateOf(pixelLimit) }
     var maxReadoutDraft by remember(selectedMaxRaw) { mutableStateOf(selectedMaxRaw) }
+    var sensorExplicit by remember { mutableStateOf(false) }
     val selectedReadout = maxReadoutDraft?.takeIf { it in maxRawChoices }
+        ?: if(!sensorExplicit&&limit==CameraPixelLimit.MAX&&pixelLimit!=CameraPixelLimit.MAX)
+            maxRawChoices.maxByOrNull{it.pixels} else null
     val effectiveAvailable = selectedReadout?.let { cameraCropPixels(it.width,it.height,rawCropFactor,squareCapture) } ?: availablePixels
     val reduce = LocalSpReduceMotion.current
     var naming by rememberSaveable { mutableStateOf(false) }
@@ -172,10 +175,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     if (maxRawMixedChoices.isNotEmpty()) Text(stringResource(R.string.camera_max_raw_remosaic_note),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = selectedReadout == null, onClick = { maxReadoutDraft = null },
+                        FilterChip(selected = selectedReadout == null, onClick = { maxReadoutDraft = null; sensorExplicit=true },
                             label = { Text(stringResource(R.string.camera_max_raw_normal)) })
                         for (choice in maxRawChoices) FilterChip(
-                            selected = selectedReadout == choice, onClick = { maxReadoutDraft = choice },
+                            selected = selectedReadout == choice, onClick = { maxReadoutDraft = choice; sensorExplicit=true },
                             label = { Text("${choice.width} × ${choice.height} · ${choice.pixels / 1_000_000} MP") },
                         )
                     }
@@ -277,10 +280,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     EnhancedSlider(stringResource(R.string.camera_output_headroom), ev, 0f..8f,
                         { draft = draft.copy(headroomEv = it) }, step = 0f, decimals = 2, default = 4f)
                 }
-                StudioQuietButton(onClick = { onMaxRawChange?.invoke(selectedReadout); onApply(null, limit) }) { Text(stringResource(R.string.camera_output_inherit)) }
+                StudioQuietButton(onClick = { onApply(null, limit); if(sensorExplicit) onMaxRawChange?.invoke(selectedReadout) }) { Text(stringResource(R.string.camera_output_inherit)) }
             }
         },
-        confirmButton = { StudioButton(onClick = { onMaxRawChange?.invoke(selectedReadout); onApply(draft, limit) }, enabled = draft.valid()) {
+        confirmButton = { StudioButton(onClick = { onApply(draft, limit); if(sensorExplicit) onMaxRawChange?.invoke(selectedReadout) }, enabled = draft.valid()) {
             Text(stringResource(R.string.camera_output_apply))
         } },
         dismissButton = { StudioQuietButton(onClick = onDismiss) { Text(stringResource(R.string.editor_cancel)) } },

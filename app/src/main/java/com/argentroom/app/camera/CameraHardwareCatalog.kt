@@ -30,7 +30,20 @@ internal data class CameraHardwareLens(
     val maximumReadout: MaximumReadout? = null,
     /** Exact match to the default logical camera optics, not a focal-length guess. */
     val mainMatch: Boolean = false,
+    val reportsRawCapability: Boolean? = null,
+    val rawStreamMapReadable: Boolean = false,
+    /** All focal lengths the public camera actually advertises. */
+    val focalChoicesMm: List<Float> = emptyList(),
+    val sensorDiagonalMm: Double? = null,
 ) {
+    /** Lack of a physical capability alone is not a contradiction to an
+     * actually bound logical RAW+JPEG capture. A listed stream is evidence of
+     * a candidate; absent/unreadable metadata is explicitly unknown. */
+    val opticalRawSupport: Boolean? get() = when {
+        rawSizes.isNotEmpty() -> true
+        rawStreamMapReadable && reportsRawCapability == false -> false
+        else -> null
+    }
     val largestRaw: Long get() = rawSizes.maxOfOrNull { it.width.toLong() * it.height } ?: 0
     val largestJpeg: Long get() = jpegSizes.maxOfOrNull { it.width.toLong() * it.height } ?: 0
 
@@ -52,15 +65,21 @@ internal fun cameraHardwareCatalog(context: Context, provider: ProcessCameraProv
 
     fun make(logicalId: String, physicalId: String?, c: CameraCharacteristics, front: Boolean): CameraHardwareLens {
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        fun ordinary(format: Int): List<Size> = buildList {
-            addAll(runCatching { map?.getOutputSizes(format)?.toList().orEmpty() }.getOrDefault(emptyList()))
-            addAll(runCatching { map?.getHighResolutionOutputSizes(format)?.toList().orEmpty() }.getOrDefault(emptyList()))
-        }.filter { it.width > 0 && it.height > 0 }.distinct()
-        val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+        fun ordinary(format: Int): Pair<List<Size>,Boolean> {
+            val base=runCatching { checkNotNull(map).getOutputSizes(format)?.toList().orEmpty() }
+            val high=runCatching { checkNotNull(map).getHighResolutionOutputSizes(format)?.toList().orEmpty() }
+            return (base.getOrDefault(emptyList())+high.getOrDefault(emptyList()))
+                .filter { it.width > 0 && it.height > 0 }.distinct() to (base.isSuccess&&high.isSuccess)
+        }
+        val ordinaryRaw=ordinary(ImageFormat.RAW_SENSOR)
+        val focals=c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.toList().orEmpty()
+            .filter{it.isFinite()&&it>0f}.distinct().sorted()
+        val focal = focals.firstOrNull()
         val sensor = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        val mm = if (focal != null && sensor != null && focal > 0f && sensor.width > 0f && sensor.height > 0f)
-            (focal * hypot(36.0, 24.0) / hypot(sensor.width.toDouble(), sensor.height.toDouble()))
-                .takeIf { it.isFinite() && it in 1.0..1200.0 }?.roundToInt() else null
+        val diagonal=sensor?.takeIf{it.width>0f&&it.height>0f}
+            ?.let{hypot(it.width.toDouble(),it.height.toDouble())}
+        val mm = if (focal!=null&&diagonal!=null)
+            (focal * hypot(36.0,24.0)/diagonal).takeIf{it.isFinite()&&it in 1.0..1200.0}?.roundToInt() else null
         val maxRaw = if (Build.VERSION.SDK_INT >= 31 &&
             c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(
                 CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR) == true
@@ -77,10 +96,16 @@ internal fun cameraHardwareCatalog(context: Context, provider: ProcessCameraProv
             id = if (physicalId == null) "camera:$logicalId" else "camera:$logicalId/physical:$physicalId",
             logicalId = logicalId, physicalId = physicalId, front = front, equivalentMm = mm,
             actualFocalMm = focal?.takeIf { it.isFinite() && it > 0f },
-            rawSizes = if (c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(
-                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true) ordinary(ImageFormat.RAW_SENSOR)
-                else emptyList(),
-            jpegSizes = ordinary(ImageFormat.JPEG),
+            // The physical capability list and stream map are not always
+            // equivalent on logical multi-camera HALs. Keep the stream sizes
+            // as candidates, never as proof that CameraX can bind a RAW.
+            // The actual saved native DNG is still checked before development.
+            rawSizes = ordinaryRaw.first,
+            jpegSizes = ordinary(ImageFormat.JPEG).first,
+            reportsRawCapability = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW),
+            rawStreamMapReadable = ordinaryRaw.second,
+            focalChoicesMm=focals,sensorDiagonalMm=diagonal,
             maximumModeRaw = maxRaw,
             maximumReadout = if (Build.VERSION.SDK_INT >= 31 && maxRaw != null) {
                 maximumReadout(c, maxRaw)
@@ -132,12 +157,14 @@ internal fun cameraFixedRawGeometry(context: Context, provider: ProcessCameraPro
     fun sizes(ordinary: List<Size>): List<Pair<Int, Int>> =
         ordinary.filter { it.width in 1..32768 && it.height in 1..32768 }
             .map { it.width to it.height }.distinct().take(64)
+    if (explicit != null && explicit.focalChoicesMm.size>1) return@runCatching null
     if (explicit != null) return@runCatching sizes(explicit.rawSizes).takeIf { it.isNotEmpty() }
         ?.let { it to explicit.actualFocalMm }
     val id = Camera2CameraInfo.from(provider.getCameraInfo(selector)).cameraId
     val c = context.getSystemService(CameraManager::class.java)?.getCameraCharacteristics(id)
         ?: return@runCatching null
     if (Build.VERSION.SDK_INT >= 28 && c.physicalCameraIds.isNotEmpty()) return@runCatching null
+    if ((c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.size?:0)>1) return@runCatching null
     val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return@runCatching null
     val ordinary = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty() +
         runCatching { map.getHighResolutionOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty() }
@@ -223,18 +250,23 @@ internal fun resolveActiveCameraOptics(
     val byId = observation.physicalId?.let { id ->
         choices.singleOrNull { it.physicalId == id || (it.physicalId == null && it.logicalId == id) }
     }
-    if (byId != null) {
-        val focal = observation.focalMm
-        // An observed active physical ID and contradictory focal metadata do
-        // not prove a safe RAW crop. The caller uses the JPEG in that case.
-        if (focal != null && byId.actualFocalMm != null &&
-            kotlin.math.abs(focal - byId.actualFocalMm) > maxOf(.1f, byId.actualFocalMm * .05f)) return null
-        return byId
+    fun CameraHardwareLens.withObservedFocal(focal:Float?):CameraHardwareLens? {
+        if(focal==null)return takeIf{focalChoicesMm.size<=1}
+        if(!focal.isFinite()||focal<=0f)return null
+        val candidates=focalChoicesMm.ifEmpty{listOfNotNull(actualFocalMm)}
+        // Only a public, listed focal or its normal reporting tolerance is
+        // accepted. Never invent a continuous optical zoom range or switch
+        // between unrelated physical sensors using focal length alone.
+        if(candidates.isEmpty()||candidates.none{kotlin.math.abs(it-focal)<=maxOf(.1f,it*.05f)}) return null
+        if(candidates.size==1)return this
+        val observedEquivalent=sensorDiagonalMm?.let{(focal*hypot(36.0,24.0)/it)}
+            ?.takeIf{it.isFinite()&&it in 1.0..1200.0}?.roundToInt()
+        return copy(actualFocalMm=focal,equivalentMm=observedEquivalent?:equivalentMm)
     }
+    if (byId != null) return byId.withObservedFocal(observation.focalMm)
     val focal = observation.focalMm ?: return null
-    return choices.singleOrNull {
-        it.actualFocalMm?.let { known -> kotlin.math.abs(known - focal) <= maxOf(.1f, known * .05f) } == true
-    }
+    return choices.mapNotNull{it.withObservedFocal(focal)}.singleOrNull()
+
 }
 
 internal fun CameraHardwareLens.rawGeometry(): Pair<List<Pair<Int, Int>>, Float?>? =
