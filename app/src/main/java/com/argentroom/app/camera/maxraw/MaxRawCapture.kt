@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app.camera.maxraw
+
+import android.annotation.SuppressLint
+import android.annotation.TargetApi
+import android.graphics.ImageFormat
+import android.hardware.camera2.*
+import android.hardware.camera2.CameraCharacteristics as C
+import android.hardware.camera2.CameraMetadata as M
+import android.hardware.camera2.CaptureRequest as Q
+import android.hardware.camera2.CaptureResult as R
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.StreamConfigurationMap
+import android.media.Image
+import android.media.ImageReader
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.system.Os
+import android.system.OsConstants
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+
+/** Public back camera at its native 1x only. No physical streams or CameraX ownership here. */
+@TargetApi(31)
+internal object MaxRawCapture {
+    data class Catalog(
+        val ordinary: List<RawSize>,
+        val maximum: List<RawSize>,
+        val choices: List<RawSize>,
+        val reason: String?,
+    )
+    data class Request(
+        val cameraId: String,
+        val size: RawSize,
+        val destination: File, // fresh DNG in an existing private directory
+        val exifOrientation: Int,
+        val reservedBytes: Long,
+        val confirmedZoom: Float,
+        val expectedFocalMm: Float,
+        val expectedActiveId: String? = null, // required for a logical camera
+    )
+    data class Outcome(val saved: File?, val reason: String?, val size: RawSize, val recoverablePart: File?)
+    fun interface Handle { fun cancel() }
+
+    private val occupied = AtomicBoolean()
+    private const val RAW = ImageFormat.RAW_SENSOR
+    private const val MAX = M.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+    private const val DEFAULT = M.SENSOR_PIXEL_MODE_DEFAULT
+
+    private fun sizes(map: StreamConfigurationMap?): List<RawSize> = buildList {
+        map?.getOutputSizes(RAW)?.forEach { add(RawSize(it.width, it.height)) }
+        runCatching { map?.getHighResolutionOutputSizes(RAW) }.getOrNull()
+            ?.forEach { add(RawSize(it.width, it.height)) }
+    }.distinct()
+
+    private fun meterSize(map: StreamConfigurationMap?) =
+        map?.getOutputSizes(ImageFormat.YUV_420_888)?.filter {
+            it.width in 320..1280 && it.height in 240..720
+        }?.minByOrNull { abs(it.width * it.height - 640 * 480) }
+
+    private fun inspect(c: C): Catalog {
+        val normal = c.get(C.SCALER_STREAM_CONFIGURATION_MAP)
+        val ordinary = sizes(normal)
+        val maximum = sizes(c.get(C.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION))
+        val options = rawChoices(ordinary, maximum)
+        val caps = c.get(C.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+        val group = c.get(C.SENSOR_INFO_BINNING_FACTOR)
+        val reason = when {
+            c.get(C.LENS_FACING) != M.LENS_FACING_BACK -> "back_only"
+            M.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps -> "no_raw"
+            M.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR !in caps -> "no_uhr"
+            maximum.isEmpty() -> "no_max_raw"
+            options.isEmpty() -> "no_gain"
+            M.REQUEST_AVAILABLE_CAPABILITIES_REMOSAIC_REPROCESSING in caps ||
+                (group != null && (group.width != 1 || group.height != 1)) -> "grouped_cfa"
+            c.get(C.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) !in setOf(
+                M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB, M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG,
+                M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GBRG, M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR
+            ) -> "unsupported_cfa"
+            Q.SENSOR_PIXEL_MODE !in c.availableCaptureRequestKeys ||
+                R.SENSOR_PIXEL_MODE !in c.availableCaptureResultKeys -> "no_pixel_mode"
+            meterSize(normal) == null -> "no_meter"
+            else -> null
+        }
+        return Catalog(ordinary, maximum, if (reason == null) options else emptyList(), reason)
+    }
+
+    fun probe(manager: CameraManager, id: String): Catalog {
+        fun unavailable(why: String) = Catalog(emptyList(), emptyList(), emptyList(), why)
+        if (Build.VERSION.SDK_INT < 31) return unavailable("api")
+        return try {
+            if (id !in manager.cameraIdList) unavailable("not_public")
+            else inspect(manager.getCameraCharacteristics(id))
+        } catch (e: Exception) { unavailable("probe_" + e.javaClass.simpleName) }
+    }
+
+    /** Call after CLOSED, in foreground with CAMERA permission and a memory lease.
+     * Null means rejected synchronously. Otherwise onFinished is the only rebind fence.
+     * onStalled is diagnostic only, never rebind from it. Both callbacks on main. */
+    fun start(
+        manager: CameraManager, request: Request,
+        onStalled: (String) -> Unit,
+        onFinished: (Outcome) -> Unit,
+    ): Handle? {
+        if (Build.VERSION.SDK_INT < 31 || !occupied.compareAndSet(false, true)) return null
+        return try {
+            Run(manager, request, onStalled, onFinished).also { it.launch() }
+        } catch (e: Exception) { occupied.set(false); null }
+    }
+
+    private class Run(
+        val manager: CameraManager, val spec: Request,
+        val stalled: (String) -> Unit, val finished: (Outcome) -> Unit,
+    ) : Handle {
+        val main = Handler(Looper.getMainLooper())
+        val thread = HandlerThread("ArgentMaxRaw")
+        lateinit var lane: Handler
+        val executor = Executor { task -> lane.post(task) }
+        val gate = RawBarrier()
+        val cancelled = AtomicBoolean()
+        lateinit var chars: C
+        var camera: CameraDevice? = null
+        var session: CameraCaptureSession? = null
+        var raw: ImageReader? = null
+        var meter: ImageReader? = null
+        var image: Image? = null
+        var result: TotalCaptureResult? = null
+        var shooting = false
+        var saved: File? = null
+        @Volatile var recoverable: File? = null
+        var failure: String? = null
+        var deadline = 0
+        val tag = Any()
+        var afMode = M.CONTROL_AF_MODE_OFF
+        var logical = false
+
+        fun launch() {
+            thread.start()
+            lane = Handler(thread.looper)
+            lane.post { guarded { open() } }
+        }
+        override fun cancel() {
+            cancelled.set(true)
+            lane.post { stop("cancelled") }
+        }
+        private inline fun guarded(block: () -> Unit) {
+            if (gate.stopping) return
+            if (cancelled.get()) return stop("cancelled")
+            try { block() } catch (e: Exception) { stop(e.javaClass.simpleName) }
+            catch (_: OutOfMemoryError) { stop("memory") }
+        }
+        private fun watch(name: String, ms: Long) {
+            val token = ++deadline
+            lane.postDelayed({
+                if (token == deadline && !gate.delivered) {
+                    if (!gate.stopping) stop("timeout_$name")
+                    if (!gate.delivered) main.post { stalled(name) }
+                }
+            }, ms)
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun open() {
+            if (!rawFramingAllowed(spec.confirmedZoom, spec.expectedFocalMm, spec.exifOrientation)) return stop("framing")
+            if (spec.cameraId !in manager.cameraIdList) return stop("not_public")
+            chars = manager.getCameraCharacteristics(spec.cameraId)
+            val catalog = inspect(chars)
+            if (spec.size !in catalog.choices) return stop(catalog.reason ?: "size")
+            logical = M.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA in
+                (chars.get(C.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf())
+            if (logical && spec.expectedActiveId !in chars.physicalCameraIds) return stop("active_id")
+            if (spec.reservedBytes < spec.size.reserveBytes) return stop("budget")
+            if (!spec.destination.isAbsolute || !spec.destination.name.endsWith(".dng", true)) return stop("path")
+            val dir = spec.destination.parentFile
+            if (dir == null || !dir.isDirectory || dir.usableSpace < spec.size.diskBytes ||
+                spec.destination.exists()) return stop("storage")
+            val af = chars.get(C.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+            afMode = when {
+                M.CONTROL_AF_MODE_AUTO in af -> M.CONTROL_AF_MODE_AUTO
+                M.CONTROL_AF_MODE_CONTINUOUS_PICTURE in af -> M.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                chars.get(C.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f -> M.CONTROL_AF_MODE_OFF
+                else -> return stop("af")
+            }
+            watch("open", 4000)
+            gate.beginOpen()
+            try { manager.openCamera(spec.cameraId, executor, deviceEvents) }
+            catch (e: Exception) { gate.rejected(); stop(e.javaClass.simpleName) }
+            catch (_: OutOfMemoryError) { gate.rejected(); stop("open_memory") }
+        }
+
+        private val deviceEvents = object : CameraDevice.StateCallback() {
+            override fun onOpened(d: CameraDevice) {
+                gate.connected()
+                camera = d
+                if (gate.stopping) d.close() else guarded { configure(d) }
+            }
+            override fun onDisconnected(d: CameraDevice) = lost(d, "disconnect")
+            override fun onError(d: CameraDevice, error: Int) = lost(d, "device_$error")
+            override fun onClosed(d: CameraDevice) {
+                camera = null
+                gate.closed()
+                stop("closed")
+            }
+        }
+        private fun lost(d: CameraDevice, why: String) {
+            camera = d
+            gate.connected()
+            stop(why)
+        }
+        private fun configure(d: CameraDevice) {
+            watch("configure", 4000)
+            val y = requireNotNull(meterSize(chars.get(C.SCALER_STREAM_CONFIGURATION_MAP)))
+            val a = ImageReader.newInstance(y.width, y.height, ImageFormat.YUV_420_888, 2)
+            meter = a
+            a.setOnImageAvailableListener({ r -> guarded { r.acquireLatestImage()?.close() } }, lane)
+            val b = ImageReader.newInstance(spec.size.width, spec.size.height, RAW, 1)
+            raw = b
+            b.setOnImageAvailableListener({ r -> guarded {
+                if (image == null) {
+                    image = r.acquireNextImage()
+                    pair()
+                }
+            } }, lane)
+            val outputs = listOf(
+                OutputConfiguration(a.surface).apply { addSensorPixelModeUsed(DEFAULT) },
+                OutputConfiguration(b.surface).apply { addSensorPixelModeUsed(MAX) },
+            )
+            val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        if (gate.stopping) { s.close(); return }
+                        session = s
+                        guarded { focus(s) }
+                    }
+                    override fun onConfigureFailed(s: CameraCaptureSession) { stop("configuration") }
+                })
+            val supported = try { d.isSessionConfigurationSupported(config) }
+                catch (_: UnsupportedOperationException) { true } // attempt the documented YUV+RAW pair
+            if (!supported) return stop("combination")
+            d.createCaptureSession(config)
+        }
+
+        private fun request(still: Boolean, trigger: Boolean = false): Q {
+            val d = requireNotNull(camera)
+            return d.createCaptureRequest(if (still) CameraDevice.TEMPLATE_STILL_CAPTURE
+                else CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(requireNotNull(if (still) raw else meter).surface)
+                set(Q.SENSOR_PIXEL_MODE, if (still) MAX else DEFAULT)
+                set(Q.CONTROL_MODE, M.CONTROL_MODE_AUTO)
+                set(Q.CONTROL_AE_MODE, M.CONTROL_AE_MODE_ON)
+                set(Q.CONTROL_AF_MODE, afMode)
+                if (trigger) set(Q.CONTROL_AF_TRIGGER, M.CONTROL_AF_TRIGGER_START)
+                if (Q.CONTROL_ZOOM_RATIO in chars.availableCaptureRequestKeys) set(Q.CONTROL_ZOOM_RATIO, 1f)
+                if (still) {
+                    setTag(tag)
+                    if (Q.CONTROL_ENABLE_ZSL in chars.availableCaptureRequestKeys) set(Q.CONTROL_ENABLE_ZSL, false)
+                }
+            }.build()
+        }
+        private fun focus(s: CameraCaptureSession) {
+            watch("3a", 3500)
+            s.setRepeatingRequest(request(false), captures, lane)
+            if (afMode != M.CONTROL_AF_MODE_OFF) s.capture(request(false, true), captures, lane)
+        }
+        private fun optics(r: R): Boolean {
+            val focal = r.get(R.LENS_FOCAL_LENGTH) ?: return false
+            return abs(focal - spec.expectedFocalMm) < 0.05f &&
+                (!logical || r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) == spec.expectedActiveId) &&
+                (r.get(R.CONTROL_ZOOM_RATIO) ?: 1f) == 1f
+        }
+        private val captures = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(s: CameraCaptureSession, q: Q, r: TotalCaptureResult) = guarded {
+                if (q.tag === tag) {
+                    result = r
+                    pair()
+                } else if (!shooting) {
+                    val af = r.get(R.CONTROL_AF_STATE)
+                    val ae = r.get(R.CONTROL_AE_STATE)
+                    if ((afMode == M.CONTROL_AF_MODE_OFF || af == M.CONTROL_AF_STATE_FOCUSED_LOCKED) &&
+                        (ae == M.CONTROL_AE_STATE_CONVERGED || ae == M.CONTROL_AE_STATE_LOCKED)) {
+                        if (!optics(r)) return@guarded stop("meter_optics")
+                        shooting = true
+                        watch("pair", 12000)
+                        s.stopRepeating()
+                        s.capture(request(true), this, lane)
+                    }
+                }
+            }
+            override fun onCaptureBufferLost(s: CameraCaptureSession, q: Q, target: android.view.Surface, n: Long) {
+                if (q.tag === tag) stop("buffer_lost")
+            }
+            override fun onCaptureFailed(s: CameraCaptureSession, q: Q, f: CaptureFailure) {
+                if (q.tag === tag || !shooting) stop("capture_" + f.reason)
+            }
+        }
+
+        private fun pair() {
+            val i = image ?: return
+            val r = result ?: return
+            if (i.format != RAW || i.width != spec.size.width || i.height != spec.size.height ||
+                !rawMatches(i.timestamp, r.get(R.SENSOR_TIMESTAMP), r.get(R.SENSOR_PIXEL_MODE) == MAX, optics(r)))
+                return stop("frame_mismatch")
+            val writer = Thread({
+                var out: File? = null
+                var error: String? = null
+                try { out = writeDng(i, r) }
+                catch (e: Exception) { error = "write_" + e.javaClass.simpleName }
+                catch (_: OutOfMemoryError) { error = "write_memory" }
+                finally {
+                    runCatching { i.close() }
+                    lane.post {
+                        saved = out
+                        failure = error
+                        gate.written()
+                        complete()
+                    }
+                }
+            }, "ArgentDng")
+            gate.write()
+            image = null
+            try { writer.start() }
+            catch (e: Throwable) {
+                gate.written()
+                image = i
+                return stop("writer_start")
+            }
+            watch("write_or_close", 15000)
+            release()
+        }
+
+        private fun writeDng(i: Image, r: TotalCaptureResult): File {
+            val dst = spec.destination
+            val tmp = File.createTempFile("maxraw-", ".part", requireNotNull(dst.parentFile))
+            var completeFile = false
+            try {
+                FileOutputStream(tmp).use { stream ->
+                    DngCreator(chars, r).use { creator ->
+                        creator.setOrientation(spec.exifOrientation)
+                        creator.writeImage(stream, i)
+                    }
+                    stream.fd.sync()
+                }
+                check(tmp.length() >= spec.size.pixels * 2)
+                completeFile = true
+                recoverable = tmp
+                Os.link(tmp.absolutePath, dst.absolutePath) // private filesystem, atomic no-replace
+                recoverable = null
+                runCatching {
+                    val fd = Os.open(requireNotNull(dst.parent), OsConstants.O_RDONLY, 0)
+                    try { Os.fsync(fd) } finally { Os.close(fd) }
+                    tmp.delete()
+                }
+                return dst
+            } finally {
+                if (!completeFile) tmp.delete()
+            }
+        }
+        private fun stop(why: String) {
+            if (gate.delivered) return
+            if (!gate.writing && saved == null && failure == null) failure = why
+            gate.stop()
+            release()
+            if (!gate.delivered && !gate.writing) watch("close", 5000)
+        }
+        private fun release() {
+            runCatching { image?.close() }
+            image = null
+            runCatching { session?.close() }
+            session = null
+            runCatching { camera?.close() }
+            runCatching { meter?.close() }
+            meter = null
+            complete()
+        }
+        private fun complete() {
+            if (!gate.takeCompletion()) return
+            ++deadline
+            runCatching { raw?.close() }
+            raw = null
+            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else null, spec.size, recoverable)
+            thread.quitSafely()
+            main.post {
+                occupied.set(false)
+                finished(outcome)
+            }
+        }
+    }
+}

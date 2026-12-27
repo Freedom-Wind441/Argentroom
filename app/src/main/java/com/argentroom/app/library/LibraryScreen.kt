@@ -330,7 +330,7 @@ internal fun LibraryScreen(
         )
         else -> Column(Modifier.fillMaxSize()) {
             LibraryFindBar(query, onQueryChange)
-            val shown = remember(state.entries, query) { applyLibraryQuery(state.entries, query) }
+            val shown = remember(state.entries, query.sort, query.descending, query.filter, query.text) { applyLibraryQuery(state.entries, query) }
             if (shown.isEmpty()) {
                 LibraryMessage(
                     title = stringResource(R.string.library_no_match_title),

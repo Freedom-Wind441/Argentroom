@@ -376,6 +376,7 @@ data class EditorParams(
     val display: DisplayUiParams,
     val cameraDiffusion: DiffusionUiParams,
     val printDiffusion: DiffusionUiParams,
+    val cameraJpegBaseOnly: Boolean = false,
 )
 
 /** A [ParamsState] property stored as one field of an immutable group held in [MutableState]. */

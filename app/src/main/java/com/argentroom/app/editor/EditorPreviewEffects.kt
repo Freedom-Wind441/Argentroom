@@ -2,7 +2,7 @@
  * Argentroom for Android — the editor's preview render effects. GPLv3.
  * Film modeling powered by spektrafilm.
  *
- * Moved verbatim out of EditorScreen (#273): the draft pass, AI skin activation, the settle
+ * Moved verbatim out of EditorScreen (#273): the draft pass, the settle
  * pass, the GPU LUT feed, the render trigger and the idle full-resolution pre-render, in the
  * same order. Reads of the render snapshot stay in this scope so they do not invalidate the
  * surrounding editor chrome. Effects retain the live state holders used by their workers.
@@ -30,16 +30,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.argentroom.app.masks.hasSemantic
 import com.argentroom.engine.SpektraEngine
 import com.argentroom.engine.SpektraParams
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-/** Wait before finding skin again after its preview decode was superseded by a decode edit. */
-private const val SKIN_RETRY_MS = 250L
 
 @Composable
 internal fun EditorPreviewEffects(
@@ -104,20 +99,23 @@ internal fun EditorPreviewEffects(
         // preview is a "full" reprint (MobileEngine spk_reprint "full"). Drafts have a
         // separate policy; C06 skipped both here and lost the CineStill halo until zoom.
         val params = state.toParams()
+        val renderParams = if (toolVm.current.cropOpen) {
+            params.withoutCrop().copy(camera = params.camera.copy(
+                filmEdge = com.argentroom.engine.FilmEdgeParams(),
+            ))
+        } else params
+        val decodeEdge = cropAwarePreviewSourceEdge(fullEdge, renderParams.io.crop, renderParams.io.cropSize)
         return GradeCache.Key(
-            engineParams = if (toolVm.current.cropOpen) {
-                params.withoutCrop().copy(camera = params.camera.copy(
-                    filmEdge = com.argentroom.engine.FilmEdgeParams(),
-                ))
-            } else params,
+            engineParams = renderParams,
             decode = GradeCache.DecodeKey(
                 uri = sourceUri?.toString(), kind = sourceKind.name,
                 whiteBalance = state.rawWhiteBalance, temperature = state.rawTemperature,
                 tint = state.rawTint, creativeTemp = state.creativeWbTemp,
                 creativeTint = state.creativeWbTint, filmBalance = filmBalance,
-                rotationDegrees = rotation.degrees, maxEdge = fullEdge,
+                rotationDegrees = rotation.degrees, maxEdge = decodeEdge,
                 hotPixels = state.rawHotPixels, chromaNoise = state.rawChromaNoise,
                 straightenDegrees = state.straightenDegrees,
+                jpegBaseOnly = state.cameraJpegBaseOnly,
             ),
         )
     }
@@ -161,36 +159,6 @@ internal fun EditorPreviewEffects(
                 engineState = engineState,
                 previewState = previewState,
             )
-        }
-    }
-
-    // AI skin masks (SkinFields.kt): bind renders to this photo's skin, and find it once a skin
-    // mask exists. Activation runs in composition so no render of a new photo sees the old field.
-    val skinKey = SkinSourceKey(sourceUri?.toString(), sourceKind.name, rotation.degrees, state.straightenDegrees)
-    // Keyed side effect run once per key in composition; returns the key so remember
-    // holds a value rather than Unit (lint RememberReturnType).
-    remember(skinKey) { SkinFields.activate(skinKey); skinKey }
-    val needsSkin = state.localAdjustments.any { it.mask.hasSemantic }
-    LaunchedEffect(skinKey, needsSkin, sourceRenderAllowed, SkinFields.retryToken) {
-        if (!needsSkin || !sourceRenderAllowed) return@LaunchedEffect
-        // A decode edit (WB, creative temp, ...) supersedes the preview decode this borrows and
-        // cancels the load without cancelling us: try again, still for the same photo.
-        while (true) {
-            val fresh = try {
-                SkinFields.ensure(ctx, skinKey, dispatchers) {
-                    loadSourceCachedForPreview(state.previewMaxSize.coerceAtLeast(256)).use { lease ->
-                        withContext(dispatchers.default) {
-                            Triple(linearToDisplayArgb(lease.image), lease.image.width, lease.image.height)
-                        }
-                    }
-                }
-            } catch (c: CancellationException) {
-                if (!isActive) throw c
-                delay(SKIN_RETRY_MS)
-                continue
-            }
-            if (fresh) previewTick++
-            break
         }
     }
 

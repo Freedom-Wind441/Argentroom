@@ -722,7 +722,7 @@ class EngineBoundaryInstrumentation : Instrumentation() {
         putBool("extended_dynamic_range", print.extendedDynamicRange)
         putI32("digital_intermediate_route", 0)
         putBool("digital_intermediate_blue_compensation", io.digitalIntermediateBlueCompensation)
-        putI32("reserved_tail_pad2", 0)
+        putBool("overscan_preserve_composition", filmEdge.preserveComposition)
     }
 
     /**

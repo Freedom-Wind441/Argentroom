@@ -460,4 +460,34 @@ class LibraryViewModelTest {
         model.selectRange(shown, rows[0].documentUri, rows[2].documentUri, emptySet())
         assertEquals(shown.take(3).map { it.documentUri }.toSet(), model.selection.value)
     }
+    @Test fun squareFolderReadsNoAspectMetadataUntilJustifiedViewIsChosen() {
+        LibraryAspectCache.clear()
+        val rows=List(5){entry("aspect-$it.jpg","image/jpeg",100L+it)}
+        var reads=0
+        val model=LibraryViewModel(FakeStore("tree://a"),LibraryLister{ LibraryListing("Roll",rows) },
+            Dispatchers.Unconfined, aspectReader=LibraryAspectReader { reads++; 1.25f })
+        model.setQuery(LibraryQuery(view=LibraryView.SQUARE))
+        model.refresh();idle()
+        assertEquals(0,reads)
+        assertTrue(model.aspects.value.isEmpty())
+        model.setQuery(LibraryQuery(view=LibraryView.JUSTIFIED));idle()
+        assertEquals(5,reads)
+        assertEquals(5,model.aspects.value.size)
+        model.setQuery(LibraryQuery(view=LibraryView.SQUARE));idle()
+        assertTrue(model.aspects.value.isEmpty())
+        LibraryAspectCache.clear()
+    }
+
+    @Test fun aspectCacheKeepsRecentlyUsedEntriesWhenCapacityIsReached() {
+        LibraryAspectCache.clear()
+        val warm=entry("warm.jpg","image/jpeg",1)
+        LibraryAspectCache.put(warm,1.3f)
+        for(i in 0 until 7999) LibraryAspectCache.put(entry("asset-$i.jpg","image/jpeg",2),1.5f)
+        assertEquals(1.3f,LibraryAspectCache.get(warm)!!,1e-6f) // make it most recent
+        LibraryAspectCache.put(entry("new.jpg","image/jpeg",3),2f)
+        assertEquals(1.3f,LibraryAspectCache.get(warm)!!,1e-6f)
+        assertNull(LibraryAspectCache.get(entry("asset-0.jpg","image/jpeg",2)))
+        assertEquals(2f,LibraryAspectCache.get(entry("new.jpg","image/jpeg",3))!!,1e-6f)
+        LibraryAspectCache.clear()
+    }
 }

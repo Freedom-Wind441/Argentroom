@@ -2,6 +2,20 @@
 package com.argentroom.app.camera
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
+import com.argentroom.app.silverphase.spSwapTransition
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,6 +23,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -32,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.argentroom.app.R
+import com.argentroom.app.camera.maxraw.RawSize
 import com.argentroom.app.silverphase.LocalSpReduceMotion
 import com.argentroom.app.silverphase.SpMotion
 import com.argentroom.app.ui.EnhancedSlider
@@ -51,26 +67,83 @@ private val cameraFormats = listOf(
 internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: CameraPixelLimit, availablePixels: Long,
     separatelyAdvertisedRawPixels: Long? = null,
     boundResolution: android.util.Size? = null,
+    maxRawChoices: List<RawSize> = emptyList(),
+    maxRawUnavailableReason: String? = null,
+    selectedMaxRaw: RawSize? = null,
+    rawCropFactor: Float = 1f,
+    squareCapture: Boolean = false,
+    onMaxRawChange: ((RawSize?) -> Unit)? = null,
+    savedSetups: List<CameraSavedSetup> = emptyList(),
+    onSavedSetupsChange: ((List<CameraSavedSetup>) -> Unit)? = null,
     onDismiss: () -> Unit, onApply: (CameraOutputPreset?, CameraPixelLimit) -> Unit) {
     var draft by remember(current) { mutableStateOf(current ?: CameraOutputPreset()) }
     var limit by remember(pixelLimit) { mutableStateOf(pixelLimit) }
+    var maxReadoutDraft by remember(selectedMaxRaw) { mutableStateOf(selectedMaxRaw) }
+    val selectedReadout = maxReadoutDraft?.takeIf { it in maxRawChoices }
+    val effectiveAvailable = selectedReadout?.let { cameraCropPixels(it.width,it.height,rawCropFactor,squareCapture) } ?: availablePixels
     val reduce = LocalSpReduceMotion.current
+    var naming by rememberSaveable { mutableStateOf(false) }
+    var setupName by rememberSaveable { mutableStateOf("") }
+    var chosenSetup by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun edgeChange(value: CameraOutputPreset) {
         draft = if (value.canStamp) value else value.copy(stamp = CameraStamp.NONE)
     }
+    val availableHeight = LocalConfiguration.current.screenHeightDp.dp
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.camera_output_title)) },
         text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+            Column(Modifier.fillMaxWidth().heightIn(max = (availableHeight * .70f).coerceIn(140.dp, 540.dp)).imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(stringResource(R.string.camera_output_next_shot), fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.camera_output_description), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                CameraOutputReceipt(draft, limit, effectiveAvailable)
+                if (onSavedSetupsChange != null) {
+                    Text(stringResource(R.string.camera_output_setups_title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.camera_output_setups_note), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (savedSetups.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (setup in savedSetups) {
+                            FilterChip(
+                                selected = setup.name == chosenSetup && setup.matches(draft, limit),
+                                onClick = {
+                                    chosenSetup = setup.name; draft = setup.preset; limit = setup.pixelLimit
+                                    naming = false
+                                },
+                                label = { Text(setup.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioQuietButton(onClick = {
+                            setupName = chosenSetup.orEmpty(); naming = !naming
+                        }, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.camera_output_save_setup)) }
+                        val existing = chosenSetup?.let { CameraOutputBank.named(savedSetups, it) }
+                        if (existing != null) StudioQuietButton(onClick = {
+                            onSavedSetupsChange(CameraOutputBank.remove(savedSetups, existing.name))
+                            chosenSetup = null; naming = false
+                        }) { Text(stringResource(R.string.camera_output_delete_setup)) }
+                    }
+                    AnimatedVisibility(naming, enter = SpMotion.revealPanel(reduce), exit = SpMotion.hidePanel(reduce)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val existing = CameraOutputBank.named(savedSetups, setupName)
+                            OutlinedTextField(
+                                value = setupName,
+                                onValueChange = { if (it.length <= CameraOutputBank.MAX_NAME_CHARS) setupName = it },
+                                label = { Text(stringResource(R.string.camera_output_setup_name)) },
+                                singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            )
+                            StudioButton(onClick = {
+                                CameraOutputBank.save(savedSetups, setupName, draft, limit, replace = existing != null)
+                                    ?.let { next ->
+                                        onSavedSetupsChange(next)
+                                        chosenSetup = CameraOutputBank.normalizeName(setupName)
+                                        naming = false
+                                    }
+                            }, enabled = CameraOutputBank.canSave(savedSetups, setupName, draft)) {
+                                Text(stringResource(if (existing == null) R.string.camera_output_save_named
+                                    else R.string.camera_output_replace_named))
+                            }
+                        }
                     }
                 }
                 Text(stringResource(R.string.camera_output_pixels), style = MaterialTheme.typography.titleSmall)
@@ -84,8 +157,26 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     Text(stringResource(R.string.camera_independent_sensor_mode, it / 1_000_000),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (onMaxRawChange != null && maxRawChoices.isEmpty() && separatelyAdvertisedRawPixels != null) {
+                    Text(stringResource(if (maxRawUnavailableReason == "grouped_cfa")
+                        R.string.camera_max_raw_grouped else R.string.camera_max_raw_unavailable),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (onMaxRawChange != null && maxRawChoices.isNotEmpty()) {
+                    Text(stringResource(R.string.camera_max_raw_title), style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.camera_max_raw_note), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = selectedReadout == null, onClick = { maxReadoutDraft = null },
+                            label = { Text(stringResource(R.string.camera_max_raw_normal)) })
+                        for (choice in maxRawChoices) FilterChip(
+                            selected = selectedReadout == choice, onClick = { maxReadoutDraft = choice },
+                            label = { Text("${choice.width} × ${choice.height} · ${choice.pixels / 1_000_000} MP") },
+                        )
+                    }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (choice in (CameraPixelLimit.available(availablePixels) + limit).distinct().sortedBy { it.ordinal }) {
+                    for (choice in (CameraPixelLimit.available(effectiveAvailable) + limit).distinct().sortedBy { it.ordinal }) {
                         FilterChip(selected = choice == limit, onClick = { limit = choice },
                             label = { Text(when (choice) {
                                 CameraPixelLimit.MP12 -> "12 MP"
@@ -101,7 +192,10 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                 AnimatedVisibility(draft.filmEdge, enter = SpMotion.revealPanel(reduce), exit = SpMotion.hidePanel(reduce)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(stringResource(R.string.sp_edge_format), style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.camera_output_format_note), style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(if (draft.preserveComposition) R.string.camera_output_fit_note
+                            else R.string.camera_output_format_note), style = MaterialTheme.typography.bodySmall)
+                        CaptureOutputSwitch(stringResource(R.string.camera_output_fit),
+                            draft.preserveComposition) { draft = draft.copy(preserveComposition = it) }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             cameraFormats.forEach { (id, label) ->
                                 FilterChip(selected = id == draft.format, onClick = { edgeChange(draft.copy(format = id)) },
@@ -119,6 +213,11 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                             { draft = draft.copy(leaks = it) }, step = 0f, decimals = 2, default = 0f)
                     }
                 }
+                CaptureOutputSwitch(stringResource(R.string.camera_output_jpeg_hdr), draft.reconstructJpegHdr) {
+                    draft = draft.copy(reconstructJpegHdr = it)
+                }
+                Text(stringResource(R.string.camera_output_jpeg_hdr_note), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(stringResource(R.string.camera_output_stamp_title), style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(CameraStamp.NONE to R.string.frame_caption_none,
@@ -153,14 +252,107 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                     EnhancedSlider(stringResource(R.string.camera_output_headroom), ev, 0f..8f,
                         { draft = draft.copy(headroomEv = it) }, step = 0f, decimals = 2, default = 4f)
                 }
-                StudioQuietButton(onClick = { onApply(null, limit) }) { Text(stringResource(R.string.camera_output_inherit)) }
+                StudioQuietButton(onClick = { onMaxRawChange?.invoke(selectedReadout); onApply(null, limit) }) { Text(stringResource(R.string.camera_output_inherit)) }
             }
         },
-        confirmButton = { StudioButton(onClick = { onApply(draft, limit) }, enabled = draft.valid()) {
+        confirmButton = { StudioButton(onClick = { onMaxRawChange?.invoke(selectedReadout); onApply(draft, limit) }, enabled = draft.valid()) {
             Text(stringResource(R.string.camera_output_apply))
         } },
         dismissButton = { StudioQuietButton(onClick = onDismiss) { Text(stringResource(R.string.editor_cancel)) } },
     )
+}
+
+/**
+ * A settings-only receipt, not a fake rendered preview. The schematic shows the
+ * selected edge treatment; the independent estimate is a route upper bound.
+ */
+@Composable
+private fun CameraOutputReceipt(draft: CameraOutputPreset, limit: CameraPixelLimit, reportedPixels: Long) {
+    val colors = MaterialTheme.colorScheme
+    val reduce = LocalSpReduceMotion.current
+    val edge by animateFloatAsState(if (draft.filmEdge) 1f else 0f,
+        animationSpec = if (reduce) SpMotion.snap() else SpMotion.smooth028(.001f), label = "captureReceiptEdge")
+    val cap = estimatedCapturePixelCeiling(reportedPixels, limit)
+    val locale = LocalConfiguration.current.locales[0]
+    val formatted = cap?.let {
+        java.text.NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = 1
+        }.format(it.toDouble() / 1_000_000)
+    }
+    // The actual selected gate proportion, not a synthetic photography preview.
+    // Landscape schematic of the same measured gate lengths in model/overscan.cpp,
+    // not the actual orientation/crop of the photograph still to be taken.
+    val gateAspect = if (!draft.filmEdge) 1.5f else when (draft.format) {
+        "135" -> 36.25f / 24.3f
+        "135_half" -> 24f / 18f
+        "120_645" -> 56f / 41.5f
+        "120_6x6" -> 1f
+        "120_6x7" -> 69.5f / 56f
+        "120_6x8" -> 76f / 56f
+        "120_6x9" -> 84f / 56f
+        "135_xpan" -> 65f / 24f
+        "120_6x12" -> 112f / 56f
+        "120_6x17" -> 168f / 56f
+        else -> 1.5f
+    }
+    val perforated = draft.format in setOf("135", "135_half", "135_xpan")
+    val aspect by animateFloatAsState(gateAspect,
+        animationSpec = if (reduce) SpMotion.snap() else SpMotion.smooth028(.001f), label = "captureGate")
+    val frameName = cameraFormats.firstOrNull { it.first == draft.format }?.second
+    Surface(shape = RoundedCornerShape(18.dp), color = colors.surfaceContainerHighest,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = .55f))) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Canvas(Modifier.size(width = 64.dp, height = 56.dp)) {
+                    // This is an abstract contact-frame symbol. The inner frame is
+                    // simply inset when there is a physical film edge; no scene pixels.
+                    val inset = 3.dp.toPx() + 4.dp.toPx() * edge.coerceIn(0f, 1f)
+                    val radius = CornerRadius(5.dp.toPx())
+                    drawRoundRect(colors.surface, size = size, cornerRadius = radius)
+                    drawRoundRect(colors.outlineVariant, size = size, cornerRadius = radius,
+                        style = Stroke(1.dp.toPx()))
+                    val roomW = (size.width - inset*2).coerceAtLeast(0f)
+                    val roomH = (size.height - inset*2).coerceAtLeast(0f)
+                    val w = minOf(roomW, roomH * aspect)
+                    val h = w / aspect
+                    val at = Offset((size.width-w)/2, (size.height-h)/2)
+                    drawRoundRect(colors.primaryContainer, topLeft = at, size = Size(w,h),
+                        cornerRadius = CornerRadius(2.dp.toPx()))
+                    drawRoundRect(colors.primary.copy(alpha=.65f), topLeft = at, size = Size(w,h),
+                        cornerRadius = CornerRadius(2.dp.toPx()), style = Stroke(1.dp.toPx()))
+                    if (edge > 0f && perforated) {
+                        val r = 1.25.dp.toPx()
+                        for (i in 1..5) {
+                            val x = size.width * i / 6f
+                            drawCircle(colors.primary.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, inset/2))
+                            drawCircle(colors.primary.copy(alpha = edge.coerceIn(0f, 1f)), r, Offset(x, size.height-inset/2))
+                        }
+                    } else if (edge > 0f) {
+                        val rail = colors.primary.copy(alpha = .45f * edge.coerceIn(0f, 1f))
+                        drawLine(rail, Offset(inset, inset/2), Offset(size.width-inset, inset/2), strokeWidth = 1.dp.toPx())
+                        drawLine(rail, Offset(inset, size.height-inset/2), Offset(size.width-inset, size.height-inset/2), strokeWidth = 1.dp.toPx())
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(stringResource(R.string.camera_output_next_shot), fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleSmall)
+                    AnimatedContent(formatted, transitionSpec = spSwapTransition(reduce), label = "capturePixelCeiling") { value ->
+                        Text(if (value != null) stringResource(R.string.camera_output_reported_ceiling, value)
+                            else stringResource(R.string.camera_output_ceiling_unknown),
+                            style = MaterialTheme.typography.bodyMedium, color = colors.primary)
+                    }
+                    if (draft.filmEdge && frameName != null) {
+                        Text(stringResource(frameName), style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant)
+                    }
+                }
+            }
+            Text(stringResource(R.string.camera_output_description), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
+            Text(stringResource(R.string.camera_output_receipt_note), style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable

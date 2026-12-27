@@ -71,6 +71,11 @@ internal class SpCameraPrefs(context: Context) {
             p.edit { putString("output_preset_v1", value?.encode()?.toString()) }
         }
 
+    /** User-named, independent local recipes. Never changes the live shutter settings. */
+    var outputSetups: List<CameraSavedSetup>
+        get() = CameraOutputBank.decode(runCatching { p.getString("output_setups_v1", null) }.getOrNull())
+        set(value) = p.edit { putString("output_setups_v1", CameraOutputBank.encode(value)) }
+
     var pixelLimit: CameraPixelLimit
         get() = CameraPixelLimit.entries.firstOrNull { it.name == p.getString("pixel_limit", null) }
             ?: CameraPixelLimit.MP12

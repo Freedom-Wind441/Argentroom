@@ -25,6 +25,7 @@ import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** The release workflow's signed APK for one tag, as listed in the release's assets. */
@@ -35,6 +36,11 @@ data class ApkAsset(
     /** Lower-case hex SHA-256 GitHub computed at upload, when the API reports one. */
     val sha256: String?,
 )
+
+/** Publication channel (independent of APK identity). Missing preference is Stable. */
+enum class ReleaseChannel { STABLE, BETA;
+    companion object { fun fromStored(value: String?) = entries.firstOrNull { it.name == value } ?: STABLE }
+}
 
 data class UpdateInfo(
     val latestTag: String,
@@ -50,11 +56,17 @@ data class UpdateInfo(
     val completeMetadata: Boolean = true,
     val notesCached: Boolean = false,
     val cachedAssetOnly: Boolean = false,
+    val prerelease: Boolean = false,
+    /** Beta discovery failed; only the canonical Stable source was available. */
+    val stableFallback: Boolean = false,
 )
 
 object AppUpdater {
     /** A real release (v0.10.0: 14 assets + a long body) is ~33 KiB; leave headroom. */
     internal const val MAX_RESPONSE_BYTES = 256 * 1024
+    // Bound both the response and number of JSON release entries from the fixed API list.
+    internal const val BETA_PAGE_SIZE = 20
+    internal const val MAX_BETA_RESPONSE_BYTES = 1024 * 1024
     /** The shipped APK is ~21 MB; anything far beyond that is not ours. */
     internal const val MAX_APK_BYTES = 256L * 1024 * 1024
     internal const val MAX_NOTES_CHARS = 20_000
@@ -69,6 +81,8 @@ object AppUpdater {
     private val HTML_COMMENT = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL)
     private const val LATEST_API =
         "https://api.github.com/repos/" + com.argentroom.app.settings.Links.REPOSITORY + "/releases/latest"
+    private const val BETA_API =
+        "https://api.github.com/repos/" + com.argentroom.app.settings.Links.REPOSITORY + "/releases?per_page=$BETA_PAGE_SIZE"
     private const val LATEST_WEB =
         "https://github.com/" + com.argentroom.app.settings.Links.REPOSITORY + "/releases/latest"
     private const val RELEASE_TAG_PREFIX = "$REPOSITORY_PATH/releases/tag/"
@@ -80,27 +94,34 @@ object AppUpdater {
      * Query advisory release metadata. Any transport, policy, or parse failure returns
      * null; no response may choose a different endpoint or browser destination.
      */
-    suspend fun checkForUpdate(context: Context, io: CoroutineDispatcher): UpdateInfo? = withContext(io) {
+    suspend fun checkForUpdate(context: Context, io: CoroutineDispatcher, channel: ReleaseChannel = ReleaseChannel.STABLE): UpdateInfo? = withContext(io) {
         val current = runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: return@withContext null
 
-        fetchLatest(current)
+        if (channel == ReleaseChannel.BETA) {
+            val (betaList, retryable) = fetchApi(current, channel)
+            val candidate = betaList ?: if (retryable) fetchApi(current, channel).first else null
+            // Preserve the stable channel's own latest fallback and do not infer
+            // prerelease status from Atom/web fragments (they lack trustworthy flags).
+            if (candidate != null) candidate
+            else fetchLatest(current)?.copy(stableFallback = true)
+        } else fetchLatest(current)
     }
 
     private fun fetchLatest(currentVersion: String): UpdateInfo? {
-        val (api, retryable) = fetchLatestApi(currentVersion)
+        val (api, retryable) = fetchApi(currentVersion, ReleaseChannel.STABLE)
         if (api != null) return api
         // The API may be rate-limited or filtered independently of github.com. Use only
         // GitHub's own stable-release route, feed and asset fragment; never a proxy.
         val web = fetchLatestWebRedirect(currentVersion)
         if (web != null) return enrichWebRelease(web)
-        return if (retryable) fetchLatestApi(currentVersion).first else null
+        return if (retryable) fetchApi(currentVersion, ReleaseChannel.STABLE).first else null
     }
 
-    private fun fetchLatestApi(currentVersion: String): Pair<UpdateInfo?, Boolean> {
-        val endpoint = runCatching { URI(LATEST_API) }.getOrNull()
-            ?.takeIf(::isAllowedApiEndpoint)
+    private fun fetchApi(currentVersion: String, channel: ReleaseChannel): Pair<UpdateInfo?, Boolean> {
+        val endpoint = runCatching { URI(if (channel == ReleaseChannel.BETA) BETA_API else LATEST_API) }.getOrNull()
+            ?.takeIf { isAllowedApiEndpoint(it, channel) }
             ?: return null to false
         return try {
             val connection = URL(endpoint.toASCIIString()).openConnection() as? HttpURLConnection
@@ -124,12 +145,10 @@ object AppUpdater {
                     return null to retryable
                 }
                 val parsed = connection.inputStream.use { body ->
-                    evaluateResponse(
-                        currentVersion = currentVersion,
-                        statusCode = statusCode,
-                        contentType = connection.contentType,
-                        declaredLength = connection.contentLengthLong,
-                        body = body,
+                    if (channel == ReleaseChannel.BETA) evaluateBetaResponse(
+                        currentVersion, statusCode, connection.contentType, connection.contentLengthLong, body,
+                    ) else evaluateResponse(
+                        currentVersion, statusCode, connection.contentType, connection.contentLengthLong, body,
                     )
                 }
                 parsed to false
@@ -233,7 +252,7 @@ object AppUpdater {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
             if (connection.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT) !in allowedTypes) return null
             if (connection.contentLengthLong !in -1L..MAX_RESPONSE_BYTES.toLong()) return null
-            connection.inputStream.use(::readBoundedUtf8)
+            connection.inputStream.use { readBoundedUtf8(it) }
         } finally { connection.disconnect() }
     }.getOrNull()
 
@@ -282,28 +301,52 @@ object AppUpdater {
         }
         if (declaredLength < -1L || declaredLength > MAX_RESPONSE_BYTES) return null
         val json = readBoundedUtf8(body) ?: return null
+        return runCatching { releaseInfo(JSONObject(json), currentVersion, allowBeta = false) }.getOrNull()
+    }
+
+    /** Only canonical, complete signed-APK metadata from the public fixed-repository
+     * list is an eligible Beta candidate. Publishing policy requires strictly increasing
+     * numeric versions AND versionCodes, so numeric version ordering is deterministic.
+     * A draft, suffix tag, invalid asset, duplicate tag, or unrelated project is skipped.
+     */
+    internal fun evaluateBetaResponse(
+        currentVersion: String, statusCode: Int, contentType: String?,
+        declaredLength: Long, body: InputStream,
+    ): UpdateInfo? {
+        if (statusCode != HttpURLConnection.HTTP_OK) return null
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+        if (type !in setOf("application/json", "application/vnd.github+json")) return null
+        if (declaredLength !in -1L..MAX_BETA_RESPONSE_BYTES.toLong()) return null
         return runCatching {
-            val metadata = JSONObject(json)
-            if (metadata.opt("draft") != false || metadata.opt("prerelease") != false) return null
-            val tag = metadata.opt("tag_name") as? String ?: return null
-            val releaseUrl = metadata.opt("html_url") as? String ?: return null
-            if (tag.length > MAX_TAG_CHARS ||
-                !STABLE_TAG.matches(tag) ||
-                validatedReleaseUrl(releaseUrl, tag) == null
-            ) return null
-            UpdateInfo(
-                latestTag = tag,
-                currentVersion = currentVersion,
-                releaseUrl = releaseUrl,
-                isNewer = isNewer(currentVersion, tag),
-                notes = cleanNotes(metadata.opt("body") as? String ?: ""),
-                apk = apkAsset(metadata.optJSONArray("assets"), tag),
-            )
+            val list = JSONArray(readBoundedUtf8(body, MAX_BETA_RESPONSE_BYTES) ?: return null)
+            if (list.length() > BETA_PAGE_SIZE) return null
+            val entries = (0 until list.length()).mapNotNull { list.optJSONObject(it) }
+            val duplicates = entries.mapNotNull { it.opt("tag_name") as? String }
+                .groupingBy { it }.eachCount().filterValues { it != 1 }.keys
+            entries.mapNotNull { releaseInfo(it, currentVersion, allowBeta = true) }
+                .filter { it.latestTag !in duplicates && it.apk != null }
+                .maxWithOrNull { a, b -> compareVersions(a.latestTag, b.latestTag) ?: 0 }
         }.getOrNull()
     }
 
+    private fun releaseInfo(metadata: JSONObject, currentVersion: String, allowBeta: Boolean): UpdateInfo? {
+        if (metadata.opt("draft") != false) return null
+        val prerelease = metadata.opt("prerelease") as? Boolean ?: return null
+        if (prerelease && !allowBeta) return null
+        val tag = metadata.opt("tag_name") as? String ?: return null
+        val releaseUrl = metadata.opt("html_url") as? String ?: return null
+        if (!validTag(tag) || validatedReleaseUrl(releaseUrl, tag) == null) return null
+        return UpdateInfo(
+            latestTag = tag, currentVersion = currentVersion, releaseUrl = releaseUrl,
+            isNewer = isNewer(currentVersion, tag),
+            notes = cleanNotes(metadata.opt("body") as? String ?: ""),
+            apk = apkAsset(metadata.optJSONArray("assets"), tag),
+            prerelease = prerelease,
+        )
+    }
+
     /** The canonical APK name the release workflow uploads for [tag]. */
-    internal fun validTag(tag: String) = tag.length <= MAX_TAG_CHARS && STABLE_TAG.matches(tag)
+    internal fun validTag(tag: String) = tag.length <= MAX_TAG_CHARS && STABLE_TAG.matches(tag) && parseSemver(tag) != null
 
     internal fun apkName(tag: String): String = "Argentroom-$tag.apk"
 
@@ -345,8 +388,8 @@ object AppUpdater {
         return ApkAsset(name = name, downloadUrl = url, sizeBytes = size, sha256 = sha256)
     }
 
-    private fun readBoundedUtf8(input: InputStream): String? {
-        val output = ByteArrayOutputStream(minOf(MAX_RESPONSE_BYTES, 8 * 1024))
+    private fun readBoundedUtf8(input: InputStream, limit: Int = MAX_RESPONSE_BYTES): String? {
+        val output = ByteArrayOutputStream(minOf(limit, 8 * 1024))
         val buffer = ByteArray(4 * 1024)
         var total = 0
         while (true) {
@@ -355,7 +398,7 @@ object AppUpdater {
             // InputStream promises progress for a non-empty buffer. Treat a broken or
             // adversarial implementation as a failed response instead of spinning.
             if (read == 0) return null
-            if (total > MAX_RESPONSE_BYTES - read) return null
+            if (total > limit - read) return null
             output.write(buffer, 0, read)
             total += read
         }
@@ -368,14 +411,15 @@ object AppUpdater {
         }.getOrNull()
     }
 
-    private fun isAllowedApiEndpoint(uri: URI): Boolean =
+    private fun isAllowedApiEndpoint(uri: URI, channel: ReleaseChannel): Boolean =
         uri.scheme.equals("https", ignoreCase = true) &&
             uri.host.equals(API_HOST, ignoreCase = true) &&
             uri.port == -1 &&
             uri.rawUserInfo == null &&
-            uri.rawQuery == null &&
             uri.rawFragment == null &&
-            uri.rawPath == "/repos$REPOSITORY_PATH/releases/latest"
+            if (channel == ReleaseChannel.BETA)
+                uri.rawPath == "/repos$REPOSITORY_PATH/releases" && uri.rawQuery == "per_page=$BETA_PAGE_SIZE"
+            else uri.rawPath == "/repos$REPOSITORY_PATH/releases/latest" && uri.rawQuery == null
 
     private fun isAllowedWebLatestEndpoint(uri: URI): Boolean =
         uri.scheme.equals("https", ignoreCase = true) &&
@@ -387,7 +431,7 @@ object AppUpdater {
             uri.rawPath == "$REPOSITORY_PATH/releases/latest"
 
     private fun validatedReleaseUrl(raw: String, tag: String): String? {
-        if (tag.length > MAX_TAG_CHARS || !STABLE_TAG.matches(tag)) return null
+        if (!validTag(tag)) return null
         val uri = runCatching { URI(raw) }.getOrNull() ?: return null
         val valid = uri.scheme.equals("https", ignoreCase = true) &&
             uri.host.equals(BROWSER_HOST, ignoreCase = true) &&
@@ -414,13 +458,14 @@ object AppUpdater {
     }
 
     /** True if [tag] is a strictly newer semver than installed [current]. */
-    internal fun isNewer(current: String, tag: String): Boolean {
-        val installed = parseSemver(current) ?: return false
-        val available = parseSemver(tag) ?: return false
-        for (i in 0 until 3) {
-            if (available[i] != installed[i]) return available[i] > installed[i]
-        }
-        return false
+    internal fun isNewer(current: String, tag: String): Boolean =
+        (compareVersions(tag, current) ?: 0) > 0
+
+    internal fun compareVersions(left: String, right: String): Int? {
+        val a = parseSemver(left) ?: return null
+        val b = parseSemver(right) ?: return null
+        for (i in 0 until 3) if (a[i] != b[i]) return a[i].compareTo(b[i])
+        return 0
     }
 
     /** Parse `v1.2.3` / `1.2.3`; missing minor or patch components are zero. */

@@ -17,6 +17,7 @@ package com.argentroom.app.render
 import com.argentroom.app.*
 import com.argentroom.app.diagnostics.*
 import com.argentroom.app.export.*
+import com.argentroom.engine.AppRenderOutcome
 import com.argentroom.engine.ColorSpace
 import com.argentroom.engine.NativeBufferOwner
 import com.argentroom.engine.SimResult
@@ -179,6 +180,30 @@ internal class RenderPayloadCache(
         }
     }
 
+    /** Consumes the sole fresh engine owner. A successful offer also moves outcome reporting. */
+    fun deliverOrStore(
+        key: String,
+        fresh: SimResult,
+        scene: SceneLuma?,
+        offer: (SimResult, SceneLuma?) -> Boolean,
+        isCancelled: () -> Boolean,
+    ): Boolean {
+        var moved = false
+        try {
+            if (isCancelled()) throw CancellationException("pre-render cancelled")
+            moved = offer(fresh, scene)
+            if (moved) return true
+            val stored = put(key, fresh, scene, isCancelled)
+            fresh.reportOutcome(if (stored) AppRenderOutcome.CONSUMED else AppRenderOutcome.FAILED)
+            return stored
+        } catch (cancelled: CancellationException) {
+            fresh.reportOutcome(AppRenderOutcome.CANCELLED)
+            throw cancelled
+        } finally {
+            if (!moved) fresh.close()
+        }
+    }
+
     /**
      * Store [result] under [key], replacing whatever was there. Metadata is written LAST, so a
      * process killed mid-write leaves a payload no reader will accept rather than a valid-looking
@@ -311,6 +336,27 @@ internal object RenderPayloads {
         mayStart = { ExportWorkRuntime.state.value !is ExportRuntimeState.Running },
     )
 
+    // Reuse the already admitted allocation only. Fail closed on unknown pressure.
+    fun handoffBudget(context: android.content.Context): Long = runCatching {
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)
+            ?: return 0L
+        val info = android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        handoffBudgetBytes(info.availMem, info.threshold, info.lowMemory)
+    }.getOrDefault(0L)
+
+    /**
+     * No new render allocation is made here. Require a separate 512 MiB system
+     * margin AND reserve headroom for twice the already-admitted output bytes.
+     * The upper cap prevents a very large result from forcing a long-lived
+     * in-memory export. Unknown or inconsistent readings use the disk path.
+     */
+    fun handoffBudgetBytes(available: Long, lowThreshold: Long, lowMemory: Boolean): Long {
+        if (lowMemory || lowThreshold <= 0 || available <= lowThreshold) return 0L
+        val headroom = available - lowThreshold
+        if (headroom <= PRERENDER_MEMORY_MARGIN_BYTES) return 0L
+        return minOf(320L shl 20, (headroom - PRERENDER_MEMORY_MARGIN_BYTES) / 2L)
+    }
+
     /** Avoid an unnecessary idle re-render after a large Fast export. */
     val reusePolicy = ExportReusePolicy()
 
@@ -364,6 +410,25 @@ internal object RenderPayloads {
             )
         }
         return allowed
+    }
+
+    /** Check actual live state DURING a speculative render. Do not subtract
+     * its estimated allocation a second time; its memory is already reflected
+     * in the system's available memory. Never deny an explicit export here. */
+    fun continuePrerender(context: android.content.Context): Boolean {
+        val power = context.getSystemService(android.os.PowerManager::class.java)
+        val battery = context.getSystemService(android.os.BatteryManager::class.java)
+        val conditions = PrerenderConditions(
+            powerSave = power?.isPowerSaveMode == true,
+            thermalStatus = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
+                power?.currentThermalStatus ?: 0 else 0,
+            thermalHeadroom = Float.NaN, // Forecast is only the admission probe.
+            batteryPercent = battery?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1,
+            charging = battery?.isCharging == true,
+        )
+        if (conditions.refusal() != null) return false
+        val manager = context.getSystemService(android.app.ActivityManager::class.java) ?: return true
+        return !android.app.ActivityManager.MemoryInfo().also(manager::getMemoryInfo).lowMemory
     }
 
     /**

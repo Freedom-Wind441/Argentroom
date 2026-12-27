@@ -254,5 +254,23 @@ class SpCameraCaptureFilesTest {
         assertEquals(25.toByte(), capture.original(true).readBytes().single())
     }
 
+    @Test fun dedicatedRawOnlyRequiresFrozenJournalAndPreservesTrueNegative() = withCapture { capture ->
+        val snapshot = CameraShotSettings(
+            "kodak_portra_400", "kodak_2383", ColourIntent.BALANCED, ColorSpace.SRGB, 91,
+            FrameSpec.NONE, keepGps = false, fastRender = true, fastNoise = true,
+            rawFraming = CameraRawFraming(3.4f,listOf(8192 to 6144),6.4f,true),
+        )
+        val frozen = request.copy(shotSettings = snapshot, dedicatedRawOnly = true)
+        val bytes = byteArrayOf(5,19,42)
+        capture.dng.writeBytes(bytes)
+        capture.enqueue(frozen)
+        assertEquals(frozen,capture.readQueued())
+        assertEquals(false,capture.jpeg.exists())
+        capture.start()
+        assertEquals(frozen,capture.readInterrupted())
+        val original = capture.keepOriginal(useDng = true)
+        org.junit.Assert.assertArrayEquals(bytes,original.readBytes())
+        assertNull(capture.readInterrupted())
+    }
     private val request = SpCameraCaptureFiles.Request("kodak_portra_400", "MATRIX", -0.5f, true)
 }

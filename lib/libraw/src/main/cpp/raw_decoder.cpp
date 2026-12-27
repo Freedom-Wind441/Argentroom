@@ -1225,7 +1225,13 @@ inline PrimaryImageInfo primaryImageInfoOf(const uint8_t* data, size_t len,
     // is rejected here rather than being allowed to enter dependency parsing.
     info.dependencyTiffCandidate = true;
     info.bigEndian = r.be;
-    if (len < 8U || r.u16(2U) != 42U) {
+    const uint16_t magic = len >= 8U ? r.u16(2U) : 0U;
+    // Olympus/OM System ORF (IIRO) and Panasonic RW2 (IIU\0) have
+    // the same bounded classic IFD geometry and are passed to LibRaw's
+    // parse_tiff(). Recognize only these observed little-endian variants.
+    // They MUST undergo the same dependency walk as TIFF, not bypass it.
+    const bool vendorTiff = !r.be && (magic == 0x4f52U || magic == 0x0055U);
+    if (len < 8U || (magic != 42U && !vendorTiff)) {
         info.dependencyUnsafeForLibRawOpen = true;
         return info;
     }
@@ -1239,6 +1245,14 @@ inline PrimaryImageInfo primaryImageInfoOf(const uint8_t* data, size_t len,
     ScanState state;
     walkIfd(r, r.u32(4), state, 0, remainingIfds, true);
     info.isDng = state.containerIsDng || state.containerMentionedDng;
+    // DNGVersion belongs to canonical TIFF; do not permit a vendor marker
+    // to camouflage malformed DNG metadata or evade the precision contract.
+    if (vendorTiff && info.isDng) {
+        info.metadataAmbiguous = true;
+        info.unsafeForLibRawOpen = true;
+        info.dependencyUnsafeForLibRawOpen = true;
+        return info;
+    }
     info.metadataAmbiguous = state.containerAmbiguous || state.candidateOverflow;
     info.unsafeForLibRawOpen = state.containerAmbiguous ||
         state.candidateOverflow || state.walkIncomplete ||
@@ -2957,7 +2971,10 @@ DecodeResult decodeFromBuffer(const uint8_t* data, size_t length,
                             &result)) {
         return result;
     }
-    DecodeLibRaw raw;
+    // LibRaw contains large inline tables. Swift's cooperative executor and
+    // other mobile workers do not have a Linux desktop-sized stack.
+    auto rawOwner = std::make_unique<DecodeLibRaw>();
+    auto& raw = *rawOwner;
     applyInputLimits(raw);
     applyCancellationHandler(raw, options);
     const auto openAt = std::chrono::steady_clock::now();
@@ -3036,7 +3053,11 @@ DecodeResult decodeFromFd(int fd, const DecodeOptions& options) try {
                                 &blackRounded, &result)) {
             return result;
         }
-        DecodeLibRaw raw;
+        // Keep large decoder state on the heap, after the snapshot owner.
+        // Real iOS simulator: LibRaw constructor hit the 544 KiB worker
+        // stack guard (SIGBUS), independently of image size.
+        auto rawOwner = std::make_unique<DecodeLibRaw>();
+        auto& raw = *rawOwner;
         applyInputLimits(raw);
         applyCancellationHandler(raw, options);
         const auto openAt = std::chrono::steady_clock::now();
@@ -3071,9 +3092,6 @@ DecodeResult decodeFromFd(int fd, const DecodeOptions& options) try {
                                    length, &decoded);
         return decoded;
     }
-    DecodeLibRaw raw;
-    applyInputLimits(raw);
-    applyCancellationHandler(raw, options);
     // Read the whole source up front (the open_buffer parity path) with the size known
     // from fstat and 1 MiB reads; see fd_read_all.h (#287). The caller keeps ownership
     // of fd. Descriptors without a trustworthy stat size still read to EOF, and an
@@ -3110,6 +3128,12 @@ DecodeResult decodeFromFd(int fd, const DecodeOptions& options) try {
                             &result)) {
         return result;
     }
+    // Own the decoder after its backing input so destruction never observes
+    // dangling open_buffer storage, including on cancellation/error.
+    auto rawOwner = std::make_unique<DecodeLibRaw>();
+    auto& raw = *rawOwner;
+    applyInputLimits(raw);
+    applyCancellationHandler(raw, options);
     const auto openAt = std::chrono::steady_clock::now();
 #if defined(SFRAW_TESTING)
     sfraw::test::notifyLibRawOpenAttemptForTest();

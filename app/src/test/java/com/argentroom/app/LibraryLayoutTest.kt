@@ -68,4 +68,115 @@ class LibraryLayoutTest {
         assertEquals(118f, rows[0].height, 0.01f)
         assertTrue(justifyRows(emptyList(), { 1f }, 100f, 10f, 0f).isEmpty())
     }
+    @Test fun squareLayoutIgnoresAspectUpdatesAndVisibleLookupValidatesIndexAndKey() {
+        val entries = List(10) { e("f$it", 3*day+it) }
+        val before = gridAspects(LibraryView.SQUARE, mapOf(entries.first().documentUri to 1.5f))
+        val after = gridAspects(LibraryView.SQUARE, mapOf(entries.first().documentUri to .5f))
+        assertTrue(before === after)
+        val square = libraryLines(entries, LibrarySort.DATE, LibraryView.SQUARE, before, utc, 360f, 3f, 120f, 104f)
+        assertEquals(square, libraryLines(entries, LibrarySort.DATE, LibraryView.SQUARE, after, utc, 360f, 3f, 120f, 104f))
+        val row = (square[1] as LibraryLine.Frames).row
+        assertEquals(row, visibleLibraryRow(square, 1, square[1].key))
+        assertNull(visibleLibraryRow(square, 1, square[2].key)) // layout snapshot stale after reflow
+        assertNull(visibleLibraryRow(square, 0, square[0].key)) // sticky header is not a photo
+        assertNull(visibleLibraryRow(square, 99, "invalid"))
+    }
+
+    @Test fun cumulativeAspectSumPreservesHistoricalLayoutExactly() {
+        val rng = java.util.Random(147L)
+        val entries = List(1000) { e("f$it") }
+        val aspects = entries.associateWith { rng.nextFloat()*3f }
+        // Original implementation re-summed all row aspects after adding each frame.
+        fun historical(width: Float, target: Float, gap: Float): List<LibraryRow> {
+            val result = ArrayList<LibraryRow>()
+            var run = ArrayList<LibraryEntry>()
+            var widths = ArrayList<Float>()
+            for (entry in entries) {
+                run.add(entry)
+                widths.add(aspects.getValue(entry).coerceIn(MIN_ROW_ASPECT,MAX_ROW_ASPECT))
+                val height=(width-gap*(run.size-1))/widths.sum()
+                if(height<=target) {
+                    result+=LibraryRow(run,widths.map{it*height},height)
+                    run=ArrayList();widths=ArrayList()
+                }
+            }
+            if(run.isNotEmpty()){
+                val height=minOf(target,(width-gap*(run.size-1))/widths.sum())
+                result+=LibraryRow(run,widths.map{it*height},height)
+            }
+            return result
+        }
+        for (width in listOf(320f, 360f, 800f, 2500f))
+            for(target in listOf(72f,128f,200f))
+                assertEquals(historical(width,target,2f),justifyRows(entries,aspects::getValue,width,target,2f))
+    }
+
+    @Test fun aspectSnapshotsAreResponsiveAndBoundedEvenForHugeFolders() {
+        val total = 10000
+        val schedule = AspectPublicationSchedule(total,0)
+        val increments = (24..total step 24).toList() + total
+        val published = increments.filter { schedule.shouldPublish(it,0,true) }
+        assertEquals(24,published.first())
+        assertEquals(total,published.last())
+        assertTrue("geometric checkpoints replace hundreds of full-map copies", published.size<=12)
+        val slow=AspectPublicationSchedule(1000,0)
+        assertTrue(slow.shouldPublish(24,10,true))
+        assertTrue(!slow.shouldPublish(25,200,true))
+        assertTrue(slow.shouldPublish(25,411,true)) // elapsed bound, even before next count milestone
+        assertTrue(!slow.shouldPublish(48,412,false))
+        assertTrue(slow.shouldPublish(1000,420,true)) // final pending update
+    }
+
+    @Test fun bulkIntervalsPreserveEveryLazyIndexAndFrameKey() {
+        val entries = List(5000) { e("frame$it", (10_000L - it / 70) * day + it) }
+        val aspects = entries.associate { it.documentUri to (0.5f + (it.name.length % 3) * 0.4f) }
+        for (sort in LibrarySort.entries) for (view in LibraryView.entries) {
+            val request = LibraryLayoutRequest(entries, sort, view, aspects, utc, 720f, 3f, 120f, 104f)
+            val snapshot = request.pack()
+            val flattened = snapshot.intervals.flatMap { interval ->
+                when (interval) {
+                    is LibraryInterval.Header -> listOf(interval.line)
+                    is LibraryInterval.Frames -> {
+                        val rows = snapshot.lines.subList(interval.start, interval.start + interval.count)
+                        assertTrue(rows.all { it is LibraryLine.Frames })
+                        rows
+                    }
+                }
+            }
+            assertEquals(libraryLines(entries,sort,view,aspects,utc,720f,3f,120f,104f),flattened)
+            assertEquals(entries.map { it.documentUri }, flattened.filterIsInstance<LibraryLine.Frames>()
+                .flatMap { it.row.entries }.map { it.documentUri })
+            assertTrue(snapshot.intervals.size < 150)
+            for (i in flattened.indices) if (flattened[i] is LibraryLine.Frames)
+                assertEquals((flattened[i] as LibraryLine.Frames).row,
+                    visibleLibraryRow(snapshot.lines, i, flattened[i].key))
+        }
+    }
+
+    @Test fun previousPackIsUsableOnlyForSameListingAndGeometry() {
+        val entries = List(3000) { e("frame$it") }
+        fun request(rows: List<LibraryEntry> = entries, view: LibraryView = LibraryView.JUSTIFIED,
+            width: Float = 360f, aspects: Map<String, Float> = emptyMap()) =
+            LibraryLayoutRequest(rows, LibrarySort.DATE, view, aspects, utc,width,3f,120f,104f)
+        val before=request()
+        assertTrue(request(aspects=mapOf(entries.first().documentUri to 0.5f)).canShowPrevious(before))
+        assertTrue(!request(rows=entries.toList()).canShowPrevious(before))
+        assertTrue(!request(view=LibraryView.SQUARE).canShowPrevious(before))
+        assertTrue(!request(width=720f).canShowPrevious(before))
+    }
+
+    @Test fun packCanBeCancelledWhileScanningLargeFolders() {
+        val entries=List(25_000) { e("frame$it") }
+        for (sort in LibrarySort.entries) for (view in LibraryView.entries) {
+            val request=LibraryLayoutRequest(entries,sort,view,emptyMap(),utc,360f,3f,120f,104f)
+            var checks=0
+            try {
+                request.pack { if (++checks==6) throw java.util.concurrent.CancellationException() }
+                org.junit.Assert.fail("cancelled pack must not publish partial rows")
+            } catch (_: java.util.concurrent.CancellationException) {
+                assertEquals(6, checks)
+            }
+        }
+    }
+
 }

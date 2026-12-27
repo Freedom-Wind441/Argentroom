@@ -49,6 +49,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -91,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import com.argentroom.app.R
 import com.argentroom.app.look.LcPreset
 import com.argentroom.app.silverphase.LC_ART
+import com.argentroom.app.silverphase.SpChromeButton
 import com.argentroom.app.silverphase.SpCover
 import com.argentroom.app.silverphase.SpDesign
 import com.argentroom.app.silverphase.SpGlyph
@@ -644,6 +646,14 @@ internal fun FilmStrip(
     favorites: List<String> = emptyList(), recent: List<String> = emptyList(),
     onLook: (() -> Unit)? = null, onPick: (SpStock) -> Unit,
 ) {
+    var findRoll by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (findRoll && enabled) {
+        CameraRollSearchPanel(films,if(filmicLc)LcPreset.CARD else selectedId,
+            offerLook=onLook!=null && films.any{it.id==LcPreset.BASE && it.isPositive},
+            onDismiss={findRoll=false},onPick=onPick,onLook=onLook)
+        return
+    }
+    LaunchedEffect(enabled) { if(!enabled)findRoll=false }
     val rail = rememberScrollState()
     val groups = remember(films, favorites, recent, onLook != null) {
         cameraRollBanks(films, favorites, recent, onLook != null)
@@ -668,10 +678,11 @@ internal fun FilmStrip(
     }
     val studioTouch = rememberSpHaptics()
     Column {
-        Row(
-            Modifier.fillMaxWidth().onSizeChanged { viewport = it.width }.horizontalScroll(rail)
+        Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+          Row(
+            Modifier.weight(1f).onSizeChanged { viewport = it.width }.horizontalScroll(rail)
                 .padding(horizontal = 8.dp),
-        ) {
+          ) {
             for ((id, _) in groups) {
                 val active = id == group
                 val length = animateFloatAsState(
@@ -706,6 +717,11 @@ internal fun FilmStrip(
                     )
                 }
             }
+          }
+          SpChromeButton(stringResource(R.string.camera_roll_search_title), SpGlyph.SEARCH,
+              enabled = enabled, tint = if (enabled) SpStyle.secondaryText else SpStyle.muted) {
+              studioTouch.select(); findRoll = true
+          }
         }
         val bank = groups[group] ?: CameraRollBank(films)
         FilmBank(
@@ -716,7 +732,7 @@ internal fun FilmStrip(
 }
 
 @Composable
-private fun FilmBank(
+internal fun FilmBank(
     films: List<SpStock>, selectedId: String, enabled: Boolean, lcIndex: Int,
     onLook: (() -> Unit)?, onPick: (SpStock) -> Unit,
 ) {
@@ -752,6 +768,7 @@ private fun FilmBank(
                 Modifier
                     .width(104.dp)
                     .heightIn(min = SpDesign.cardHeight)
+                    .then(androidx.compose.ui.Modifier.testTag("camera.roll.${stock?.id ?: LcPreset.CARD}"))
                     .spPressable(enabled = enabled, role = Role.RadioButton) {
                         if (!selected) {
                             if (stock == null) onLook?.invoke() else onPick(stock)

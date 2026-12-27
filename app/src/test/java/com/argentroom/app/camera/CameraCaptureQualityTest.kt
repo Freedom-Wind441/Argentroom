@@ -48,4 +48,30 @@ class CameraCaptureQualityTest {
             CameraPixelLimit.available(25_000_000))
         assertEquals(CameraPixelLimit.entries, CameraPixelLimit.available(50_000_000))
     }
+
+    @Test fun realJpegCapKeepsCropSamplesWithoutRerenderingAnEntireRemosaic() {
+        assertEquals(4000, cameraJpegDecodeEdge(8000,6000,16384,12_000_000L,false,null))
+        assertEquals(4619, cameraJpegDecodeEdge(8000,6000,16384,12_000_000L,true,null))
+        assertEquals(4000, cameraJpegDecodeEdge(3000,4000,16384,12_000_000L,false,null))
+        assertEquals(2400, cameraJpegDecodeEdge(1800,2400,2400,12_000_000L,false,null))
+        assertTrue(cameraJpegDecodeEdge(8000,6000,16384,12_000_000L,false,cameraFilmGateRatio("135")) > 4000)
+    }
+
+    @Test fun onlyClearUprightOrientationDisagreementRejectsRaw() {
+        assertTrue(captureOrientationsConflict(.75f,4080,3056))
+        assertTrue(captureOrientationsConflict(1.333f,3056,4080))
+        assertFalse(captureOrientationsConflict(.75f,3056,4080))
+        assertFalse(captureOrientationsConflict(1f,3056,4080))
+        assertFalse(captureOrientationsConflict(null,3056,4080))
+    }
+
+    @Test fun observedPhysicalIdentityIsCheckedEvenWithoutDigitalCrop() {
+        val optical = CameraRawFraming(1f,listOf(4080 to 3056),6.4f,strictFocalMatch=true)
+        assertTrue(optical.matchesFullFrame(3056,4080))
+        assertFalse(optical.matchesFullFrame(1500,2000))
+        assertTrue(optical.matchesFocalLength(6.4f))
+        assertFalse(optical.matchesFocalLength(2.1f))
+        assertFalse(optical.matchesFocalLength(null))
+    }
+
 }

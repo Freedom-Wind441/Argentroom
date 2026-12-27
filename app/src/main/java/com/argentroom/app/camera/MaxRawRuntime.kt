@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app.camera
+
+import android.app.ActivityManager
+import android.content.Context
+import android.hardware.camera2.CameraManager
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraState
+import androidx.lifecycle.Observer
+import com.argentroom.app.ProcessDispatchers
+import com.argentroom.app.camera.maxraw.MaxRawCapture
+import com.argentroom.app.camera.maxraw.RawSize
+import com.argentroom.app.diagnostics.Diag
+import com.argentroom.app.render.JvmMemoryReservation
+import com.argentroom.app.render.AppMemoryBudget
+import com.argentroom.engine.MemoryBudgetStage
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+
+/** CameraX and the separate experimental Camera2 MAX session may never own the
+ * device at the same time. All lifecycle authority is process-wide and stays
+ * held until the actual Camera2 close/write completion callback. */
+internal object MaxRawRuntime {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mutableBusy = MutableStateFlow(false)
+    val busy = mutableBusy.asStateFlow()
+    private val mutableNotice = MutableStateFlow<Pair<Long, String>?>(null)
+    val notice = mutableNotice.asStateFlow()
+    private var noticeSequence = 0L
+
+    private class Flight {
+        val cancelled = AtomicBoolean(false)
+        var handle: MaxRawCapture.Handle? = null
+    }
+    private var current: Flight? = null
+
+    // Main-thread only. A cancelled owner remains busy until the adapter
+    // confirms hardware and file writer release.
+    fun cancel() {
+        current?.let {
+            it.cancelled.set(true)
+            it.handle?.cancel()
+        }
+    }
+
+    fun start(
+        context: Context, camera: Camera, logicalId: String, physicalId: String?,
+        focalMm: Float, size: RawSize, exifOrientation: Int, recipe: SpCameraRecipe,
+        appOnly: Boolean,
+    ): Boolean {
+        if (current != null || !size.valid || focalMm <= 0f || !focalMm.isFinite()) return false
+        val snapshot = recipe.shotSettings ?: return false
+        val app = context.applicationContext
+        val owner = Flight()
+        current = owner
+        mutableBusy.value = true // Compose disposes its CameraX use cases.
+        scope.launch {
+            var reservation: JvmMemoryReservation? = null
+            var target: SpCameraCaptureFiles? = null
+            var submitted = false
+            try {
+                // This is an actual CameraX camera-state observation, NOT the
+                // return from unbind. Keeping ownership while waiting also
+                // blocks another resumed camera screen from reopening first.
+                val warning = launch {
+                    delay(5_000)
+                    mutableNotice.value = ++noticeSequence to "waiting_close"
+                }
+                val closed = try {
+                    withTimeoutOrNull(8_000) { waitForClosed(camera); true } == true
+                } finally { warning.cancel() }
+                // No independent camera has been opened yet: ordinary
+                // CameraX may safely manage its own closing/rebinding state.
+                if (!closed) {
+                    mutableNotice.value = ++noticeSequence to "close_timeout"
+                    return@launch
+                }
+                if (owner.cancelled.get()) return@launch
+                val manager = app.getSystemService(CameraManager::class.java) ?: error("no_camera_manager")
+                if (size !in MaxRawCapture.probe(manager,logicalId).choices) error("max_mode_unavailable")
+                val capture = withContext(ProcessDispatchers.io) {
+                    val memory = app.getSystemService(ActivityManager::class.java) ?: error("memory_unknown")
+                    val info = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+                    // The raw buffers are admitted in the same process budget;
+                    // keep a separate system margin for HAL allocations and the
+                    // eventual developer, rather than relying on free disk alone.
+                    if (info.lowMemory || info.availMem - info.threshold - 512L*1024*1024 < size.reserveBytes)
+                        error("memory")
+                    AppMemoryBudget.configure(app)
+                    reservation = JvmMemoryReservation.acquire(size.reserveBytes, MemoryBudgetStage.DECODE)
+                    SpCameraStorage.newCapture(app).also {
+                        if (it.dng.parentFile?.usableSpace?.let { free -> free >= size.diskBytes } != true)
+                            error("storage")
+                    }
+                }
+                target = capture
+                if (owner.cancelled.get()) return@launch
+                val result = suspendCancellableCoroutine<MaxRawCapture.Outcome?> { continuation ->
+                    owner.handle = MaxRawCapture.start(manager, MaxRawCapture.Request(
+                        cameraId = logicalId, size = size, destination = capture.dng.absoluteFile,
+                        exifOrientation = exifOrientation, reservedBytes = reservation?.bytes ?: 0,
+                        confirmedZoom = 1f, expectedFocalMm = focalMm, expectedActiveId = physicalId,
+                    ), onStalled = { reason ->
+                        mutableNotice.value = ++noticeSequence to reason
+                    }, onFinished = { outcome ->
+                        if (continuation.isActive) continuation.resume(outcome)
+                    })
+                    if (owner.handle == null) continuation.resume(null)
+                    else if (owner.cancelled.get()) owner.handle?.cancel()
+                }
+                // The adapter callback is the mandatory close/write fence.
+                // Release capturing memory BEFORE a queued full RAW develop.
+                reservation?.close(); reservation = null
+                if (result?.saved != null && result.saved == capture.dng.absoluteFile && capture.dng.length() > 0L) {
+                    val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
+                        checkRawMeter = false)
+                    submitted = withContext(ProcessDispatchers.io) {
+                        SpCameraDevelop.submit(app, capture, frozen, useDng = true, appOnly = appOnly,
+                            dedicatedRawOnly = true) != null
+                    }
+                    mutableNotice.value = ++noticeSequence to if (submitted) "saved" else "retained"
+                } else {
+                    // If the writer had a verified completed private part, keep
+                    // it rather than silently deleting or exposing it to the gallery.
+                    val part = result?.recoverablePart?.takeIf { it.isFile }
+                    if (part != null) {
+                        withContext(ProcessDispatchers.io) {
+                            if (!capture.dng.exists() && part.renameTo(capture.dng)) {
+                                capture.retainDngOnly()
+                            }
+                        }
+                    }
+                    mutableNotice.value = ++noticeSequence to (result?.reason ?: "not_started")
+                }
+            } catch (failure: Throwable) {
+                Diag.w("maximum RAW capture stopped: ${failure.javaClass.simpleName}")
+                mutableNotice.value = ++noticeSequence to "stopped"
+            } finally {
+                runCatching { reservation?.close() }
+                // The target may already have a committed DNG even if the
+                // photo journal failed. Do not discard it or any .part file.
+                try {
+                    if (!submitted) target?.takeIf { it.dng.isFile && it.dng.length() > 0L }?.let {
+                        withContext(ProcessDispatchers.io) { runCatching { it.retainDngOnly() } }
+                    }
+                } finally {
+                    if (current === owner) {
+                        current = null
+                        mutableBusy.value = false
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private suspend fun waitForClosed(camera: Camera) = suspendCancellableCoroutine<Unit> { continuation ->
+        val states = camera.cameraInfo.cameraState
+        lateinit var observer: Observer<CameraState>
+        observer = Observer { state ->
+            if (state?.type == CameraState.Type.CLOSED && continuation.isActive) {
+                states.removeObserver(observer)
+                continuation.resume(Unit)
+            }
+        }
+        states.observeForever(observer)
+        continuation.invokeOnCancellation {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { states.removeObserver(observer) }
+        }
+    }
+}

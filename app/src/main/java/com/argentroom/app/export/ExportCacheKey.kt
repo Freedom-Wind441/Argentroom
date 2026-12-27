@@ -29,6 +29,8 @@
  */
 package com.argentroom.app.export
 
+import com.argentroom.app.masks.hasSemantic
+
 import com.argentroom.app.look.*
 import com.argentroom.app.render.*
 import com.argentroom.app.source.*
@@ -61,8 +63,6 @@ internal object ExportCacheKey {
         val vibrance: Float,
         val gamutCompress: Float,
         val localAdjustments: List<com.argentroom.app.masks.LocalAdjustment>,
-        /** Fingerprint of the skin field the skin masks were bound to; null when no mask needs one. */
-        val skinField: String? = null,
         val filmicLc: Boolean = false,
     )
 
@@ -108,7 +108,9 @@ internal object ExportCacheKey {
                 line("grade.adjustment.$index", adjustment.toString())
             }
             // Only present with a skin mask, so every key without one is unchanged.
-            grade.skinField?.let { line("grade.skinField", it) }
+            // Old cached output containing active AI corrections must never be
+            // reused after this release retires that feature.
+            if (grade.localAdjustments.any { it.mask.hasSemantic }) line("grade.legacySemantic", "inactive-v1")
 
             // Enumerated rather than delegated: OutputDescriptor.toString() is a summary.
             line("out.format", descriptor.format.name)

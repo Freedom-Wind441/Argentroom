@@ -51,8 +51,9 @@ fun decodeRawToLinear(
     chromaNoise: Float = 0f,
     admittedBytes: Long = 0L,
     allowReducedFallback: Boolean = true,
+    preferFullResolutionPreview: Boolean = false,
 ): LinearImage {
-    return decodeRawWithMemoryFallback(maxEdge, memoryDegraded, allowReducedFallback) { edge, halfSize ->
+    return decodeRawWithMemoryFallback(maxEdge, memoryDegraded, allowReducedFallback, preferFullResolutionPreview) { edge, halfSize ->
         decodeRawAtEdge(
             ctx, uri, wb, temperatureK, tint, edge, halfSize, cancellation,
             hotPixels, chromaNoise, admittedBytes,
@@ -71,11 +72,12 @@ internal fun <T> decodeRawWithMemoryFallback(
     memoryDegraded: AtomicBoolean? = null,
     /** False for an export: a reduced decode would be refused anyway, so fail at once. */
     allowReducedFallback: Boolean = true,
+    preferFullResolutionPreview: Boolean = false,
     decode: (edge: Int, halfSize: Boolean) -> T,
 ): T {
     if (!allowReducedFallback) return decode(maxEdge.coerceAtLeast(MIN_RAW_FALLBACK_EDGE), false)
     var attemptEdge = maxEdge.coerceAtLeast(MIN_RAW_FALLBACK_EDGE)
-    var halfSize = maxEdge <= HALF_DECODE_EDGE_THRESHOLD
+    var halfSize = maxEdge <= HALF_DECODE_EDGE_THRESHOLD && !preferFullResolutionPreview
     while (true) {
         try {
             return decode(attemptEdge, halfSize)

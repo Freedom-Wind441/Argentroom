@@ -116,7 +116,7 @@ class SettingsScreenUiTest {
         val calls = show()
         compose.onNodeWithText(str(R.string.studio_glass)).assertDoesNotExist()
         compose.onNodeWithText(str(R.string.studio_material)).assertDoesNotExist()
-        compose.onNodeWithText(str(R.string.studio_opaque)).assertDoesNotExist()
+        compose.onNodeWithText(str(R.string.studio_reduce_transparency)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(str(R.string.screen_settings_theme)).performScrollTo().assertIsDisplayed()
         click(R.string.export_darkroom_animation)
         assertEquals(listOf(SettingsAction.SetDarkroomAnimation(false)), calls.settings)
@@ -144,19 +144,20 @@ class SettingsScreenUiTest {
         val calls = show(base.copy(studioStyle = StudioStyle.GLASS))
         compose.onNodeWithText(str(R.string.screen_settings_theme)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(str(R.string.studio_glass)).assertDoesNotExist()
-        compose.onNodeWithText(str(R.string.studio_opaque)).assertDoesNotExist()
+        compose.onNodeWithText(str(R.string.studio_reduce_transparency)).performScrollTo().assertIsDisplayed()
         click(R.string.studio_access)
         assertEquals(1, calls.access)
         assertTrue(calls.settings.isEmpty())
     }
 
-    @Test fun materialHidesOpacityToggleAndKeepsSystemPalette() {
+    @Test fun materialKeepsAccessibilityTransparencyAndSystemPalette() {
         val calls = show(base.copy(studioStyle = StudioStyle.MATERIAL))
         compose.onNodeWithText(str(R.string.studio_glass)).assertDoesNotExist()
         compose.onNodeWithText(str(R.string.studio_material)).assertDoesNotExist()
-        compose.onNodeWithText(str(R.string.studio_opaque)).assertDoesNotExist()
+        compose.onNodeWithText(str(R.string.studio_reduce_transparency)).performScrollTo().assertIsDisplayed()
+        click(R.string.studio_reduce_transparency)
         click(R.string.screen_settings_dynamic_color)
-        assertEquals(listOf(SettingsAction.SetDynamicColor(true)), calls.settings)
+        assertEquals(listOf(SettingsAction.SetReduceTransparency(true), SettingsAction.SetDynamicColor(true)), calls.settings)
     }
 
     @Test
@@ -216,6 +217,15 @@ class SettingsScreenUiTest {
         click(R.string.screen_settings_auto_update)
         assertEquals(listOf(UpdateAction.CheckNow, UpdateAction.ShowOffer, UpdateAction.SetAutoDownload(true),
             UpdateAction.SetAutoCheck(false)), calls.updates)
+    }
+
+    @Test fun directUpdateChannelOffersExplicitBetaChoiceAndWarning() {
+        val calls = show(update = UpdateUiState(enabled = true, autoCheck = false))
+        compose.onNodeWithText(str(R.string.github_update_channel_stable)).assertExists()
+        click(R.string.github_update_channel_title)
+        compose.onNodeWithText(str(R.string.github_update_channel_warning)).assertExists()
+        compose.onNodeWithText(str(R.string.github_update_channel_beta)).performClick()
+        assertEquals(listOf(UpdateAction.SetChannel(ReleaseChannel.BETA)), calls.updates)
     }
 
     @Test fun offlineSettingsDoNotOfferNetworkChecks() {

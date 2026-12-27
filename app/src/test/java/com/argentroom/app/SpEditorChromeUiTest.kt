@@ -250,18 +250,21 @@ class SpEditorChromeUiTest {
         val events = mutableListOf<String>()
         var held by mutableStateOf(false)
         var locked by mutableStateOf(false)
+        var shown by mutableStateOf(after)
+        var rendering by mutableStateOf(false)
+        var revision by mutableStateOf(0)
         compose.setContent {
             SpektraTheme(dark = true, dynamicColor = false) {
                 CompositionLocalProvider(LocalSpPhoneCanvas provides true, LocalSpReduceMotion provides true) {
                     Box(Modifier.size(280.dp).testTag("render")) {
                         PreviewRegion(
                             zoomRequests = kotlinx.coroutines.flow.emptyFlow(),
-                            preview = after, placeholder = null, before = before,
-                            busy = false, decoding = false, exporting = locked, renderErr = null,
+                            preview = shown, placeholder = null, before = before,
+                            busy = rendering, decoding = false, exporting = locked, renderErr = null,
                             compareMode = false, showHistogram = false, showClipping = false,
                             gpuEnabled = false, gpuProxy = null, gpuLut = null, gpuGain = 1f,
                             onPointPicked = { _, _ -> events += "tap" },
-                            onOpenMagnifier = { events += "magnifier" }, renderKey = 0,
+                            onOpenMagnifier = { events += "magnifier" }, renderKey = revision,
                             roiOverlay = null, onRoiSettled = { events += "roi" }, onRoiCleared = {},
                             peekOriginal = held, onPhonePeek = { held = it; events += if (it) "down" else "up" },
                         )
@@ -274,11 +277,25 @@ class SpEditorChromeUiTest {
         compose.mainClock.advanceTimeBy(750)
         compose.runOnIdle {
             assertEquals(listOf("down"), events)
+            rendering = true
+            revision++
+        }
+        compose.mainClock.advanceTimeBy(700)
+        compose.runOnIdle {
+            shown = Bitmap.createBitmap(160, 100, Bitmap.Config.ARGB_8888)
+            rendering = false
+            revision++
+            assertTrue(held)
+        }
+        compose.mainClock.advanceTimeBy(700)
+        action(R.string.tool_viewer_original_desc).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf("down"), events)
             locked = true
         }
         compose.waitForIdle()
         action(R.string.tool_viewer_original_desc).assertDoesNotExist()
-        plate.performTouchInput { advanceEventTime(750); up() }
+        plate.performTouchInput { advanceEventTime(2_150); up() }
         compose.mainClock.advanceTimeBy(600)
         compose.runOnIdle {
             assertFalse(held)

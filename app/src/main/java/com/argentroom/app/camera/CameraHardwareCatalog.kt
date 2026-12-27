@@ -77,7 +77,10 @@ internal fun cameraHardwareCatalog(context: Context, provider: ProcessCameraProv
             id = if (physicalId == null) "camera:$logicalId" else "camera:$logicalId/physical:$physicalId",
             logicalId = logicalId, physicalId = physicalId, front = front, equivalentMm = mm,
             actualFocalMm = focal?.takeIf { it.isFinite() && it > 0f },
-            rawSizes = ordinary(ImageFormat.RAW_SENSOR), jpegSizes = ordinary(ImageFormat.JPEG),
+            rawSizes = if (c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW) == true) ordinary(ImageFormat.RAW_SENSOR)
+                else emptyList(),
+            jpegSizes = ordinary(ImageFormat.JPEG),
             maximumModeRaw = maxRaw,
             maximumReadout = if (Build.VERSION.SDK_INT >= 31 && maxRaw != null) {
                 maximumReadout(c, maxRaw)
@@ -180,3 +183,81 @@ private fun maximumReadout(c: CameraCharacteristics, raw: Size): MaximumReadout 
         }.getOrNull(),
     )
 }
+
+/** A live Camera2 result, not the requested physical ID. CameraX remains the
+ * sole session owner; the callback only observes capture metadata. */
+internal data class CameraOpticsObservation(val physicalId: String?, val focalMm: Float?, val zoomRatio: Float?)
+
+@androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
+internal fun observeCameraOptics(
+    builder: androidx.camera.core.Preview.Builder,
+    onOptics: (CameraOpticsObservation) -> Unit,
+) {
+    androidx.camera.camera2.interop.Camera2Interop.Extender(builder)
+        .setSessionCaptureCallback(object : android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(
+                session: android.hardware.camera2.CameraCaptureSession,
+                request: android.hardware.camera2.CaptureRequest,
+                result: android.hardware.camera2.TotalCaptureResult,
+            ) {
+                val id = if (Build.VERSION.SDK_INT >= 28) runCatching {
+                    result.get(android.hardware.camera2.CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                }.getOrNull() else null
+                val focal = runCatching {
+                    val physical = if (Build.VERSION.SDK_INT >= 28 && id != null)
+                        result.physicalCameraResults[id] else null
+                    (physical ?: result).get(android.hardware.camera2.CaptureResult.LENS_FOCAL_LENGTH)
+                }.getOrNull()?.takeIf { it.isFinite() && it > 0f }
+                val zoom = if (Build.VERSION.SDK_INT >= 30) runCatching {
+                    result.get(android.hardware.camera2.CaptureResult.CONTROL_ZOOM_RATIO)
+                }.getOrNull()?.takeIf { it.isFinite() && it > 0f } else null
+                onOptics(CameraOpticsObservation(id, focal, zoom))
+            }
+        })
+}
+
+internal fun resolveActiveCameraOptics(
+    choices: List<CameraHardwareLens>, observation: CameraOpticsObservation?,
+): CameraHardwareLens? {
+    observation ?: return null
+    val byId = observation.physicalId?.let { id ->
+        choices.singleOrNull { it.physicalId == id || (it.physicalId == null && it.logicalId == id) }
+    }
+    if (byId != null) {
+        val focal = observation.focalMm
+        // An observed active physical ID and contradictory focal metadata do
+        // not prove a safe RAW crop. The caller uses the JPEG in that case.
+        if (focal != null && byId.actualFocalMm != null &&
+            kotlin.math.abs(focal - byId.actualFocalMm) > maxOf(.1f, byId.actualFocalMm * .05f)) return null
+        return byId
+    }
+    val focal = observation.focalMm ?: return null
+    return choices.singleOrNull {
+        it.actualFocalMm?.let { known -> kotlin.math.abs(known - focal) <= maxOf(.1f, known * .05f) } == true
+    }
+}
+
+internal fun CameraHardwareLens.rawGeometry(): Pair<List<Pair<Int, Int>>, Float?>? =
+    rawSizes.filter { it.width in 1..32768 && it.height in 1..32768 }
+        .map { it.width to it.height }.distinct().take(64)
+        .takeIf { it.isNotEmpty() }?.let { it to actualFocalMm }
+
+internal fun maximumRawExifOrientation(manager: CameraManager, cameraId: String, rotation: Int): Int? =
+    runCatching {
+        val sensor = manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.SENSOR_ORIENTATION)
+            ?: return null
+        val displayDegrees = when (rotation) {
+            android.view.Surface.ROTATION_0 -> 0
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> return null
+        }
+        when ((sensor - displayDegrees + 360) % 360) {
+            0 -> 1
+            90 -> 6
+            180 -> 3
+            270 -> 8
+            else -> null
+        }
+    }.getOrNull()

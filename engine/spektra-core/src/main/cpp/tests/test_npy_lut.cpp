@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -64,24 +66,32 @@ std::vector<char> little_endian(uint64_t bits, size_t width) {
 
 bool expect_rejected(const char* label, const std::vector<char>& bytes,
                      const char* expected_message) {
-    try {
-        (void)spk::parse_npy(bytes.data(), bytes.size(), label);
-    } catch (const std::runtime_error& error) {
-        if (std::strstr(error.what(), expected_message) != nullptr) return true;
-        std::fprintf(stderr, "%s: wrong error: %s\n", label, error.what());
+    for (bool compact : {false, true}) {
+        try {
+            if (compact) (void)spk::parse_spectra_npy(bytes.data(), bytes.size(), label);
+            else (void)spk::parse_npy(bytes.data(), bytes.size(), label);
+        } catch (const std::runtime_error& error) {
+            if (std::strstr(error.what(), expected_message) != nullptr) continue;
+            std::fprintf(stderr, "%s: wrong error: %s\n", label, error.what());
+            return false;
+        }
+        std::fprintf(stderr, "%s: hostile input was accepted (compact=%d)\n", label, compact);
         return false;
     }
-    std::fprintf(stderr, "%s: hostile input was accepted\n", label);
-    return false;
+    return true;
 }
 
 bool expect_value(const char* label, const std::vector<char>& bytes,
                   double expected) {
     try {
         const spk::NdArray parsed = spk::parse_npy(bytes.data(), bytes.size(), label);
+        const auto spectral = spk::parse_spectra_npy(bytes.data(), bytes.size(), label);
+        const bool half = std::strstr(label, "f16") != nullptr;
         if (parsed.shape == std::vector<int>({1}) && parsed.data.size() == 1u &&
-            parsed.data[0] == expected) {
-            return true;
+            parsed.data[0] == expected && spectral.shape == parsed.shape &&
+            spectral.size() == 1u && spectral.compact() == half) {
+            double widened = half ? static_cast<double>(spectral.exact_half[0]) : spectral.wide[0];
+            return std::memcmp(&widened, &parsed.data[0], sizeof(widened)) == 0;
         }
         std::fprintf(stderr, "%s: decoded value/shape mismatch\n", label);
     } catch (const std::exception& error) {
@@ -259,6 +269,73 @@ int main(int argc, char** argv) {
             shipped.data.size() == 2'985'984u;
         if (!shipped_ok) std::fprintf(stderr, "shipped spectra NPY shape/count changed\n");
         ok &= shipped_ok;
+        std::ifstream stream(argv[1], std::ios::binary);
+        const std::vector<char> bytes((std::istreambuf_iterator<char>(stream)), {});
+        const auto spectral = spk::parse_spectra_npy(bytes.data(), bytes.size(), argv[1]);
+        bool exact = spectral.compact() && spectral.wide.empty() &&
+            spectral.shape == shipped.shape && spectral.size() == shipped.data.size();
+        for (size_t i = 0; exact && i < spectral.size(); ++i) {
+            double widened = spectral.exact_half[i];
+            exact = std::memcmp(&widened, &shipped.data[i], sizeof(widened)) == 0;
+        }
+        if (!exact) std::fprintf(stderr, "compact spectra differs from original float64 decode\n");
+        ok &= exact;
+        if (exact) std::printf("SPECTRA_EXACT_STORAGE: %zu values, %zu bytes\n",
+                              spectral.size(), spectral.exact_half.size() * sizeof(float));
+        std::vector<char> packed = {'S','P','K','D','1',0,0,0};
+        packed.insert(packed.end(), bytes.begin(), bytes.end());
+        constexpr size_t n = 192u * 192u * 81u;
+        char* pay = packed.data() + 8u + 128u;
+        for (const auto stride : {192u * 81u, 81u, 1u}) {
+            const size_t dim = stride == 1u ? 81u : 192u;
+            for (size_t i = n; i-- > 0;) if ((i / stride) % dim != 0u) {
+                uint16_t v, prev;
+                std::memcpy(&v, pay + i*2u, 2u);
+                std::memcpy(&prev, pay + (i-stride)*2u, 2u);
+                v = static_cast<uint16_t>(v-prev);
+                std::memcpy(pay + i*2u, &v, 2u);
+            }
+        }
+        // Real canonical asset through SPKD3's nibble and planar escape format.
+        std::vector<char> nibble3(packed.begin(), packed.begin() + 136u);
+        nibble3[4] = '3';
+        nibble3.resize(136u + n / 2u);
+        std::vector<char> low, high;
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t bits;
+            std::memcpy(&bits, pay + i*2u, 2u);
+            const uint16_t zig = static_cast<uint16_t>((static_cast<uint32_t>(bits) << 1u) ^
+                (0u - (static_cast<uint32_t>(bits) >> 15u)));
+            const uint8_t symbol = static_cast<uint8_t>(std::min<uint16_t>(zig, 15u));
+            nibble3[136u + i/2u] = static_cast<char>(
+                static_cast<uint8_t>(nibble3[136u + i/2u]) | (symbol << ((i & 1u) * 4u)));
+            if (zig >= 15u) {
+                const uint16_t ext = zig - 15u;
+                low.push_back(static_cast<char>(ext & 255u));
+                high.push_back(static_cast<char>(ext >> 8u));
+            }
+        }
+        nibble3.insert(nibble3.end(), low.begin(), low.end());
+        nibble3.insert(nibble3.end(), high.begin(), high.end());
+        const size_t off3 = spk::restore_delta_spectra(nibble3, "canonical nibble fixture");
+        const bool same_npy3 = off3 == 8u && nibble3.size() == bytes.size()+off3 &&
+            std::memcmp(nibble3.data()+off3, bytes.data(), bytes.size()) == 0;
+        ok &= same_npy3;
+        if (same_npy3) std::puts("NIBBLE_SPECTRA_RESTORED: identical NPY bytes");
+
+        auto rejected_delta = [&](std::vector<char> corrupt) {
+            try { (void)spk::restore_delta_spectra(corrupt, "corrupt"); return false; }
+            catch (const std::runtime_error&) { return true; }
+        };
+        auto corrupt = packed; corrupt[0] ^= 1; ok &= rejected_delta(std::move(corrupt));
+        corrupt = packed; corrupt.pop_back(); ok &= rejected_delta(std::move(corrupt));
+        corrupt = packed; corrupt[500] ^= 1; ok &= rejected_delta(std::move(corrupt));
+        const size_t off = spk::restore_delta_spectra(packed, "shipped delta fixture");
+        const bool same_npy = off == 8u && packed.size() == bytes.size()+off &&
+            std::memcmp(packed.data()+off, bytes.data(), bytes.size()) == 0;
+        ok &= same_npy;
+        if (same_npy) std::puts("DELTA_SPECTRA_RESTORED: identical NPY bytes");
+
     } catch (const std::exception& error) {
         std::fprintf(stderr, "shipped spectra NPY rejected: %s\n", error.what());
         ok = false;

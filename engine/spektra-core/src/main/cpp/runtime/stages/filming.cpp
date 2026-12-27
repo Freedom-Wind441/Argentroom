@@ -399,15 +399,16 @@ namespace {
 // is correlate1d with mode='reflect' (d c b a | a b c d | d c b a). The kernel is
 // symmetric so correlate == convolve. All arithmetic stays in double to match
 // the oracle's np.double LUT path.
-NdArray blur_spectra_lut_spectral(const NdArray& lut, double sigma) {
-    const int ni = lut.shape[0];
-    const int nj = lut.shape[1];
-    const int ns = lut.shape[2];  // spectral axis length
+template<typename T>
+NdArray blur_spectra_lut_spectral(const std::vector<int>& shape, const T* data, size_t count, double sigma) {
+    const int ni = shape[0];
+    const int nj = shape[1];
+    const int ns = shape[2];  // spectral axis length
 
     // SciPy: lw = int(truncate*sd + 0.5), truncate=4.0.
     int lw = static_cast<int>(4.0 * sigma + 0.5);
     if (lw < 0) lw = 0;
-    if (lw == 0) return lut;  // degenerate kernel {1.0} -> identity
+    if (lw == 0) return NdArray{shape, std::vector<double>(data, data + count)};  // exact widen / identity
 
     // Weights: exp(-0.5/sigma^2 * x^2) over x in [-lw, lw], then normalise.
     const int ksize = 2 * lw + 1;
@@ -423,8 +424,8 @@ NdArray blur_spectra_lut_spectral(const NdArray& lut, double sigma) {
     for (int k = 0; k < ksize; ++k) w[k] /= wsum;
 
     NdArray out;
-    out.shape = lut.shape;
-    out.data.assign(lut.data.size(), 0.0);
+    out.shape = shape;
+    out.data.assign(count, 0.0);
 
     // reflect(i, n): scipy.ndimage mode='reflect'.
     auto reflect = [](int i, int n) -> int {
@@ -440,7 +441,7 @@ NdArray blur_spectra_lut_spectral(const NdArray& lut, double sigma) {
 
     for (int i = 0; i < ni; ++i) {
         for (int j = 0; j < nj; ++j) {
-            const double* in = &lut.data[(static_cast<size_t>(i) * nj + j) * ns];
+            const T* in = &data[(static_cast<size_t>(i) * nj + j) * ns];
             double* o = &out.data[(static_cast<size_t>(i) * nj + j) * ns];
             for (int s = 0; s < ns; ++s) {
                 double acc = 0.0;
@@ -559,7 +560,8 @@ void filming_sensitivity_weights(const Profile& film, const double* illuminant,
 
 }
 
-NdArray build_filming_tc_lut(const Profile& film, const NdArray& spectra_lut_in,
+static NdArray build_filming_tc_lut_storage(const Profile& film,
+                             const std::vector<int>& shape, const double* wide, const float* compact, size_t count,
                              const double* illuminant,
                              float spectral_gaussian_blur, bool apply_window,
                              bool apply_surface, const float* filter_uv,
@@ -575,11 +577,13 @@ NdArray build_filming_tc_lut(const Profile& film, const NdArray& spectra_lut_in,
     NdArray spectra_lut_blurred;
     const bool do_blur = spectral_gaussian_blur > 0.0f;
     if (do_blur) {
-        spectra_lut_blurred =
-            blur_spectra_lut_spectral(spectra_lut_in,
-                                      static_cast<double>(spectral_gaussian_blur));
+        // Preserve the optional spectral blur entirely in float64. Choose
+        // the original storage outside the loops, then widen each source tap.
+        if (compact) spectra_lut_blurred =
+            blur_spectra_lut_spectral(shape, compact, count, static_cast<double>(spectral_gaussian_blur));
+        else spectra_lut_blurred =
+            blur_spectra_lut_spectral(shape, wide, count, static_cast<double>(spectral_gaussian_blur));
     }
-    const NdArray& spectra_lut = do_blur ? spectra_lut_blurred : spectra_lut_in;
 
     int S = film.n_samples;  // 81
     // The film eye: the per-channel sensitivity weights folded into the spectra
@@ -589,27 +593,33 @@ NdArray build_filming_tc_lut(const Profile& film, const NdArray& spectra_lut_in,
                                 camera_filter, &sw);
 
     // tc_lut[i,j,c] = sum_s spectra_lut[i,j,s] * sens_window[s,c]
-    int L = spectra_lut.shape[0];
-    int Ssl = spectra_lut.shape[2];
+    int L = shape[0];
+    int Ssl = shape[2];
     NdArray tc_lut;
     tc_lut.shape = {L, L, 3};
     tc_lut.data.assign(static_cast<size_t>(L) * L * 3, 0.0);
-    for (int i = 0; i < L; ++i) {
-        for (int j = 0; j < L; ++j) {
-            const double* spec = &spectra_lut.data[(static_cast<size_t>(i) * L + j) * Ssl];
-            double acc[3] = {0, 0, 0};
-            for (int s = 0; s < Ssl; ++s) {
-                double sp = spec[s];
-                acc[0] += sp * sw[s * 3 + 0];
-                acc[1] += sp * sw[s * 3 + 1];
-                acc[2] += sp * sw[s * 3 + 2];
+    // Dispatch once, never test storage inside the ~3M-sample contraction.
+    auto contract = [&](const auto* values) {
+        for (int i = 0; i < L; ++i) {
+            for (int j = 0; j < L; ++j) {
+                const auto* spec = &values[(static_cast<size_t>(i) * L + j) * Ssl];
+                double acc[3] = {0, 0, 0};
+                for (int s = 0; s < Ssl; ++s) {
+                    double sp = static_cast<double>(spec[s]);
+                    acc[0] += sp * sw[s * 3 + 0];
+                    acc[1] += sp * sw[s * 3 + 1];
+                    acc[2] += sp * sw[s * 3 + 2];
+                }
+                double* o = &tc_lut.data[(static_cast<size_t>(i) * L + j) * 3];
+                o[0] = acc[0];
+                o[1] = acc[1];
+                o[2] = acc[2];
             }
-            double* o = &tc_lut.data[(static_cast<size_t>(i) * L + j) * 3];
-            o[0] = acc[0];
-            o[1] = acc[1];
-            o[2] = acc[2];
         }
-    }
+    };
+    if (do_blur) contract(spectra_lut_blurred.data.data());
+    else if (compact) contract(compact);
+    else contract(wide);
 
     // Optional log-exposure-correction surface: raw_lut *= 2**surface, where
     // surface is the per-cell, per-channel poly4 correction over the (L, L) tc grid
@@ -679,6 +689,32 @@ NdArray build_filming_tc_lut(const Profile& film, const NdArray& spectra_lut_in,
     }
     return tc_lut;
 }
+
+NdArray build_filming_tc_lut(const Profile& film, const NdArray& lut,
+                             const double* illuminant,
+                             float spectral_gaussian_blur, bool apply_window,
+                             bool apply_surface, const float* filter_uv,
+                             const float* filter_ir, InputGamutCompress input_gamut_compress,
+                             double in_gamut_knee_threshold, double in_gamut_knee_limit,
+                             double in_gamut_knee_power, const char* camera_filter) {
+    return build_filming_tc_lut_storage(film, lut.shape, lut.data.data(), nullptr, lut.data.size(),
+      illuminant, spectral_gaussian_blur, apply_window, apply_surface, filter_uv, filter_ir,
+      input_gamut_compress, in_gamut_knee_threshold, in_gamut_knee_limit, in_gamut_knee_power, camera_filter);
+}
+
+NdArray build_filming_tc_lut(const Profile& film, const SpectraTable& lut,
+                             const double* illuminant,
+                             float spectral_gaussian_blur, bool apply_window,
+                             bool apply_surface, const float* filter_uv,
+                             const float* filter_ir, InputGamutCompress input_gamut_compress,
+                             double in_gamut_knee_threshold, double in_gamut_knee_limit,
+                             double in_gamut_knee_power, const char* camera_filter) {
+    return build_filming_tc_lut_storage(film, lut.shape, lut.wide.data(),
+      lut.compact() ? lut.exact_half.data() : nullptr, lut.size(),
+      illuminant, spectral_gaussian_blur, apply_window, apply_surface, filter_uv, filter_ir,
+      input_gamut_compress, in_gamut_knee_threshold, in_gamut_knee_limit, in_gamut_knee_power, camera_filter);
+}
+
 
 namespace {
 

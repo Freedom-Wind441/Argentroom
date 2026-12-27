@@ -572,10 +572,13 @@ internal class AlbumsViewModel(
 
     fun clearSelection() { _selection.value = emptySet() }
 
-    /** The album's frames as Library entries, with Edited marks read on [io]; measures their shapes. */
+    /** The album's frames as Library entries, with Edited marks read on [io]. */
     suspend fun entriesOf(album: Album): List<LibraryEntry> = withContext(io) {
         // Album metadata was recorded at import. Never use its date to validate a current thumbnail.
         val scope = LibraryRevision.ListingScope()
         markEdited(album.items.map { it.toEntry(listing = scope) }, coroutineContext[Job], hasEdit)
-    }.also(aspectTracker::measure)
+    }
+
+    /** The square grid and closed album do not need to probe every file's aspect. */
+    fun measureAspects(entries: List<LibraryEntry>) = aspectTracker.measure(entries)
 }

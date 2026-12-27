@@ -14,6 +14,7 @@ import com.argentroom.app.editor.*
 import com.argentroom.app.library.*
 import com.argentroom.app.render.*
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CropBoxTest {
@@ -63,5 +64,17 @@ class CropBoxTest {
         assertEquals(0, box.y0)
         assertEquals(4000, box.height)
         assertEquals(4003, box.width)
+    }
+
+    @org.junit.Test fun cameraDigitalCropRequestsRealSourceSamplesWithoutUpscaling() {
+        for (z in listOf(1f,2f,3.4f)) {
+            val edge = com.argentroom.app.render.cropAwarePreviewSourceEdge(640,z>1f,1f/z to .75f/z)
+            assertTrue(edge >= 640)
+            assertTrue(edge <= 4096)
+            val effective = edge / z
+            assertTrue(effective >= 639f)
+        }
+        assertEquals(4096,com.argentroom.app.render.cropAwarePreviewSourceEdge(1024,true,.01f to .01f))
+        assertEquals(640,com.argentroom.app.render.cropAwarePreviewSourceEdge(640,false,.1f to .1f))
     }
 }

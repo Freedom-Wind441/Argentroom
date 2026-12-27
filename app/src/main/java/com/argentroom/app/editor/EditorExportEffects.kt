@@ -33,6 +33,8 @@ import com.argentroom.engine.SpektraEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
@@ -371,7 +373,7 @@ internal suspend fun CoroutineScope.runSpeculativePrerender(
     // #270: the render runs as a tracked flight, not as this effect's child, so an
     // export of this very edit can join it instead of throwing it away (see
     // PrerenderFlight). Any other cancellation of this effect cancels it as before.
-    val flight = RenderPayloads.flight.launch(key) {
+    val flight = RenderPayloads.flight.launchFresh(key) { offer ->
         withContext(dispatchers.default) {
             val image = decodeSourceRequest(request, EXPORT_MAX_EDGE_PX, dispatchers.io).image
             // Ultra HDR's scene tap reads the decode, which an export served from
@@ -403,30 +405,34 @@ internal suspend fun CoroutineScope.runSpeculativePrerender(
                 // holding budget the real export will need (#269).
                 releaseGpuAfterFullResRender("pre-render")
             }
-            rendered.use {
-                val flightJob = currentCoroutineContext().job
-                val stored = try {
-                    store.put(key, it, sceneTap) { !flightJob.isActive }
-                } catch (cancelled: CancellationException) {
-                    it.reportOutcome(AppRenderOutcome.CANCELLED)
-                    throw cancelled
-                }
-                // A stored payload WAS consumed — its bytes outlive the result. One that
-                // could not be stored is a render nothing ever used.
-                it.reportOutcome(
-                    if (stored) AppRenderOutcome.CONSUMED else AppRenderOutcome.FAILED,
-                )
-                stored
-            }
+            val flightJob = currentCoroutineContext().job
+            store.deliverOrStore(key, rendered, sceneTap, offer) { !flightJob.isActive }
         }
     }
     runCatching {
         try {
-            flight.await()
+            coroutineScope {
+                // Only while a speculative full-size flight really exists.
+                // A power/thermal/memory transition can make its hypothetical
+                // saving not worth the cost, but a user-export claim wins.
+                val monitor = launch {
+                    while (flight.isActive) {
+                        delay(1_500L)
+                        if (!flight.isActive || exportVm.current.inFlight) break
+                        val keep = withContext(dispatchers.io) { runCatching { RenderPayloads.continuePrerender(app) }.getOrDefault(true) }
+                        if (!keep) {
+                            if (RenderPayloads.flight.cancelSpeculation(flight))
+                                Diag.i("pre-render stopped by live device conditions")
+                            break
+                        }
+                    }
+                }
+                try { flight.await() } finally { monitor.cancel() }
+            }
         } catch (cancelled: CancellationException) {
             // An export start cancels this effect (it is one of its keys); the export
             // then settles the flight itself. Anything else ends the speculation here.
-            if (!exportVm.current.inFlight) flight.cancel()
+            if (!exportVm.current.inFlight) RenderPayloads.flight.cancelSpeculation(flight)
             throw cancelled
         }
     }.onSuccess { stored ->

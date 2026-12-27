@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import com.argentroom.app.editor.EditorSession
@@ -84,8 +85,19 @@ class MaskIntegrityTest {
     @Test fun gradientDoesNotEraseSubtractionAndIntersection() =
         verifySlider(line, R.string.tool_masks_start_x, line.copy(x0 = .5f))
 
-    @Test fun skinEdgeDoesNotEraseSubtractionAndIntersection() =
-        verifySlider(skin, R.string.tool_masks_skin_softness, skin.copy(softness = .5f))
+    @Test fun retiredLegacyMaskIsVisibleButReadOnlyAndNoNewAiButtonExists() {
+        val s=EditorSession(document=null,rotationDegrees=0)
+        val old=com.argentroom.app.masks.MaskJson.fromJson(
+            com.argentroom.app.masks.MaskJson.toJson(listOf(layer(skin)))).single()
+        s.params.localAdjustments=listOf(old)
+        compose.setContent { MaterialTheme { Column(Modifier.verticalScroll(rememberScrollState())) {
+            MasksSection(s.params,0,{})
+        } } }
+        val label=RuntimeEnvironment.getApplication().getString(R.string.legacy_person_mask_inactive)
+        compose.onNodeWithText(label).performScrollTo().assertExists()
+        compose.onNodeWithText("皮肤（AI）").assertDoesNotExist()
+        compose.runOnIdle { assertSame(old,s.params.localAdjustments.single()) }
+    }
 
     @Test fun onPhotoAndSliderGeometryRespectEmptyMasksAndIdentity() {
         val empty = Mask(invert = true, opacity = .33f)

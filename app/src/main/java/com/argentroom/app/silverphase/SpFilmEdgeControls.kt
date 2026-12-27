@@ -56,6 +56,9 @@ internal fun SpFilmEdgeControls(state: ParamsState, enabled: Boolean, onInteract
         "120_6x9" to R.string.sp_edge_6x9, "135_xpan" to R.string.sp_edge_xpan,
         "120_6x12" to R.string.sp_edge_6x12, "120_6x17" to R.string.sp_edge_6x17,
     ) { state.filmEdge = edge.copy(format = it) }
+    SpFlag(spS(R.string.camera_output_fit), edge.preserveComposition, enabled) {
+        state.filmEdge = edge.copy(preserveComposition = it)
+    }
     choices(R.string.sp_edge_mode, edge.mode, "strip" to R.string.sp_edge_strip, "filed" to R.string.sp_edge_filed) {
         state.filmEdge = edge.copy(mode = it)
     }

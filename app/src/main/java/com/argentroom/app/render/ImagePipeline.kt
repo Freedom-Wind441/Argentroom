@@ -93,11 +93,13 @@ class DecodeTimings {
     var preservedWideGamut: Boolean = false
     /** True when an API 34+ Ultra HDR gainmap was reconstructed into scene-linear ProPhoto RGB. */
     var reconstructedHdrGainMap: Boolean = false
+    var cameraBaseOnly: Boolean = false
     /** Framework numeric ID only. Never log user-provided ICC names or source paths. */
     internal var bitmapProfileId: Int? = null
 
     internal fun diagnostics(): String {
         val route = when {
+            cameraBaseOnly -> "camera-jpeg-base"
             reconstructedHdrGainMap -> "ultrahdr-gainmap"
             preservedWideGamut -> "profile-rgb8"
             usedNativeIngress -> "srgb-rgb8"
@@ -208,6 +210,51 @@ internal fun displayRegionBitmap(img: LinearImage, box: CropBox, checkpoint: () 
         displayRegionArgb(img, box, checkpoint), box.width, box.height, Bitmap.Config.ARGB_8888,
     )
 
+/** A bounded, genuine source proof. Average each exact source ROI cell in
+ * linear light before viewing sRGB; no full-resolution crop or RGB copy.
+ * The output never enlarges the original. */
+internal fun sampledDisplayRegionBitmap(src: LinearImage, box: CropBox, maxEdge: Int): Bitmap {
+    require(maxEdge in 1..1600 && box.width > 0 && box.height > 0 &&
+        box.x0 >= 0 && box.y0 >= 0 && box.width <= src.width - box.x0 &&
+        box.height <= src.height - box.y0)
+    val (w,h) = cameraProofDimensions(box.width, box.height, maxEdge)
+    if (w == box.width && h == box.height) return displayRegionBitmap(src, box)
+    val pixels = IntArray(w*h)
+    src.acquireDataLease().use { lease ->
+        val f = checkedRgbFloatWindow(lease.data, src.width, src.height, "sampled proof")
+        val m = PROPHOTO_TO_SRGB
+        for (y in 0 until h) {
+            val y0 = box.y0 + (y.toLong()*box.height/h).toInt()
+            val y1 = box.y0 + ((y+1L)*box.height/h).toInt()
+            for (x in 0 until w) {
+                val x0 = box.x0 + (x.toLong()*box.width/w).toInt()
+                val x1 = box.x0 + ((x+1L)*box.width/w).toInt()
+                var pr=0.0; var pg=0.0; var pb=0.0
+                for (sy in y0 until y1) {
+                    var i = (sy*src.width+x0)*3
+                    for (sx in x0 until x1) {
+                        pr+=f.get(i); pg+=f.get(i+1); pb+=f.get(i+2); i+=3
+                    }
+                }
+                val inv = 1.0 / ((y1-y0).toLong()*(x1-x0))
+                val r = (pr*inv).toFloat(); val g = (pg*inv).toFloat(); val b = (pb*inv).toFloat()
+                pixels[y*w+x] = (0xFF shl 24) or
+                    (DisplaySrgbByte.encodeClamped(m[0]*r+m[1]*g+m[2]*b) shl 16) or
+                    (DisplaySrgbByte.encodeClamped(m[3]*r+m[4]*g+m[5]*b) shl 8) or
+                    DisplaySrgbByte.encodeClamped(m[6]*r+m[7]*g+m[8]*b)
+            }
+        }
+    }
+    return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888)
+}
+internal fun cameraProofDimensions(w: Int,h: Int,maxEdge: Int): Pair<Int,Int> {
+    require(w>0 && h>0 && maxEdge>0)
+    val long=maxOf(w,h)
+    if (long<=maxEdge) return w to h
+    return (w.toLong()*maxEdge/long).toInt().coerceAtLeast(1) to
+        (h.toLong()*maxEdge/long).toInt().coerceAtLeast(1)
+}
+
 /**
  * The BEFORE frame of the compare viewer and the press-and-hold peek: the decoded source cut to
  * the pixel box the engine's crop stage renders, so before and after show one frame. Rotation is
@@ -239,9 +286,20 @@ fun decodeToLinearProPhoto(
     maxEdge: Int = MAX_EDGE_PX,
     isCancelled: () -> Boolean = { false },
     timings: DecodeTimings? = null,
+    jpegBaseOnly: Boolean = false,
+    cameraPixelLimit: Long? = null,
+    cameraSquare: Boolean = false,
+    cameraGateRatio: Double? = null,
 ): LinearImage {
     val decodeStart = System.nanoTime()
-    val src = decodeDownscaled(ctx, uri, maxEdge)
+    val src = decodeDownscaled(ctx, uri, maxEdge, cameraPixelLimit, cameraSquare, cameraGateRatio)
+    // This Bitmap is our temporary decode, never the stored original. Camera
+    // JPEG base is color-managed exactly like an SDR photo; do not amplify
+    // the vendor's already processed image by an unwanted HDR gain map.
+    if (jpegBaseOnly && Build.VERSION.SDK_INT >= 34 && src.hasGainmap()) {
+        src.gainmap = null
+        timings?.cameraBaseOnly = true
+    }
     timings?.bitmapDecodeMs = (System.nanoTime() - decodeStart) / 1_000_000L
     try {
         // Export-scale (anything above the preview cap) decodes a full-res photo whose linear
@@ -631,15 +689,18 @@ fun readExifOrientation(ctx: Context, uri: Uri): ExifOrientation {
  * downscale nothing to do. [decodeViaPlatform] was fixed at the time; this path, which serves
  * the primary photo import, was not, so both now share the one helper.
  */
-private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX): Bitmap {
+private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX,
+    cameraPixelLimit: Long? = null, cameraSquare: Boolean = false, cameraGateRatio: Double? = null): Bitmap {
     val resolver = ctx.contentResolver
     // First pass: read bounds only.
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
     val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+    val targetEdge = com.argentroom.app.camera.cameraJpegDecodeEdge(bounds.outWidth, bounds.outHeight,
+        maxEdge, cameraPixelLimit, cameraSquare, cameraGateRatio)
 
     val opts = BitmapFactory.Options().apply {
-        inSampleSize = platformSampleSize(longest, maxEdge)
+        inSampleSize = platformSampleSize(longest, targetEdge)
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
     if (Build.VERSION.SDK_INT >= 30) BitmapInputProfile.request(bounds, opts)
@@ -649,8 +710,8 @@ private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX)
 
     // inSampleSize is power-of-two; do a final exact downscale if still over the cap.
     val long2 = max(decoded.width, decoded.height)
-    if (long2 <= maxEdge) return decoded
-    val scale = maxEdge.toFloat() / long2
+    if (long2 <= targetEdge) return decoded
+    val scale = targetEdge.toFloat() / long2
     val scaled = Bitmap.createScaledBitmap(
         decoded, (decoded.width * scale).toInt().coerceAtLeast(1),
         (decoded.height * scale).toInt().coerceAtLeast(1), true

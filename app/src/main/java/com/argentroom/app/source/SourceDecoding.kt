@@ -50,6 +50,10 @@ internal data class SourceDecodeRequest(
     val rawChromaNoise: Float = 0f,
     /** Free-angle straighten, degrees clockwise, applied after [rotation]; see Straighten.kt. */
     val straightenDegrees: Float = 0f,
+    val jpegBaseOnly: Boolean = false,
+    val cameraJpegPixelLimit: Long? = null,
+    val cameraJpegSquare: Boolean = false,
+    val cameraJpegGateRatio: Double? = null,
 )
 
 internal data class SourceDecodeResult(
@@ -108,7 +112,8 @@ internal fun decodeIdentityOf(request: SourceDecodeRequest): String = with(reque
         (if (rawHotPixels) ";hot=1" else "") +
         (if (rawChromaNoise > 0f) ";cnr=${rawChromaNoise.toRawBits()}" else "") +
         // Likewise appended only when non-zero, so unstraightened identities are unchanged.
-        (if (straightenDegrees != 0f) ";str=${straightenDegrees.toRawBits()}" else "")
+        (if (straightenDegrees != 0f) ";str=${straightenDegrees.toRawBits()}" else "") +
+        (if (jpegBaseOnly) ";jpegBase=1" else "")
 }
 
 /**
@@ -201,6 +206,7 @@ internal suspend fun decodeSourceRequest(
                         admittedBytes = admittedBytes,
                         // An export refuses a reduced decode, so it never takes that ladder.
                         allowReducedFallback = !export,
+                        preferFullResolutionPreview = !export && maxEdge > MAX_EDGE_PX,
                     )
                 }
             if (!export) {
@@ -247,6 +253,10 @@ internal suspend fun decodeSourceRequest(
             maxEdge,
             isCancelled,
             timings = bitmapTimings,
+            jpegBaseOnly = request.jpegBaseOnly,
+            cameraPixelLimit = request.cameraJpegPixelLimit,
+            cameraSquare = request.cameraJpegSquare,
+            cameraGateRatio = request.cameraJpegGateRatio,
         )
         SourceKind.DEMO -> syntheticLinearImage(256)
     }

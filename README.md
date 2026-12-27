@@ -73,7 +73,7 @@ The [material catalogue](app/src/main/assets/silverphase/stock_catalog.json) lis
 
 ## Inside the darkroom
 
-**1.4.6**　Open **Edge** in either Simple or Pro to choose film edges or paper frames. Switching between Fast and Exact uses the same photo settings. Batch prints retain paper controls in Advanced. The camera status strip offers direct lens selection. Pixel limits cap the developed print. See the [handoff and checks](docs/PRODUCT_146_STUDIO_HANDOFF.md).
+**1.4.7**　The camera offers one coherent focal-length control, saved output recipes and a searchable film catalogue. Film borders preserve the actual portrait or landscape composition by default. Hold the editor image to view the original. A device-dependent experimental maximum-resolution RAW mode is available only when its public Camera2 capabilities and resource checks permit it; regular capture remains the default. See the [release notes](docs/releases/v1.4.7.md).
 
 **Shoot now, develop later.** Tap to meter in the camera. Development starts after the shutter. When the gallery recognises a camera print, reopen the retained source and try a different treatment.
 

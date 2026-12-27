@@ -127,7 +127,7 @@ internal fun GalleryTab(
         }
         else -> Column(Modifier.fillMaxSize()) {
             if (state.access == GalleryAccess.PARTIAL) GalleryPartialBanner(onChange = request)
-            val shown = remember(state.entries, query) { applyLibraryQuery(state.entries, query) }
+            val shown = remember(state.entries, query.sort, query.descending, query.filter, query.text) { applyLibraryQuery(state.entries, query) }
             LaunchedEffect(shown) { vm.retainVisible(shown) }
             LibraryFindBar(query, onQueryChange, onSlideshow = { onSlideshow(shown) }, hasFrames = shown.isNotEmpty())
             if (shown.isEmpty()) {

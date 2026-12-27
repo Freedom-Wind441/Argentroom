@@ -308,20 +308,25 @@ internal fun interface LibraryAspectReader {
 /**
  * Frame shapes already read, for the whole process: reopening the Library lays out justified
  * rows at once instead of reflowing while headers are read again. Keyed by source revision, so
- * a replaced file is read afresh. Bounded; cleared rather than evicted, as an overflow only
- * means some shapes are read again.
+ * a replaced file is read afresh. Bounded, access-order LRU: a large folder no
+ * longer discards the entire warm working set when one more shape arrives.
  */
 internal object LibraryAspectCache {
     private const val MAX = 8_000
-    private val map = java.util.concurrent.ConcurrentHashMap<BrowseFrame, Float>()
-    fun get(entry: LibraryEntry): Float? = map[entry.browseFrame()]
+    private val map = LinkedHashMap<BrowseFrame, Float>(256, .75f, true)
+    fun get(entry: LibraryEntry): Float? = synchronized(map) { map[entry.browseFrame()] }
     fun put(entry: LibraryEntry, aspect: Float) {
         val frame = entry.browseFrame()
         if (frame.revision?.known != true) return
-        if (map.size >= MAX) map.clear()
-        map[frame] = aspect
+        synchronized(map) {
+            map[frame] = aspect
+            if (map.size > MAX) {
+                val oldest = map.entries.iterator()
+                if (oldest.hasNext()) { oldest.next(); oldest.remove() }
+            }
+        }
     }
-    fun clear() = map.clear()
+    fun clear() = synchronized(map) { map.clear() }
 }
 
 /** Lists a folder tree. Throws when the folder cannot be read. */
@@ -486,10 +491,15 @@ internal class LibraryAspects(
         if (missing.isEmpty()) return
         job = scope.launch {
             // On screen first: the grid is newest first by default, as is the listing.
-            missing.chunked(BATCH).forEach { batch ->
+            val schedule = AspectPublicationSchedule(missing.size, System.nanoTime() / 1_000_000)
+            var processed = 0
+            var changed = false
+            while (processed < missing.size) {
+                val end = minOf(missing.size, processed + BATCH)
                 val read = withContext(io) {
-                    batch.mapNotNull { entry ->
+                    (processed until end).mapNotNull { index ->
                         ensureActive()
+                        val entry = missing[index]
                         val aspect = runCatching { reader.aspect(entry) }.getOrNull()
                             ?.takeIf { it.isFinite() && it > 0f }
                             ?: return@mapNotNull null
@@ -497,7 +507,18 @@ internal class LibraryAspects(
                         entry.documentUri to aspect
                     }
                 }
-                if (read.isNotEmpty()) _aspects.value = _aspects.value + read
+                ensureActive()
+                if (read.isNotEmpty()) {
+                    known.putAll(read)
+                    changed = true
+                }
+                processed = end
+                if (schedule.shouldPublish(processed, System.nanoTime() / 1_000_000, changed)) {
+                    // Only immutable snapshots are assigned; never mutate a map Compose
+                    // is already using for a justified-row layout.
+                    _aspects.value = withContext(io) { known.toMap() }
+                    changed = false
+                }
             }
         }
     }

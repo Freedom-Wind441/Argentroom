@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
 /**
@@ -207,7 +208,12 @@ class SpektraApplication : Application() {
         // Start the settings read now, in the background, so it has usually finished by the
         // time the activity asks (MAD audit fix 4). Building the store does not block.
         container.settings
+        // On upgrade, remove only the verified old app-owned model copy,
+        // off the main thread. Nothing else in private storage is touched.
+        container.processScope.launch(ProcessDispatchers.io) { RetiredSkinCache.clear(noBackupFilesDir) }
     }
+
+
 }
 
 private val fallbackContainerLock = Any()

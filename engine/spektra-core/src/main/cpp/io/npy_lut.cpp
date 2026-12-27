@@ -17,6 +17,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace spk {
 namespace {
@@ -221,7 +222,8 @@ ParsedNpyHeader parse_header_dict(const std::string& header, size_t dict_end) {
 
 }  // namespace
 
-NdArray parse_npy(const char* data, size_t len, const std::string& path) {
+static SpectraTable parse_npy_storage(const char* data, size_t len, const std::string& path,
+                                      bool compact_half) {
     if (len > kMaxNpyFileBytes)
         throw std::runtime_error(path + ": file exceeds limit");
     if (data == nullptr && len != 0)
@@ -283,7 +285,7 @@ NdArray parse_npy(const char* data, size_t len, const std::string& path) {
 
     // Parse shape tuple, e.g. "192, 192, 81" or "192, 192, 81," (trailing comma).
     const std::string& shp = parsed_header.shape;
-    NdArray arr;
+    SpectraTable arr;
     {
         size_t i = 0;
         bool saw_comma = false;
@@ -333,8 +335,11 @@ NdArray parse_npy(const char* data, size_t len, const std::string& path) {
     if (payload_bytes < available_bytes)
         throw std::runtime_error(path + ": trailing payload");
 
-    // Every hostile-input check above precedes the decoded-double allocation.
-    arr.data.resize(n);
+    // Every hostile-input check above precedes decoded storage allocation.
+    // This is exact storage of the original f2 payload, not quantization.
+    const bool compact = compact_half && kind == 2;
+    if (compact) arr.exact_half.resize(n);
+    else arr.wide.resize(n);
     const char* p = data + data_off;
 
     for (size_t idx = 0; idx < n; ++idx) {
@@ -352,9 +357,91 @@ NdArray parse_npy(const char* data, size_t len, const std::string& path) {
         }
         if (!std::isfinite(value))
             throw std::runtime_error(path + ": non-finite payload");
-        arr.data[idx] = value;
+        if (compact) arr.exact_half[idx] = static_cast<float>(value);
+        else arr.wide[idx] = value;
     }
     return arr;
+}
+
+NdArray parse_npy(const char* data, size_t len, const std::string& path) {
+    auto storage = parse_npy_storage(data, len, path, false);
+    return NdArray{std::move(storage.shape), std::move(storage.wide)};
+}
+
+SpectraTable parse_spectra_npy(const char* data, size_t len, const std::string& path) {
+    return parse_npy_storage(data, len, path, true);
+}
+
+size_t restore_delta_spectra(std::vector<char>& bytes, const std::string& name) {
+    // The build-time transform is pinned to the exact shipped 192x192x81 f16
+    // source. Original NPY stays authoritative in git and host/fallback builds.
+    constexpr char magic[8] = {'S','P','K','D','1',0,0,0};
+    constexpr char magic3[8] = {'S','P','K','D','3',0,0,0};
+    constexpr size_t header = 128, n = 192u * 192u * 81u;
+    constexpr size_t nibble_start = kDeltaSpectraHeader + header;
+    constexpr size_t escape_start = nibble_start + n / 2u;
+    if (bytes.size() < kDeltaSpectraHeader)
+        throw std::runtime_error(name + ": invalid compact spectra envelope");
+    if (std::memcmp(bytes.data(), magic3, sizeof(magic3)) == 0) {
+        if (bytes.size() < escape_start || bytes.size() > kDeltaSpectraBytes ||
+            (bytes.size() - escape_start) % 2u)
+            throw std::runtime_error(name + ": invalid packed nibble extent");
+        const size_t escapes = (bytes.size() - escape_start) / 2u;
+        if (escapes > n) throw std::runtime_error(name + ": invalid packed escape extent");
+        std::vector<char> expanded(kDeltaSpectraBytes);
+        std::memcpy(expanded.data(), bytes.data(), nibble_start);
+        char* words = expanded.data() + nibble_start;
+        size_t e = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const auto symbols = static_cast<uint8_t>(bytes[nibble_start + i/2u]);
+            uint32_t zig = (symbols >> ((i & 1u) * 4u)) & 15u;
+            if (zig == 15u) {
+                if (e == escapes) throw std::runtime_error(name + ": incomplete packed escapes");
+                zig += static_cast<uint8_t>(bytes[escape_start + e]) +
+                    (static_cast<uint32_t>(static_cast<uint8_t>(bytes[escape_start + escapes + e])) << 8u);
+                if (zig > 65535u) throw std::runtime_error(name + ": packed escape exceeds 16 bits");
+                ++e;
+            }
+            const uint16_t word = static_cast<uint16_t>((zig >> 1u) ^ (0u - (zig & 1u)));
+            std::memcpy(words + i * 2u, &word, sizeof(word));
+        }
+        if (e != escapes) throw std::runtime_error(name + ": unused packed escapes");
+        bytes.swap(expanded);
+    } else if (bytes.size() != kDeltaSpectraBytes ||
+               std::memcmp(bytes.data(), magic, sizeof(magic)) != 0) {
+        throw std::runtime_error(name + ": invalid compact spectra envelope");
+    }
+    char* raw = bytes.data() + kDeltaSpectraHeader;
+    char* payload = raw + header;
+    const auto read_word = [&](size_t i) {
+        uint16_t v;
+        std::memcpy(&v, payload + i * 2u, sizeof(v));
+        return v;
+    };
+    const auto add_word = [&](size_t i, size_t previous) {
+        const uint16_t v = static_cast<uint16_t>(read_word(i) + read_word(previous));
+        std::memcpy(payload + i * 2u, &v, sizeof(v));
+    };
+    // Reverse the three modular differences in reverse order; every pass
+    // reads contiguous source bytes. All math is on unsigned bit patterns.
+    for (size_t i = 0; i < n; i += 81u)
+        for (size_t k = 1; k < 81u; ++k) add_word(i+k, i+k-1u);
+    for (size_t y = 0; y < 192u; ++y)
+        for (size_t i = y * 192u * 81u + 81u; i < (y+1u)*192u*81u; ++i)
+            add_word(i, i-81u);
+    for (size_t i = 192u * 81u; i < n; ++i) add_word(i, i-192u*81u);
+
+    // Fast corruption sanity check for the canonical asset. This is NOT an
+    // authenticity mechanism: APK signature and pinned build-time SHA-256 do
+    // that. No unexpected or damaged compact payload is used as a film model.
+    uint64_t check = 14695981039346656037ull;
+    for (size_t i = 0; i < kCanonicalSpectraBytes; ++i) {
+        check ^= static_cast<uint8_t>(raw[i]);
+        check *= 1099511628211ull;
+    }
+    if (check != 0xc540d8e7d968296dull)
+        throw std::runtime_error(name + ": compact spectra checksum mismatch");
+    return kDeltaSpectraHeader;
 }
 
 NdArray load_npy(const std::string& path) {
