@@ -37,13 +37,13 @@ with zipfile.ZipFile(args.apk) as z:
         escapes = (len(compact) - start) // 2
         e = 0
         for i in range(count):
-            z = (compact[136 + i//2] >> (4 * (i&1))) & 15
-            if z == 15:
+            code = (compact[136 + i//2] >> (4 * (i&1))) & 15
+            if code == 15:
                 assert e < escapes
-                z += compact[start + e] + (compact[start + escapes + e] << 8)
-                assert z <= 65535
+                code += compact[start + e] + (compact[start + escapes + e] << 8)
+                assert code <= 65535
                 e += 1
-            vals.append(((z >> 1) ^ -(z & 1)) & 0xffff)
+            vals.append(((code >> 1) ^ -(code & 1)) & 0xffff)
         assert e == escapes
         # vals are already native-endian integers, unlike the legacy raw bytes.
     for stride in (1, 81, 192 * 81):
