@@ -38,3 +38,17 @@ export const releasePreview: () => boolean;
 export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
   admittedBytes: number, recipe: Recipe, includeReference?: boolean) => Promise<RenderResult>;
+
+export interface CameraProjectProjection {
+  sourceName: string;
+  sourceSha256: string;
+  sourceBytes: number;
+  raw: boolean;
+  recipeState: number;
+  rotation: number;
+  geometryPending: boolean;
+  masksPending: boolean;
+  stampPending: boolean;
+  recipe: Recipe;
+}
+export const inspectProject: (manifest: ArrayBuffer) => CameraProjectProjection;

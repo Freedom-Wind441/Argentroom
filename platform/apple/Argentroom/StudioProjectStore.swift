@@ -2,6 +2,11 @@
 import Foundation
 import CryptoKit
 
+struct ForeignRecipeReceipt:Codable,Equatable,Sendable {
+    let sha256:String
+    let byteCount:Int
+    let compatibility:String
+}
 struct StudioProject:Identifiable,Codable,Equatable,Sendable {
     let id:UUID
     let name:String
@@ -13,6 +18,7 @@ struct StudioProject:Identifiable,Codable,Equatable,Sendable {
     let pixelCeiling:Int
     let created:Date
     let modified:Date
+    var foreignRecipe:ForeignRecipeReceipt? = nil
 }
 
 enum StudioProjectSource:Sendable {
@@ -77,10 +83,18 @@ final class StudioProjectStore:@unchecked Sendable {
               project.created.timeIntervalSinceReferenceDate.isFinite,
               project.modified.timeIntervalSinceReferenceDate.isFinite,
               project.modified>=project.created else{throw StudioProjectFailure.invalid}
+        if let receipt=project.foreignRecipe{
+            guard validHash(receipt.sha256),receipt.byteCount>0,
+                receipt.byteCount<=CameraProjectTransfer.headerLimit,receipt.compatibility.utf8.count<=2048
+            else{throw StudioProjectFailure.invalid}
+        }
         try StudioLookStore.validate(project.recipe)
     }
     private func manifestURL(_ id:UUID,in records:URL)->URL{
         records.appendingPathComponent(id.uuidString+".json")
+    }
+    private func foreignURL(_ id:UUID,in records:URL)->URL{
+        records.appendingPathComponent(id.uuidString+".camera-manifest")
     }
     private func sourceURL(_ hash:String,in originals:URL)->URL{
         originals.appendingPathComponent(hash+".bytes")
@@ -141,7 +155,7 @@ final class StudioProjectStore:@unchecked Sendable {
         guard data.count<=32_768 else{throw StudioProjectFailure.invalid}
         try data.write(to:manifestURL(project.id,in:records),options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
     }
-    func save(name:String,source:StudioProjectSource,recipe:Recipe,pixelCeiling:Int,updating id:UUID?=nil)throws->StudioProject{
+    func save(name:String,source:StudioProjectSource,recipe:Recipe,pixelCeiling:Int,updating id:UUID?=nil,foreignManifest:Data?=nil,compatibility:String="")throws->StudioProject{
         Self.lock.lock();defer{Self.lock.unlock()}
         let (records,originals)=try folders()
         let list=try readAll(records)
@@ -168,12 +182,27 @@ final class StudioProjectStore:@unchecked Sendable {
         try FileManager.default.createDirectory(at:originals,withIntermediateDirectories:true)
         let target=sourceURL(knownHash,in:originals)
         let now=Date()
-        let project=StudioProject(id:prior?.id ?? UUID(),name:title,originalName:prior?.originalName ?? originalName,
+        var project=StudioProject(id:prior?.id ?? UUID(),name:title,originalName:prior?.originalName ?? originalName,
             sourceHash:knownHash,sourceBytes:bytes,isRaw:raw,recipe:recipe,pixelCeiling:pixelCeiling,
             created:prior?.created ?? now,modified:max(prior?.created ?? now,now))
+        // Original Android recipe and native working recipe have separate
+        // immutable identity; further Apple saves cannot rewrite the former.
+        project.foreignRecipe=prior?.foreignRecipe
+        var ownsForeign=false,committed=false
+        let foreign=foreignURL(project.id,in:records)
+        defer{if ownsForeign && !committed{try? FileManager.default.removeItem(at:foreign)}}
+        if let manifest=foreignManifest{
+            guard prior==nil,!manifest.isEmpty,manifest.count<=CameraProjectTransfer.headerLimit else{throw StudioProjectFailure.invalid}
+            let (sha,count,isRaw)=try CameraProjectTransfer.sourceIdentity(manifest)
+            guard sha==knownHash,count==bytes,isRaw==raw else{throw StudioProjectFailure.wrongSource}
+            let receipt=ForeignRecipeReceipt(sha256:SHA256.hash(data:manifest).map{String(format:"%02x",$0)}.joined(),
+                byteCount:manifest.count,compatibility:compatibility)
+            try manifest.write(to:foreign,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+            ownsForeign=true;project.foreignRecipe=receipt
+        }
         if FileManager.default.fileExists(atPath:target.path){
             try Self.verify(target,project:project)
-            try write(project,in:records);return project
+            try write(project,in:records);committed=true;return project
         }
         let free=try originals.resourceValues(forKeys:[.volumeAvailableCapacityForImportantUsageKey,.volumeAvailableCapacityKey])
         if let available=free.volumeAvailableCapacityForImportantUsage ?? free.volumeAvailableCapacity.map{Int64($0)},
@@ -199,7 +228,7 @@ final class StudioProjectStore:@unchecked Sendable {
         try FileManager.default.moveItem(at:temp,to:target)
         ownsTarget=true
         try write(project,in:records)
-        published=true
+        published=true;committed=true
         return project
     }
     /// An independently owned working source. RAW is copied into a temporary
@@ -211,6 +240,16 @@ final class StudioProjectStore:@unchecked Sendable {
         guard FileManager.default.fileExists(atPath:manifestURL(id,in:records).path) else{throw StudioProjectFailure.missing}
         let project=try readManifest(manifestURL(id,in:records))
         let source=sourceURL(project.sourceHash,in:originals)
+        if let receipt=project.foreignRecipe{
+            let file=foreignURL(project.id,in:records)
+            let values=try file.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+            guard values.isRegularFile==true,values.isSymbolicLink != true,values.fileSize==receipt.byteCount else{throw StudioProjectFailure.changed}
+            let data=try Data(contentsOf:file)
+            guard data.count==receipt.byteCount,
+                SHA256.hash(data:data).map({String(format:"%02x",$0)}).joined()==receipt.sha256 else{throw StudioProjectFailure.changed}
+            let (hash,count,raw)=try CameraProjectTransfer.sourceIdentity(data)
+            guard hash==project.sourceHash,count==project.sourceBytes,raw==project.isRaw else{throw StudioProjectFailure.changed}
+        }
         if project.isRaw{
             guard try source.resourceValues(forKeys:[.fileSizeKey]).fileSize==project.sourceBytes else{throw StudioProjectFailure.changed}
             let working=try RawDocument.importStoredFile(source,originalName:project.originalName)
@@ -233,6 +272,7 @@ final class StudioProjectStore:@unchecked Sendable {
         let list=try readAll(records)
         guard let project=list.first(where:{$0.id==id}) else{throw StudioProjectFailure.missing}
         try FileManager.default.removeItem(at:manifestURL(id,in:records))
+        if project.foreignRecipe != nil {try? FileManager.default.removeItem(at:foreignURL(id,in:records))}
         if !list.contains(where:{$0.id != id && $0.sourceHash==project.sourceHash}){
             let source=sourceURL(project.sourceHash,in:originals)
             // A bad/unavailable source is never followed or recursively erased.

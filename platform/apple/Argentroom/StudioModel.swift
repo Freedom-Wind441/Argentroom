@@ -228,6 +228,7 @@ final class StudioModel: ObservableObject {
                 dimensions="预览 \(raster.width) × \(raster.height) · 系统色彩"
                 sourceReceipt="\(project.originalName) · SHA-256 \(project.sourceHash.prefix(12))"
             }
+            if let foreign=project.foreignRecipe{sourceReceipt += "\n"+foreign.compatibility}
             suppressRecipePreview=true;historyRestoring=true
             recipe=project.recipe
             suppressRecipePreview=false;historyRestoring=false
@@ -319,6 +320,7 @@ final class StudioModel: ObservableObject {
     }
     func openFile(_ url:URL) {
         guard !exporting,!projectBusy else{return}
+        if url.pathExtension.lowercased()=="argentroom"{openCameraProject(url);return}
         // The system document URL's access is acquired before leaving
         // its picker callback, not delayed until the background task.
         let access=ProviderFileRead(url)
@@ -353,6 +355,44 @@ final class StudioModel: ObservableObject {
             }catch is CancellationError{}catch{
                 guard token==revision else{return}
                 busy=false;status="读取失败";self.error=error.localizedDescription
+            }
+        }
+    }
+
+    private func openCameraProject(_ url:URL){
+        let access=ProviderFileRead(url)
+        loadTask?.cancel();previewTask?.cancel()
+        let token=UUID();revision=token
+        importingRaw=false;projectBusy=true;busy=true;status="核对 Android 工程 · 原片与完整配方"
+        let store=projectStore
+        loadTask=Task{
+            defer{access.close();if revision==token{projectBusy=false}}
+            do{
+                let imported=try await cancellableWork{
+                    defer{access.close()}
+                    let transfer=try CameraProjectTransfer.read(access)
+                    let working=try transfer.workingSource()
+                    return (transfer,working)
+                }
+                try Task.checkCancellation();guard revision==token else{return}
+                try validateLookRecipe(imported.0.recipe)
+                let project=try await cancellableWork{
+                    try store.save(name:imported.0.name,source:imported.1,recipe:imported.0.recipe,
+                        pixelCeiling:12_000_000,foreignManifest:imported.0.manifest,compatibility:imported.0.compatibility)
+                }
+                // Durable record exists before opening. Reopening uses the
+                // same tested source-identity and preview pipeline as native projects.
+                guard revision==token else{return}
+                projectBusy=false;loadTask=nil
+                if await openProject(project.id){
+                    await refreshProjects()
+                }else{
+                    projectError=projectError ?? "原始工程已保留，可从暗房工程再次打开。"
+                }
+            }catch is CancellationError{
+                if revision==token{busy=false;status="已取消导入工程"}
+            }catch{
+                if revision==token{busy=false;status="原片未替换";self.error=error.localizedDescription}
             }
         }
     }

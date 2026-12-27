@@ -30,6 +30,9 @@ struct StudioProjectsSheet:View {
                         Text("本地共享原片 · "+originalStorage)
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         if let active=studio.activeProject {
+                            if let foreign=active.foreignRecipe{
+                                Text(foreign.compatibility).font(.footnote).foregroundStyle(.secondary)
+                            }
                             Label("正在编辑「\(active.name)」",systemImage:"circle.dotted")
                                 .font(.caption.weight(.medium)).foregroundStyle(accent)
                         }
@@ -78,6 +81,9 @@ struct StudioProjectsSheet:View {
                                             .lineLimit(2)
                                         Text((project.isRaw ? "RAW":"照片")+" · "+ByteCountFormatter.string(fromByteCount:Int64(project.sourceBytes),countStyle:.file))
                                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                        if project.foreignRecipe != nil{
+                                            Text("Android · 原配方保留").font(.caption2.weight(.medium)).foregroundStyle(accent)
+                                        }
                                         Text(project.modified,style:.date).font(.caption2).foregroundStyle(.secondary)
                                     }.layoutPriority(1)
                                     Spacer(minLength:3)

@@ -270,13 +270,50 @@ napi_value raw(napi_env e,napi_callback_info info){
         return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }
+napi_value inspectProject(napi_env e,napi_callback_info call){
+    try{
+        size_t n=1; napi_value arg[1]; AR_NAPI(napi_get_cb_info(e,call,&n,arg,nullptr,nullptr));
+        if(n!=1)throw std::runtime_error("expected a bounded camera project manifest");
+        void* bytes=nullptr;size_t count=0;
+        AR_NAPI(napi_get_arraybuffer_info(e,arg[0],&bytes,&count));
+        ARCameraProjectInfo info{};
+        if(ar_camera_project_manifest(static_cast<const uint8_t*>(bytes),count,&info))
+            throw std::runtime_error("invalid camera project manifest");
+        napi_value result,look;
+        AR_NAPI(napi_create_object(e,&result));AR_NAPI(napi_create_object(e,&look));
+        auto setString=[&](napi_value obj,const char* key,const char* value){
+            napi_value v;AR_NAPI(napi_create_string_utf8(e,value,NAPI_AUTO_LENGTH,&v));
+            AR_NAPI(napi_set_named_property(e,obj,key,v));
+        };
+        auto setNumber=[&](napi_value obj,const char* key,double value){
+            napi_value v;AR_NAPI(napi_create_double(e,value,&v));AR_NAPI(napi_set_named_property(e,obj,key,v));
+        };
+        setString(result,"sourceName",info.source_name);setString(result,"sourceSha256",info.source_sha256);
+        setNumber(result,"sourceBytes",double(info.source_bytes));setBool(e,result,"raw",info.is_raw!=0);
+        setInt(e,result,"recipeState",info.recipe_state);setInt(e,result,"rotation",info.rotation);
+        setBool(e,result,"geometryPending",info.has_unmapped_geometry!=0);
+        setBool(e,result,"masksPending",info.has_unmapped_masks!=0);
+        setBool(e,result,"stampPending",info.has_unmapped_stamp!=0);
+        setString(look,"film",info.film_id);setString(look,"paperID",info.print_id);
+        setNumber(look,"filmEV",info.film_ev);setNumber(look,"paperEV",info.paper_ev);
+        setNumber(look,"highlights",info.highlights);setNumber(look,"shadows",info.shadows);
+        setNumber(look,"whites",info.whites);setNumber(look,"blacks",info.blacks);
+        setNumber(look,"halo",info.halation);setNumber(look,"headroom",info.headroom);
+        setBool(e,look,"autoExposure",info.auto_exposure!=0);setBool(e,look,"grain",info.grain!=0);setBool(e,look,"fast",true);
+        setInt(e,look,"rawWhiteBalance",info.raw_white_balance);setNumber(look,"rawTemperature",info.raw_temperature);
+        setNumber(look,"rawTint",info.raw_tint);setString(look,"frameFormat",info.frame_format);
+        setNumber(look,"frameFog",info.frame_fog);setNumber(look,"frameLeaks",info.frame_leaks);
+        AR_NAPI(napi_set_named_property(e,result,"recipe",look));return result;
+    }catch(const std::exception& err){return error(e,err);}
+}
 napi_value registerModule(napi_env e,napi_value exports){
     napi_property_descriptor desc[]={
         {"configure",nullptr,configure,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cancel",nullptr,cancel,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"releasePreview",nullptr,releasePreview,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRgba",nullptr,rgba,nullptr,nullptr,nullptr,napi_default,nullptr},
-        {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr}};
+        {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr}};
     napi_define_properties(e,exports,sizeof(desc)/sizeof(desc[0]),desc);return exports;
 }
 }

@@ -122,6 +122,13 @@ struct Index {
       else { doc = await service.openCaptured(savedID); }
       if (!doc) { return; }
       if (!this.active || lifetime !== this.lifecycle) { service.discard(doc); return; }
+      if (doc.portable) {
+        const r=doc.portable.recipe;
+        if (!this.films.some((stock:Film)=>stock.id===r.film) ||
+            (r.paperID.length>0 && !this.papers.some((paper:Film)=>paper.id===r.paperID))) {
+          throw new Error('工程原片已保留；当前没有所需胶片或相纸');
+        }
+      }
       const token = ++this.revision;
       service.cancel();
       if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
@@ -130,6 +137,14 @@ struct Index {
       this.original = undefined; this.developed = undefined; this.comparing = false;
       this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.rawWhiteBalance=0; this.rawTemperature=6504; this.rawTint=1;
+      if (doc.portable) {
+        const r=doc.portable.recipe;
+        this.film=r.film;this.paperID=r.paperID;this.filmEV=r.filmEV;this.paperEV=r.paperEV;
+        this.highlights=r.highlights;this.shadows=r.shadows;this.whites=r.whites;this.blacks=r.blacks;
+        this.halo=r.halo;this.headroom=r.headroom;this.grain=r.grain;this.autoExposure=r.autoExposure;this.fast=r.fast;
+        this.rawWhiteBalance=r.rawWhiteBalance ?? 0;this.rawTemperature=r.rawTemperature ?? 6504;this.rawTint=r.rawTint ?? 1;
+        this.frameFormat=r.frameFormat ?? '';this.frameFog=r.frameFog ?? 0;this.frameLeaks=r.frameLeaks ?? 0;
+      }
       this.receipt = '原片 SHA-256 ' + doc.sha256.substring(0, 12);
       this.status = doc.raw ? 'LibRaw · 原始传感器解码' : '系统色彩管理 · SDR 解码';
       this.busy = true;
@@ -296,7 +311,7 @@ struct Index {
           Text('光谱暗房').fontSize(22).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
         }.alignItems(HorizontalAlign.Start)
         Blank()
-        Button(this.showCaptures ? '返回暗房' : '相机原片').fontSize(12).height(40).backgroundColor('#35302B')
+        Button(this.showCaptures ? '返回暗房' : '原片与工程').fontSize(12).height(40).backgroundColor('#35302B')
           .enabled(this.ready && !this.exporting && !this.importing).onClick(() => this.showCameraOriginals())
         if (!this.showCaptures && (this.original || this.developed)) {
           Button(this.comparing ? (this.isRaw ? '线性参考' : '原片') : '显影')
@@ -308,11 +323,11 @@ struct Index {
       Stack() {
         if (this.showCaptures) {
           Column({ space: 10 }) {
-            Text('相机原片库').fontSize(19).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
-            Text('原片保存在设备本地；可重新显影或导出精确副本。').fontSize(12).fontColor('#AAA49B')
+            Text('原片与工程').fontSize(19).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
+            Text('保留相机原片和导入的 Android 工程，可重新显影。').fontSize(12).fontColor('#AAA49B')
             if (this.captured.length === 0) {
               Blank()
-              Text('还没有保留的相机原片').fontSize(14).fontColor('#AAA49B')
+              Text('还没有保留的原片或工程').fontSize(14).fontColor('#AAA49B')
               Blank()
             } else {
               List({ space: 6 }) {
@@ -320,7 +335,8 @@ struct Index {
                   ListItem() {
                     Row({ space: 8 }) {
                       Column({ space: 4 }) {
-                        Text(new Date(entry.modified * 1000).toLocaleString()).fontSize(13).fontColor('#F4F0EA')
+                        Text(entry.name).fontSize(13).fontColor('#F4F0EA').maxLines(2)
+                        Text(new Date(entry.modified * 1000).toLocaleString()).fontSize(11).fontColor('#AAA49B')
                         Text((entry.bytes / 1048576).toFixed(1) + ' MB').fontSize(11).fontColor('#AAA49B')
                       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                       Button('显影').fontSize(13).height(42).backgroundColor('#35302B').onClick(() => this.open(3, entry.id))
@@ -357,6 +373,7 @@ struct Index {
         }.width('100%')
         if (this.sourceName.length > 0) { Text(this.sourceName).fontSize(11).fontColor('#BBB5AB').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }); }
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
+        if (this.document?.portableNote) { Text(this.document?.portableNote ?? '').fontSize(11).fontColor(this.accent).maxLines(3); }
         if (this.document) {
           Button('保存原片副本').fontSize(12).height(36).backgroundColor('#35302B')
             .enabled(!this.exporting && !this.importing).onClick(() => this.saveOriginal())

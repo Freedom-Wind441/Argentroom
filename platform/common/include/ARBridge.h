@@ -4,6 +4,7 @@
 #define ARGENTROOM_AR_BRIDGE_H
 #include <stdint.h>
 #include <stddef.h>
+#include "ARCameraProject.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

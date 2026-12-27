@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# A no-secret compatibility investigation, never a release or vendor login bypass.
+name: OpenHarmony 7 public ArkTS toolchain feasibility
+on:
+  push:
+    branches: ['platform/cross-platform-1.4.7']
+    paths: ['.github/workflows/openharmony-arkts-toolchain.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-tools:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/platform/cross-platform-1.4.7'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Read exact tool metadata from the public vendor registry
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/public-tools"; mkdir -p "$OUT"
+          node --version; npm --version
+          java --version
+          export NPM_CONFIG_FETCH_RETRIES=1 NPM_CONFIG_FETCH_TIMEOUT=25000
+          export NPM_CONFIG_USERCONFIG="$OUT/npmrc"
+          printf '%s\n' 'registry=https://registry.npmjs.org/' '@ohos:registry=https://repo.harmonyos.com/npm/' 'strict-ssl=true' > "$NPM_CONFIG_USERCONFIG"
+          for pkg in hvigor hvigor-ohos-plugin; do
+            npm view "@ohos/$pkg@6.26.20" version dist.integrity dist.tarball engines --json > "$OUT/$pkg.json"
+          done
+          # Read-only evidence. Do not execute anything from a mirror or a
+          # dynamically resolved install script. No user/vendor authentication.
+          python3 - "$OUT" <<'PY'
+          import json,pathlib,sys,urllib.parse
+          p=pathlib.Path(sys.argv[1])
+          for file in [p/'hvigor.json',p/'hvigor-ohos-plugin.json']:
+              d=json.loads(file.read_text())
+              assert d['version']=='6.26.20',d
+              url=d.get('dist.tarball',d.get('dist',{}).get('tarball',''))
+              integral=d.get('dist.integrity',d.get('dist',{}).get('integrity',''))
+              assert urllib.parse.urlparse(url).scheme=='https'
+              assert urllib.parse.urlparse(url).hostname=='repo.harmonyos.com'
+              assert integral.startswith('sha512-')
+              print(file.name,'exact official registry npm metadata verified',d)
+          PY
+      - name: Check original official OpenHarmony 7 SDK checksum availability
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/public-tools"; mkdir -p "$OUT"
+          curl -fL --retry 1 --connect-timeout 10 --max-time 35 \
+            https://repo.huaweicloud.com/openharmony/os/7.0-Release/ohos-sdk-windows_linux-public.tar.gz.sha256 \
+            -o "$OUT/openharmony7-original.sha256"
+          [[ "$(cat "$OUT/openharmony7-original.sha256")" =~ ^[0-9a-fA-F]{64}$ ]]
+          cat "$OUT/openharmony7-original.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: public-arkts-toolchain-${{ github.sha }}
+          path: ${{ runner.temp }}/public-tools/
+          if-no-files-found: warn
+          retention-days: 7

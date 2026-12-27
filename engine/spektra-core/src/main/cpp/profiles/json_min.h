@@ -57,6 +57,7 @@ public:
     bool boolean = false;
     double number = 0.0;       // NaN for JSON null in numeric context
     bool is_null_number = false;  // true when this leaf was a JSON `null`
+    bool plain_integer_token = false; // no decimal/exponent; identity fields must be exact
     std::string str;
     std::vector<ValuePtr> array;
     std::map<std::string, ValuePtr> object;
@@ -98,14 +99,20 @@ public:
 
 class Parser {
 public:
-    enum class Document { Profile, NeutralFilters };
+    enum class Document { Profile, NeutralFilters, PortableCameraProject };
     explicit Parser(const std::string& text, Document doc = Document::Profile)
         : s_(text), n_(text.size()),
-          member_limit_(doc == Document::NeutralFilters ? 128 : kMaxObjectMembers) {}
+          portable_(doc == Document::PortableCameraProject),
+          member_limit_(portable_ ? 2048 : (doc == Document::NeutralFilters ? 128 : kMaxObjectMembers)),
+          input_limit_(portable_ ? (4u << 20) + 32u*1024 : kMaxInputBytes),
+          depth_limit_(portable_ ? 32 : kMaxDepth),
+          node_limit_(portable_ ? 200000 : kMaxNodes),
+          array_limit_(portable_ ? 4096 : kMaxArrayElements),
+          string_limit_(portable_ ? 4u*65536 : kMaxDecodedStringBytes) {}
 
     ValuePtr parse() {
-        if (n_ > kMaxInputBytes)
-            throw std::runtime_error("JSON: input exceeds 1 MiB limit");
+        if (n_ > input_limit_)
+            throw std::runtime_error("JSON: input exceeds document byte limit");
         skip_ws();
         ValuePtr v = parse_value(/*depth=*/1);
         skip_ws();
@@ -117,7 +124,8 @@ private:
     const std::string& s_;
     size_t pos_ = 0;
     size_t n_;
-    const size_t member_limit_;
+    const bool portable_;
+    const size_t member_limit_,input_limit_,depth_limit_,node_limit_,array_limit_,string_limit_;
     size_t nodes_ = 0;
 
     [[noreturn]] void fail(const std::string& msg) {
@@ -135,7 +143,7 @@ private:
     }
 
     ValuePtr make_value(Type type) {
-        if (nodes_ >= kMaxNodes) fail("node limit exceeded");
+        if (nodes_ >= node_limit_) fail("node limit exceeded");
         ++nodes_;
         auto value = std::make_shared<Value>();
         value->type = type;
@@ -143,10 +151,10 @@ private:
     }
 
     ValuePtr parse_value(size_t depth) {
-        if (depth > kMaxDepth) fail("nesting depth limit exceeded");
+        if (depth > depth_limit_) fail("nesting depth limit exceeded");
         // Fail before string/token decoding can allocate when the next value
         // would exceed the global node budget.
-        if (nodes_ >= kMaxNodes) fail("node limit exceeded");
+        if (nodes_ >= node_limit_) fail("node limit exceeded");
         skip_ws();
         char c = peek();
         switch (c) {
@@ -170,7 +178,7 @@ private:
         while (true) {
             // Check before parsing/allocating the next key or child value.
             if (members >= member_limit_) fail("object member limit exceeded");
-            if (nodes_ >= kMaxNodes) fail("node limit exceeded");
+            if (nodes_ >= node_limit_) fail("node limit exceeded");
             skip_ws();
             if (peek() != '"') fail("expected string key");
             std::string key = parse_raw_string();
@@ -197,7 +205,7 @@ private:
         if (peek() == ']') { get(); return v; }
         while (true) {
             // Check before allocating the next child and before push_back.
-            if (v->array.size() >= kMaxArrayElements)
+            if (v->array.size() >= array_limit_)
                 fail("array element limit exceeded");
             ValuePtr val = parse_value(depth + 1);
             v->array.push_back(std::move(val));
@@ -211,7 +219,7 @@ private:
     }
 
     void append_byte(std::string* out, char byte) {
-        if (out->size() >= kMaxDecodedStringBytes)
+        if (out->size() >= string_limit_)
             fail("decoded string limit exceeded");
         out->push_back(byte);
     }
@@ -234,7 +242,7 @@ private:
             encoded[count++] = static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f));
             encoded[count++] = static_cast<char>(0x80 | (codepoint & 0x3f));
         }
-        if (out->size() > kMaxDecodedStringBytes - count)
+        if (out->size() > string_limit_ - count)
             fail("decoded string limit exceeded");
         out->append(encoded, count);
     }
@@ -297,7 +305,7 @@ private:
         } else {
             fail("invalid UTF-8 in string");
         }
-        if (out->size() > kMaxDecodedStringBytes - count)
+        if (out->size() > string_limit_ - count)
             fail("decoded string limit exceeded");
         out->append(s_, start, count);
         pos_ += count - 1;
@@ -413,6 +421,10 @@ private:
             fail("number is out of range");
         auto v = make_value(Type::Number);
         v->number = number;
+        // Exact small integers used in container length/version checks;
+        // neither an exponent nor a value rounded from a fractional token
+        // may be mistaken for a declared byte count.
+        v->plain_integer_token = token.find_first_of(".eE") == std::string::npos;
         return v;
     }
 };

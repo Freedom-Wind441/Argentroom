@@ -8,7 +8,8 @@ import { camera, cameraPicker } from '@kit.CameraKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { buffer, util } from '@kit.ArkTS';
 import native from 'libentry.so';
-import { Recipe, RenderResult } from 'libentry.so';
+import { Recipe, RenderResult, CameraProjectProjection } from 'libentry.so';
+import { CameraProjects, PortableCameraDocument } from './CameraProjects';
 import { jpegOrientation } from './JPEGOrientation';
 import { mustUseRAW } from './PhotoKind';
 
@@ -38,6 +39,8 @@ export interface Document {
   sha256: string;
   raw: boolean;
   retainedCapture: boolean;
+  portable?: CameraProjectProjection;
+  portableNote?: string;
 }
 export interface CaptureEntry {
   id: string;
@@ -103,7 +106,8 @@ export class NativeStudio {
   private context: common.UIAbilityContext;
   private root = '';
   private prepared = false;
-  constructor(context: common.UIAbilityContext) { this.context = context; }
+  private projects: CameraProjects;
+  constructor(context: common.UIAbilityContext) { this.context = context; this.projects=new CameraProjects(context.filesDir); }
   async prepare(): Promise<Materials> {
     const rm = this.context.resourceManager;
     let manifest = JSON.parse(buffer.from(await rm.getRawFileContent('asset-manifest.json')).toString('utf8')) as AssetManifest;
@@ -138,6 +142,8 @@ export class NativeStudio {
     let chooser = new picker.DocumentViewPicker(this.context);
     let urls = await chooser.select(options);
     if (urls.length === 0) { return undefined; }
+    const name=new fileUri.FileUri(urls[0]).name;
+    if (name.toLowerCase().endsWith('.argentroom')) { return this.projectDocument(await this.projects.importURI(urls[0])); }
     return await this.copyOriginal(urls[0]);
   }
   async pickPhoto(): Promise<Document | undefined> {
@@ -170,11 +176,16 @@ export class NativeStudio {
       if (fileIo.accessSync(path) && fileIo.statSync(path).size === 0) { fileIo.unlinkSync(path); }
     }
   }
+  private projectDocument(doc: PortableCameraDocument): Document {
+    return { path:doc.path,name:doc.manifest.sourceName,sha256:doc.manifest.sourceSha256,
+      raw:doc.manifest.raw,retainedCapture:false,portable:doc.manifest,portableNote:this.projects.compatibility(doc.manifest) };
+  }
   async listCaptured(): Promise<CaptureEntry[]> {
     const dir = this.context.filesDir + '/camera-originals';
-    if (!fileIo.accessSync(dir)) { return []; }
-    const names = await fileIo.listFile(dir);
+    const names = fileIo.accessSync(dir) ? await fileIo.listFile(dir):[];
     const entries: CaptureEntry[] = [];
+    const projects = await this.projects.list();
+    for (const p of projects) { entries.push({id:'project:'+p.id,name:'Android 工程 · '+p.name,bytes:p.bytes,modified:p.modified}); }
     for (const id of names) {
       if (!/^[a-zA-Z0-9._-]{1,200}$/.test(id) || id === '.' || id === '..') { continue; }
       const stat = await fileIo.stat(dir + '/' + id);
@@ -185,6 +196,7 @@ export class NativeStudio {
     return entries.sort((a: CaptureEntry, b: CaptureEntry) => b.modified - a.modified);
   }
   async openCaptured(id: string): Promise<Document> {
+    if (id.startsWith('project:')) { return this.projectDocument(await this.projects.reopen(id.substring(8))); }
     if (!/^[a-zA-Z0-9._-]{1,200}$/.test(id) || id === '.' || id === '..') { throw new Error('非法原片标识'); }
     const path = this.context.filesDir + '/camera-originals/' + id;
     const stat = await fileIo.stat(path);
