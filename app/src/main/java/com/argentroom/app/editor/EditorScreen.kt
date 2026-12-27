@@ -69,6 +69,8 @@ import com.argentroom.engine.LinearImage
 import com.argentroom.engine.SpektraEngine
 import com.argentroom.engine.SpektraParams
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
