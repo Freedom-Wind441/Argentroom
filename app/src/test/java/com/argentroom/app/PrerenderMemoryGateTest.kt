@@ -5,6 +5,7 @@
 package com.argentroom.app
 
 import com.argentroom.app.render.*
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,5 +67,17 @@ class PrerenderMemoryGateTest {
         assertFalse(
             RenderPayloads.prerenderMemoryAllows(3_000L * mib, threshold, RenderPayloads.PRERENDER_UNKNOWN_PIXELS),
         )
+    }
+
+    @Test
+    fun handoffRequiresRealAvailableMemoryAndAdditionalEncoderHeadroom() {
+        val gate = RenderPayloads::handoffBudgetBytes
+        assertEquals(0L, gate(5_000 * mib, threshold, true))
+        assertEquals(0L, gate(5_000 * mib, 0L, false))
+        assertEquals(0L, gate(threshold, threshold, false))
+        assertEquals(0L, gate(threshold + 512 * mib, threshold, false))
+        assertEquals(72 * mib, gate(threshold + (512 + 144) * mib, threshold, false))
+        assertEquals(320 * mib, gate(threshold + (512 + 640) * mib, threshold, false))
+        assertEquals(320 * mib, gate(Long.MAX_VALUE, threshold, false))
     }
 }

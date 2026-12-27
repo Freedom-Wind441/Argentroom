@@ -251,6 +251,9 @@ internal fun startEditorExport(
                 }
             }
             var previewCandidate: Bitmap? = null
+            val delivery = PrerenderFlight.Delivery(
+                outputDescriptor.engineColorSpace, { RenderPayloads.handoffBudget(exportContext) },
+            )
             try {
                 val bitmap =
                 withContext(dispatchers.default) {
@@ -330,7 +333,13 @@ internal fun startEditorExport(
                     }
                     exportJob.ensureActive()
                     trace.enter(Step.FLIGHT)
-                    trace.joined = RenderPayloads.flight.settle(exportPrerenderKey, encodedHit = cached != null)
+                    try {
+                        trace.joined = RenderPayloads.flight.settle(
+                            exportPrerenderKey, encodedHit = cached != null, receiver = delivery,
+                        )
+                    } finally {
+                        renderId = delivery.renderId
+                    }
                     if (trace.joined) Diag.i("export joined the in-flight pre-render")
                     if (cached != null) {
                         withContext(dispatchers.io) { recheckSource() }
@@ -361,7 +370,13 @@ internal fun startEditorExport(
                     prepareRender()
                     exportJob.ensureActive()
                     trace.enter(Step.PAYLOAD_READ)
-                    val restored = exportPrerenderKey?.let {
+                    // Only onCommitted suppresses a redundant idle pass for this key.
+                    if (delivery.renderId != 0L) skippedPayloadKey = exportPrerenderKey
+                    val delivered = delivery.take()
+                    if (delivered != null) {
+                        trace.freshHandoffBytes = delivered.width.toLong() * delivered.height * 12
+                    }
+                    val restored = delivered ?: exportPrerenderKey?.let {
                         RenderPayloads.of(exportContext).get(it, isCancelled)
                     }
                     trace.route = when {
@@ -504,9 +519,10 @@ internal fun startEditorExport(
                             trace.renderHeight = res.height
                             if (restored != null && outputDescriptor.metadata.hdrGainMap != null) {
                                 trace.enter(Step.HDR_TAP)
-                                sceneTap = restoredSceneTap(
+                                sceneTap = delivery.scene ?: restoredSceneTap(
                                     dispatchers,
-                                    exportContext, ctx, exportPrerenderKey, exportDecodeRequest,
+                                    exportContext, ctx, exportPrerenderKey.takeIf { delivery.renderId == 0L },
+                                    exportDecodeRequest,
                                     exportParams, res, outputDescriptor,
                                 )
                                 // A missing stored scene tap may reopen the provider.
@@ -806,6 +822,8 @@ internal fun startEditorExport(
                         )
                     }
                  }
+            } finally {
+                delivery.close()
             }
         }
         if (launched == null) {
