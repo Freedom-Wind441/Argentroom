@@ -92,7 +92,7 @@ struct StudioContactSheet:View {
             if let staged,chosenReady,studio.applyContactStock(staged,request:request){dismiss()}
         }label:{Label("应用胶片",systemImage:"checkmark").font(.subheadline.weight(.semibold)).frame(minHeight:44)}
             .buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black)
-            .disabled(!chosenReady||!studio.canBuildContactSheet).accessibilityIdentifier("apply-contact-stock")
+            .disabled(!chosenReady || !studio.canBuildContactSheet).accessibilityIdentifier("apply-contact-stock")
     }
     private var header:some View{
         VStack(alignment:.leading,spacing:9){
