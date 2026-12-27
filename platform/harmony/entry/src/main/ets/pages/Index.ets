@@ -14,8 +14,8 @@ struct Index {
   @State private exportCommitting: boolean = false;
   @State private importing: boolean = false;
   @State private comparing: boolean = false;
-  @State private width: number = 390;
-  @State private height: number = 800;
+  @State private viewportWidth: number = 390;
+  @State private viewportHeight: number = 800;
   @State private original: image.PixelMap | undefined = undefined;
   @State private developed: image.PixelMap | undefined = undefined;
   @State private sourceName: string = '';
@@ -68,7 +68,7 @@ struct Index {
   private active: boolean = false;
   private debounce: number = -1;
   private accent = '#F3B96A';
-  private background = '#11100F';
+  private canvasBackground = '#11100F';
   private card = '#211F1C';
 
   aboutToAppear(): void { this.active = true; this.start(); }
@@ -561,7 +561,7 @@ struct Index {
   build() {
     Column({ space: 12 }) {
       Row({ space: 9 }) {
-        Text('Argentroom').fontSize(this.width > 620 ? 24 : 19).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
+        Text('Argentroom').fontSize(this.viewportWidth > 620 ? 24 : 19).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
         Blank()
         Button('文件').fontSize(12).backgroundColor(this.card).onClick(() => this.open(1))
           .enabled(this.ready && !this.exporting && !this.importing)
@@ -570,14 +570,14 @@ struct Index {
         Button('相机').fontSize(12).backgroundColor(this.card).onClick(() => this.open(2))
           .enabled(this.ready && !this.exporting && !this.importing)
       }.width('100%')
-      if (this.width > 760 && (this.height > 440 || this.filmSearching)) {
+      if (this.viewportWidth > 760 && (this.viewportHeight > 440 || this.filmSearching)) {
         Row({ space: 12 }) {
-          if (this.width > 1040) { Column() { this.Shelf(true); }.width(224).height('100%'); }
+          if (this.viewportWidth > 1040) { Column() { this.Shelf(true); }.width(224).height('100%'); }
           Column() { this.Canvas(); }.layoutWeight(1).height('100%')
           Column({ space: 10 }) {
-            if (this.width <= 1040) { this.Shelf(false); }
+            if (this.viewportWidth <= 1040) { this.Shelf(false); }
             Column() { if (this.panel === 2) { this.ExportPanel(); } else { this.Inspector(); } }.layoutWeight(1).width('100%')
-          }.width(Math.min(328, this.width * 0.42)).height('100%')
+          }.width(Math.min(328, this.viewportWidth * 0.42)).height('100%')
         }.layoutWeight(1).width('100%')
       } else {
         Column({ space: 12 }) {
@@ -585,12 +585,12 @@ struct Index {
             Column() { this.Canvas(); }.layoutWeight(1).width('100%')
           }
           if (this.panel === 0) { this.Shelf(this.filmSearching); }
-          else if (this.panel === 1) { Column() { this.Inspector(); }.height(Math.max(176, this.height * 0.31)).width('100%'); }
-          else { Column() { this.ExportPanel(); }.height(Math.max(200, this.height * 0.40)).width('100%'); }
+          else if (this.panel === 1) { Column() { this.Inspector(); }.height(Math.max(176, this.viewportHeight * 0.31)).width('100%'); }
+          else { Column() { this.ExportPanel(); }.height(Math.max(200, this.viewportHeight * 0.40)).width('100%'); }
         }.layoutWeight(1).width('100%')
       }
       // Native floating surface, not an image of a navigation bar.
-      if (!this.filmSearching || this.width > 760) {
+      if (!this.filmSearching || this.viewportWidth > 760) {
       Row({ space: 8 }) {
         Button('胶片').layoutWeight(1).fontColor(this.panel === 0 ? this.accent : '#F4F0EA')
           .backgroundColor('#292620').height(48).onClick(() => { this.panel = 0; })
@@ -604,8 +604,8 @@ struct Index {
         .borderRadius(28).width('100%')
       }
     }.padding({ left: 12, right: 12, top: 10, bottom: 12 }).width('100%').height('100%')
-      .backgroundColor(this.background).onAreaChange((_old: Area, next: Area) => {
-        this.width = Number(next.width); this.height = Number(next.height);
+      .backgroundColor(this.canvasBackground).onAreaChange((_old: Area, next: Area) => {
+        this.viewportWidth = Number(next.width); this.viewportHeight = Number(next.height);
       })
   }
 }

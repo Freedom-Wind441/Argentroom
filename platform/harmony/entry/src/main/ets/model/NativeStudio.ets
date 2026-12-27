@@ -393,7 +393,7 @@ export class NativeStudio {
       }
       return pixel;
     } catch (e) {
-      await pixel.release(); throw e;
+      await pixel.release(); throw new Error(String(e));
     }
   }
   async rawBudget(): Promise<number> {
