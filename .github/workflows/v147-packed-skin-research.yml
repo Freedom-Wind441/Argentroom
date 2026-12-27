@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Separate research branch, never signs or publishes. Model defaults stay unchanged.
+name: 1.4.7 lossless skin model research
+on:
+  push:
+    branches: ['research/147-packed-skin']
+    paths: ['.github/workflows/v147-packed-skin-research.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packed-skin:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/147-packed-skin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools
+      - name: Install pinned build tools
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test ! -e keystore.properties
+          test ! -e argentroom-release.jks
+          sdkmanager --install "platforms;android-37.0" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+      - name: Test decoder and build actual experimental ARM64 APK
+        run: |
+          set -euo pipefail
+          ./gradlew -Pspk.abis=arm64-v8a -Pspk.packSkin=true :app:testDebugUnitTest --tests '*PackedSkinModelTest' --stacktrace
+          ./gradlew -Pspk.abis=arm64-v8a -Pspk.packSkin=true -Pspk.updateChannel=github :app:assembleOptimized --stacktrace
+          APK=app/build/outputs/apk/optimized/app-optimized.apk
+          python3 tools/perf_lab/verify_packed_skin_apk.py --apk "$APK" --asset-dir app/src/main/assets --out packed-skin-evidence.json
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$APK" | grep "native-code: 'arm64-v8a'"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packed-skin-research-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/optimized/app-optimized.apk
+            packed-skin-evidence.json
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: error
+          retention-days: 7

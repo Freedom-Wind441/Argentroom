@@ -1,5 +1,17 @@
 // Argentroom for Android — app. GPLv3.
 import java.util.Properties
+import java.util.zip.Deflater
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 
@@ -24,8 +36,70 @@ val keystoreProps = Properties().apply {
 val hasReleaseKeystore = keystorePropsFile.exists() &&
     keystoreProps.getProperty("storeFile") != null
 
+// Research-only: don't silently change the canonical APK. No network or model
+// quantization, and the restored upstream SHA remains mandatory.
+val packSkinModel = providers.gradleProperty("spk.packSkin").map { it.toBooleanStrict() }.orElse(false)
+@CacheableTask
+abstract class PreparePackedSkinModelAssets : DefaultTask() {
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val source: DirectoryProperty
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+    private fun le(out: OutputStream, n: Int) {
+        repeat(4) { out.write((n ushr (it * 8)) and 255) }
+    }
+    private fun deflate(bytes: ByteArray): ByteArray {
+        val d = Deflater(9, true)
+        try {
+            d.setInput(bytes); d.finish()
+            val out = ByteArrayOutputStream(bytes.size)
+            val chunk = ByteArray(16 * 1024)
+            while (!d.finished()) {
+                val n = d.deflate(chunk)
+                check(n > 0) { "Packed model compressor made no progress" }
+                out.write(chunk, 0, n)
+            }
+            return out.toByteArray()
+        } finally { d.end() }
+    }
+    @TaskAction
+    fun prepare() {
+        val input = source.get().asFile
+        val output = outputDirectory.get().asFile
+        val relative = "models/selfie_multiclass_256x256.tflite"
+        val raw = input.resolve(relative).readBytes()
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw)
+        val sha = digest.joinToString("") { "%02x".format(it) }
+        check(raw.size == 16_371_837 && sha == "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0") {
+            "Original offline model changed; re-qualify before packing"
+        }
+        if (output.exists()) check(output.deleteRecursively())
+        check(input.copyRecursively(output, overwrite = true))
+        check(output.resolve(relative).delete())
+        val target=output.resolve(relative.removeSuffix(".tflite")+".arml")
+        val block=262_144
+        target.outputStream().buffered().use { out ->
+            out.write(byteArrayOf(65,82,77,76));le(out,block);le(out,raw.size);out.write(digest)
+            var i=0
+            while(i<raw.size) {
+                val original=raw.copyOfRange(i,minOf(raw.size,i+block))
+                val shuffled=ByteArray(original.size)
+                val lanes=original.size/4
+                for(j in 0 until lanes) for(k in 0..3) shuffled[k*lanes+j]=original[j*4+k]
+                original.copyInto(shuffled,lanes*4,lanes*4)
+                val a=deflate(original);val b=deflate(shuffled)
+                val mode=if(b.size<a.size) 1 else 0
+                val encoded=if(mode==1) b else a
+                out.write(mode);le(out,original.size);le(out,encoded.size);out.write(encoded)
+                i+=original.size
+            }
+        }
+        logger.lifecycle("Lossless packed model: ${raw.size} → ${target.length()} bytes; restored SHA-256 $sha")
+    }
+}
+
 android {
     namespace = "com.argentroom.app"
+    if(packSkinModel.get()) sourceSets.getByName("main").assets.setSrcDirs(emptyList<String>())
     // The app module strips the packaged .so with this NDK's llvm-strip. AGP 9 defaults to
     // NDK r28.2 (not installed); left unpinned it packages every native library unstripped
     // (libspektra.so 0.9 MB -> 11.6 MB). Pin the same NDK as the native modules (r28c since
@@ -324,5 +398,16 @@ tasks.withType<Test>().configureEach {
     testLogging {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showStackTraces = false
+    }
+}
+
+if(packSkinModel.get()) androidComponents {
+    onVariants { variant ->
+        val name="prepare"+variant.name.replaceFirstChar { it.uppercaseChar() }+"PackedSkinAssets"
+        val task=tasks.register<PreparePackedSkinModelAssets>(name) {
+            source.set(layout.projectDirectory.dir("src/main/assets"))
+            outputDirectory.set(layout.buildDirectory.dir("generated/packed-skin/${variant.name}"))
+        }
+        checkNotNull(variant.sources.assets).addGeneratedSourceDirectory(task,PreparePackedSkinModelAssets::outputDirectory)
     }
 }

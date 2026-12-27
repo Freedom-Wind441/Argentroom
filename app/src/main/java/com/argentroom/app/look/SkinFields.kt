@@ -218,7 +218,15 @@ internal object SkinFields {
             val app = context.applicationContext
             val st = store ?: SkinModelStore(
                 File(app.noBackupFilesDir, MODEL_DIR), dispatchers.io,
-                openBundled = { runCatching { app.assets.open(SkinModelStore.Pin.SELFIE_MULTICLASS.assetPath) }.getOrNull() },
+                openBundled = {
+                    val pin = SkinModelStore.Pin.SELFIE_MULTICLASS
+                    runCatching { app.assets.open(pin.assetPath) }.getOrElse {
+                        runCatching {
+                            PackedSkinModel.open(app.assets.open(pin.assetPath.removeSuffix(".tflite") + ".arml"),
+                                pin.sizeBytes, pin.sha256)
+                        }.getOrNull()
+                    }
+                },
             )
                 .also { store = it }
             val seg = segmenter ?: LiteRtSkinSegmenter(st, dispatchers.default).also { segmenter = it }
