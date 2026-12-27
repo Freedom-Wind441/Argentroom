@@ -43,13 +43,12 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          # Round 2 already compiled the app and 178/179 tests passed; only
-          # camera search and the new version receipts changed in this snapshot.
+          # Round 3 version receipts and storage tests passed. Retest the actual
+          # affected camera and phone-workspace interactions after layout fixes.
           ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
             --tests '*CameraRollSearchUiTest' --tests '*SpCameraBenchUiTest' \
-            --tests '*SpMaterialBrowserUiTest' --tests '*VersionReceiptTest' \
-            --tests '*VersionsReceiptUiTest' --tests '*PhotoVersionsTest' \
-            --tests '*VersionsViewModelTest' --stacktrace
+            --tests '*SpMaterialBrowserUiTest' --tests '*VersionsReceiptUiTest' \
+            --tests '*SpEditorChromeUiTest' --stacktrace
       - name: Upload screenshots and actual results bound to this commit
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

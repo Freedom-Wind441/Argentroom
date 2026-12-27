@@ -483,14 +483,24 @@ internal fun SpPhoneEditorBody(
     var shownPaper by remember { mutableStateOf(materialsOpenForPaper ?: false) }
     // A deliberate drag belongs to that workspace. Short tools should not inherit
     // the last tall Pro inspection, or force a second crop of the visible canvas.
-    var simpleFraction by rememberSaveable { mutableFloatStateOf(.325f) }
+    var simpleFraction by rememberSaveable { mutableFloatStateOf(.39f) }
     var proFraction by rememberSaveable { mutableFloatStateOf(.38f) }
     val currentSimple by rememberUpdatedState(simple)
     fun fractionNow() = if (currentSimple) simpleFraction else proFraction
+    // Material browsing needs enough room to read a complete card even at 2× type.
+    // Temporarily grow to the permitted maximum; do not overwrite the user's
+    // remembered Simple/Pro inspection height. The same progress drives canvas.
+    val reduceMotionState = rememberUpdatedState(reduceMotion)
+    fun materialPanelHeight(geo: SpPanelGeo): Float {
+        val current = geo.height(fractionNow())
+        val progress = if (reduceMotionState.value) {
+            if (materialsMorph.isOpen) 1f else 0f
+        } else materialsMorph.progress.value.coerceIn(0f,1f)
+        return current + (geo.maxH-current)*progress
+    }
     val currentClose by rememberUpdatedState(onClosePanel)
     val currentMaterialsDone by rememberUpdatedState(onMaterialsDone)
     val currentToolsClose by rememberUpdatedState(onToolsClose)
-    val reduceMotionState = rememberUpdatedState(reduceMotion)
     fun reduceMotionNow() = reduceMotionState.value
     var panelGeometry by remember { mutableStateOf<SpPanelGeo?>(null) }
 
@@ -560,7 +570,7 @@ internal fun SpPhoneEditorBody(
                             val inset = panelGeometry?.let { gg ->
                                 val progress = if (reduceMotionNow()) if (panelMorph.isOpen) 1f else 0f else panelMorph.progress.value
                                 val toolsProgress = if (reduceMotionNow()) if (toolsMorph.isOpen) 1f else 0f else toolsMorph.progress.value
-                                maxOf(gg.canvasInset(gg.height(fractionNow()), progress),
+                                maxOf(gg.canvasInset(materialPanelHeight(gg), progress),
                                     gg.canvasInset(gg.maxH, toolsProgress)) * chromeAlpha.value
                             } ?: 0f
                             val occupied = inset.roundToInt().coerceIn(0, c.maxHeight)
@@ -630,8 +640,11 @@ internal fun SpPhoneEditorBody(
                     // Same formula as SpPhoneLayout.of, in px, evaluated where it is read.
                     val geo by rememberUpdatedState(SpPanelGeo(hPx, wPx, g, maxH, panelBottomPx, floorPx, chromePx, minFraction, maxFraction, tabsZonePx))
                     androidx.compose.runtime.SideEffect { panelGeometry = geo }
-                    fun panelHeightPx(): Float = geo.height(fractionNow())
-                    fun panelRect(): Rect = geo.rect(fractionNow())
+                    fun panelHeightPx(): Float = materialPanelHeight(geo)
+                    fun panelRect(): Rect {
+                        val ph=panelHeightPx()
+                        return Rect(Offset(geo.g,geo.panelBottomPx-ph),Size(geo.wPx-2*geo.g,ph))
+                    }
                     val panelDrag = remember(panelMorph) {
                         SpPanelDrag(
                             panelMorph,
@@ -654,7 +667,7 @@ internal fun SpPhoneEditorBody(
                     val materialsDrag = remember(materialsMorph) {
                         SpPanelDrag(
                             materialsMorph, resize = { it },
-                            dismissDistancePx = { geo.height(fractionNow()) - geo.chromePx },
+                            dismissDistancePx = { panelHeightPx() - geo.chromePx },
                             onDismissed = { currentMaterialsDone() },
                         )
                     }
@@ -666,7 +679,7 @@ internal fun SpPhoneEditorBody(
                         }
                         SpFloatingPanel(
                             title = title,
-                            drag = panelDrag,
+                            drag = if (materialsMorph.isOpen) materialsDrag else panelDrag,
                             actions = {
                                 if (materialsMorph.isOpen) SpHeaderTextButton(spS(R.string.sp_done)) {
                                     materialsMorph.close { currentMaterialsDone() }

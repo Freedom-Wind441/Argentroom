@@ -78,6 +78,7 @@ internal fun VersionsSection(
     Text(
         stringResource(R.string.editor_versions_heading),
         style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.semantics { heading() },
     )
     if (expectedKey == null) {

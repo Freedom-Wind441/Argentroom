@@ -8,13 +8,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -22,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -38,7 +38,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.argentroom.app.R
 import com.argentroom.app.ProcessDispatchers
 import com.argentroom.app.look.LcPreset
@@ -90,17 +89,16 @@ internal fun CameraRollSearchDialog(stocks: List<SpStock>, selectedId: String, o
     }
     val showLook = words.isNotEmpty() && offerLook && onLook != null && matchesCameraLook(words)
     noteId?.let { id -> stocks.firstOrNull { it.id == id }?.let { StockNoteDialog(it) { noteId = null } } }
-    Dialog(onDismissRequest = onDismiss) {
-        val focusManager = LocalFocusManager.current
-        Surface(shape = RoundedCornerShape(26.dp), color = colors.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp.dp * .85f).coerceAtLeast(180.dp))) {
-            Column(Modifier.fillMaxWidth().imePadding().padding(horizontal=16.dp,vertical=12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
-                    Text(stringResource(R.string.camera_roll_search_title), Modifier.weight(1f),
-                        style=MaterialTheme.typography.titleLarge)
-                    SpChromeButton(stringResource(R.string.editor_cancel), SpGlyph.CLOSE, onClick=onDismiss)
-                }
+    val focusManager = LocalFocusManager.current
+    val resultCount = matches.size + if (showLook) 1 else 0
+    var shown by remember(words) { mutableStateOf(12) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.camera_roll_search_title)) },
+        text = {
+            Column(Modifier.fillMaxWidth()
+                .heightIn(max = (LocalConfiguration.current.screenHeightDp.dp * .62f).coerceIn(140.dp,440.dp))
+                .verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(query,{ query=it.take(120) },
                     modifier=Modifier.fillMaxWidth().testTag("camera.roll.query"),
                     label={ Text(stringResource(R.string.camera_roll_search_hint)) },
@@ -108,35 +106,25 @@ internal fun CameraRollSearchDialog(stocks: List<SpStock>, selectedId: String, o
                     trailingIcon={
                         if(query.isNotEmpty()) SpChromeButton(stringResource(R.string.sp_clear_search),SpGlyph.CLOSE) { query="" }
                     })
-                val resultCount = matches.size + if (showLook) 1 else 0
                 if (query.isBlank()) {
-                    // The regular drawer already browses all rolls. Do not mount a large
-                    // lazy result list or start dozens of cover requests for blank search.
                     Text(stringResource(R.string.camera_roll_search_empty),style=MaterialTheme.typography.bodyMedium,
                         color=colors.onSurfaceVariant,modifier=Modifier.padding(vertical=10.dp))
                 } else if (index == null) {
-                    // Local initialization should be brief. A static status avoids
-                    // spinning forever if I/O is delayed and keeps the field usable.
                     Text(stringResource(R.string.camera_roll_search_loading),style=MaterialTheme.typography.bodyMedium,
                         color=colors.onSurfaceVariant,modifier=Modifier.padding(vertical=10.dp))
                 } else {
                     Text(stringResource(R.string.studio_shown_count,resultCount),
                         style=MaterialTheme.typography.labelMedium,color=colors.onSurfaceVariant)
                     if (resultCount == 0) {
-                        Text(stringResource(R.string.sp_no_materials_match), style=MaterialTheme.typography.bodyMedium,
-                            modifier=Modifier.padding(vertical=12.dp))
-                    } else key(words) {
-                      // Re-key only when the normalized query changes. The new results
-                      // start at the top without a scroll coroutine waiting on an unmounted list.
-                      LazyColumn(modifier=Modifier.fillMaxWidth().weight(1f,fill=false),
-                        verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                        if (showLook) item(key=LcPreset.CARD) {
-                            CameraSearchResult(stringResource(R.string.camera_drive_lc), stringResource(R.string.lab_lc_recipe),
-                                LC_ART, selectedId==LcPreset.CARD,"camera.roll.${LcPreset.CARD}", onPick={
-                                    focusManager.clearFocus(); if(selectedId != LcPreset.CARD) onLook?.invoke(); onDismiss()
-                                })
-                        }
-                        items(matches,key={it.id}) { stock ->
+                        Text(stringResource(R.string.sp_no_materials_match), style=MaterialTheme.typography.bodyMedium)
+                    } else Column(verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                        if (showLook) CameraSearchResult(stringResource(R.string.camera_drive_lc), stringResource(R.string.lab_lc_recipe),
+                            LC_ART, selectedId==LcPreset.CARD,"camera.roll.${LcPreset.CARD}", onPick={
+                                focusManager.clearFocus(); if(selectedId != LcPreset.CARD) onLook?.invoke(); onDismiss()
+                            })
+                        // Deliberately bound initial cover work. For a broad search the
+                        // total is visible and more results are available explicitly.
+                        for(stock in matches.take(shown)) androidx.compose.runtime.key(stock.id) {
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 CameraSearchResult(stock.name, stock.subtitle, stock.coverAsset,
                                     stock.id==selectedId,"camera.roll.${stock.id}", Modifier.weight(1f), onPick={
@@ -145,16 +133,17 @@ internal fun CameraRollSearchDialog(stocks: List<SpStock>, selectedId: String, o
                                 StockNoteButton(stock) { noteId=stock.id }
                             }
                         }
-                      }
+                        if(matches.size>shown) TextButton(onClick={shown+=12}) {
+                            Text(stringResource(R.string.camera_roll_search_more,minOf(shown,matches.size),matches.size))
+                        }
                     }
                 }
-                // Stay in the camera: no render, selection, or shutter action until a result is tapped.
                 Text(stringResource(R.string.camera_roll_search_note),style=MaterialTheme.typography.labelSmall,color=colors.onSurfaceVariant)
             }
-        }
-        // Open the keyboard only through an explicit tap in search; focus enables IME
-        // interaction without accidentally covering the finder while browsing rolls.
-    }
+        },
+        confirmButton={TextButton(onClick=onDismiss){Text(stringResource(R.string.editor_cancel))}},
+    )
+
 }
 
 @Composable

@@ -70,7 +70,7 @@ class CameraRollSearchUiTest {
         compose.waitUntil(8_000) { compose.onAllNodes(wanted).fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle{assertTrue(picks.isEmpty());assertEquals("cinestill_800t",selected)}
         proof("camera-roll-search")
-        compose.onNodeWithContentDescription(label(R.string.editor_cancel)).performClick()
+        compose.onNodeWithText(label(R.string.editor_cancel)).performClick()
         compose.runOnIdle{assertTrue(picks.isEmpty())}
         search.performClick()
         query.performTextInput("Velvia 100")
