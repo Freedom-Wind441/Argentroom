@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main, 'research/unified-native-studio']
+    branches: [main, 'research/unified-native-studio','research/android-camera-p0-compile']
   pull_request:
   workflow_dispatch:
 
