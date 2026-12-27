@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/product/camera-reliability-next'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -72,9 +72,17 @@ jobs:
       - name: Compile and run affected storage, export and camera UI contracts
         env:
           ARGENTROOM_DESK_PROOFS: '1'
+          ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+          if [[ "$GITHUB_REF" == refs/heads/research/camera-indoor-calibration ]]; then
+            ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+              --tests '*CameraOutputRecipesUiTest' --tests '*CameraShotSettingsTest' \
+              --tests '*FilmPreviewPolicyTest' --tests '*CameraOriginalContinuityTest' \
+              --tests '*RawCameraPreviewTest' --tests '*RawFallbackRoutingTest' \
+              --tests '*BitmapInputProfileTest' --tests '*CreativeWhiteBalanceTest' --stacktrace
+          else
+            ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
             --tests '*CameraPrintLedgerTest' --tests '*CameraPrintReviewUiTest' \
             --tests '*SpCameraCaptureFilesTest' --tests '*CameraOriginalContinuityTest' \
             --tests '*SpCameraInspectionUiTest' --tests '*SpCameraBenchUiTest' \
@@ -82,6 +90,7 @@ jobs:
             --tests '*ExportLocationHandoffTest' --tests '*ExportRuntimeCancellationTest' \
             --tests '*GalleryEntrySemanticsUiTest' --tests '*CameraOutputRecipesUiTest' \
             --tests '*MaxRawPolicyTest' --tests '*MaximumDngContractTest' --tests '*SpCameraSessionPolicyTest' --stacktrace
+          fi
       - name: Upload actual host results and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -89,6 +98,34 @@ jobs:
           name: camera-transaction-evidence-${{ github.sha }}-${{ github.run_attempt }}
           path: |
             app/build/reports/desk-proofs/
+            app/build/reports/studio/
             app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
+  dng-color-host:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/camera-indoor-calibration'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Build pinned host RAW decoder and run synthetic color contract
+        env:
+          OMP_NUM_THREADS: '2'
+        run: |
+          set -euo pipefail
+          cmake -G Ninja -S lib/libraw/src/test/host -B "$RUNNER_TEMP/dng-color" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSFRAW_HOST_ENABLE_SANITIZERS=ON -DSFRAW_HOST_ENABLE_OPENMP=OFF
+          cmake --build "$RUNNER_TEMP/dng-color" --target sfraw_dng_illuminant_profile_test --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/dng-color" -R '^sfraw.dng-illuminant.contract$' --output-on-failure -V
+      - name: Upload native evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dng-color-host-evidence-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dng-color/Testing/Temporary/LastTest.log
           if-no-files-found: warn
           retention-days: 7

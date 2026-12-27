@@ -148,6 +148,9 @@ class FilmPreviewPolicyTest {
     fun rawAsShotToggleDoesNotMislabelTheDaylightOrTungstenPreset() {
         assertTrue(WhiteBalance.AS_SHOT.isAsShot)
         assertEquals(WhiteBalance.CUSTOM, WhiteBalance.AS_SHOT.withAsShot(false))
+        assertTrue(WhiteBalance.CALIBRATED_AS_SHOT.isAsShot)
+        assertEquals(WhiteBalance.CALIBRATED_AS_SHOT, WhiteBalance.CALIBRATED_AS_SHOT.withAsShot(true))
+        assertEquals(WhiteBalance.CUSTOM, WhiteBalance.CALIBRATED_AS_SHOT.withAsShot(false))
         for (preset in listOf(WhiteBalance.DAYLIGHT, WhiteBalance.TUNGSTEN, WhiteBalance.CUSTOM)) {
             assertFalse(preset.isAsShot)
             assertEquals(WhiteBalance.AS_SHOT, preset.withAsShot(true))

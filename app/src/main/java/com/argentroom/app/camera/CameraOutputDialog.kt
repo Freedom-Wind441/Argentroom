@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import com.argentroom.app.silverphase.spSwapTransition
+import com.argentroom.libraw.WhiteBalance
+import com.argentroom.app.silverphase.rawWhiteBalanceLabel
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -215,6 +217,26 @@ internal fun CameraOutputDialog(current: CameraOutputPreset?, pixelLimit: Camera
                         EnhancedSlider(stringResource(R.string.sp_edge_leaks), draft.leaks, 0f..4f,
                             { draft = draft.copy(leaks = it) }, step = 0f, decimals = 2, default = 0f)
                     }
+                }
+                Text(stringResource(R.string.camera_output_raw_balance), style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WhiteBalance.entries.forEach { wb ->
+                        FilterChip(selected = draft.rawWhiteBalance == wb,
+                            onClick = { draft = draft.copy(rawWhiteBalance = wb) },
+                            label = { Text(stringResource(rawWhiteBalanceLabel(wb))) })
+                    }
+                }
+                Text(stringResource(R.string.camera_output_raw_balance_note), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (draft.rawWhiteBalance == WhiteBalance.CALIBRATED_AS_SHOT) {
+                    Text(stringResource(R.string.sp_wb_calibrated_note), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (draft.rawWhiteBalance == WhiteBalance.CUSTOM) {
+                    EnhancedSlider(stringResource(R.string.sp_temperature_k), draft.rawTemperature, 2000f..12000f,
+                        { draft = draft.copy(rawTemperature = it) }, step = 50f, decimals = 0, default = 5500f)
+                    EnhancedSlider(stringResource(R.string.sp_tint), draft.rawTint, .5f..1.5f,
+                        { draft = draft.copy(rawTint = it) }, step = .01f, decimals = 2, default = 1f)
                 }
                 CaptureOutputSwitch(stringResource(R.string.camera_output_jpeg_hdr), draft.reconstructJpegHdr) {
                     draft = draft.copy(reconstructJpegHdr = it)

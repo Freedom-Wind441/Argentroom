@@ -39,7 +39,7 @@
     <string name="camera_gallery_original_kept">原片已保留在 Argentroom 中，可主动选择编辑。</string>
     <string name="camera_archive_title">原片库</string>
     <string name="camera_archive_size">%1$d 张原片 · 已保留 %2$s · 可用空间 %3$s</string>
-    <string name="camera_archive_privacy">原片保存在应用私有空间，不会自动删除。卸载或清除应用数据会移除原片，建议将重要底片复制到安全位置。</string>
+    <string name="camera_archive_privacy">原片保存在应用私有空间，不会自动删除。卸载或清除应用数据会移除原片，建议将重要底片复制到安全位置。“复制原片”仅保存原始图像，不含显影配方和成片关联。</string>
     <string name="camera_archive_empty">暂无保留的原片。</string>
     <string name="camera_archive_copy">复制原片</string>
     <string name="camera_archive_copying">正在复制并校验原始字节…</string>

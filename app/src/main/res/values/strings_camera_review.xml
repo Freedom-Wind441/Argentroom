@@ -43,7 +43,7 @@
     <string name="camera_gallery_original_kept">The original is retained in Argentroom. Edit it explicitly if needed.</string>
     <string name="camera_archive_title">Original archive</string>
     <string name="camera_archive_size">%1$d originals · %2$s retained · %3$s free</string>
-    <string name="camera_archive_privacy">Originals stay private and are not automatically removed. Uninstalling or clearing app data removes them; copy important negatives to a safe location.</string>
+    <string name="camera_archive_privacy">Originals stay private and are not automatically removed. Uninstalling or clearing app data removes them; copy important negatives to a safe location. Copy original saves the original image only, not a complete recipe or print backup.</string>
     <string name="camera_archive_empty">No retained originals yet.</string>
     <string name="camera_archive_copy">Copy original</string>
     <string name="camera_archive_copying">Copying and verifying exact original bytes…</string>

@@ -88,6 +88,15 @@ target_link_libraries(sfraw_host_libraw PUBLIC sfraw_host_sanitizers)
 find_package(ZLIB REQUIRED)
 target_link_libraries(sfraw_host_libraw PUBLIC ZLIB::ZLIB)
 
+# End-to-end synthetic DNG dual-illuminant/ForwardMatrix reference.
+add_executable(sfraw_dng_illuminant_profile_test
+               test_dng_illuminant_profile.cpp
+               "${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/raw_decoder.cpp")
+target_include_directories(sfraw_dng_illuminant_profile_test PRIVATE
+                           "${CMAKE_CURRENT_LIST_DIR}/../../main/cpp")
+target_compile_definitions(sfraw_dng_illuminant_profile_test PRIVATE USE_ZLIB=1 USE_JPEG=1)
+target_link_libraries(sfraw_dng_illuminant_profile_test PRIVATE sfraw_public_api_test_support)
+
 # Lossy-JPEG DNG, exactly as Android builds it: the pinned libjpeg-turbo
 # release, built unmodified (and so uninstrumented by the sanitizers above).
 include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/LibJpegTurboVendor.cmake")
@@ -332,6 +341,9 @@ if(BUILD_TESTING)
     PROPERTIES
       TIMEOUT 30
       ENVIRONMENT
+        "ASAN_OPTIONS=abort_on_error=1:detect_leaks=1:strict_string_checks=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
+  add_test(NAME sfraw.dng-illuminant.contract COMMAND sfraw_dng_illuminant_profile_test)
+  set_tests_properties(sfraw.dng-illuminant.contract PROPERTIES TIMEOUT 45 ENVIRONMENT
         "ASAN_OPTIONS=abort_on_error=1:detect_leaks=1:strict_string_checks=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
   add_test(NAME sfraw.lossy-dng.contract
            COMMAND sfraw_lossy_dng_test)

@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.argentroom.app.ComposeHostActivityRule
 import com.argentroom.app.R
+import com.argentroom.libraw.WhiteBalance
 import com.argentroom.app.ui.SpektraTheme
 import org.junit.*
 import org.junit.Assert.*
@@ -86,4 +87,21 @@ class CameraOutputRecipesUiTest {
         compose.onNodeWithText(app.getString(R.string.camera_output_apply)).assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(applied) }
     }
+    @Test fun explicitIndoorRawChoiceIsNotAppliedUntilFollowingShots() {
+        val app = RuntimeEnvironment.getApplication()
+        var applied: CameraOutputPreset? = null
+        compose.setContent {
+            SpektraTheme(dark = true, dynamicColor = false) {
+                CameraOutputDialog(null, CameraPixelLimit.MP12, 12_000_000,
+                    onDismiss = {}) { preset, _ -> applied = preset }
+            }
+        }
+        compose.onNodeWithText(app.getString(R.string.sp_wb_calibrated)).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertNull(applied) }
+        compose.onNodeWithText(app.getString(R.string.sp_wb_calibrated_note)).performScrollTo().assertIsDisplayed()
+        proof("camera-raw-indoor-profile")
+        compose.onNodeWithText(app.getString(R.string.camera_output_apply)).performClick()
+        compose.runOnIdle { assertEquals(WhiteBalance.CALIBRATED_AS_SHOT, applied?.rawWhiteBalance) }
+    }
+
 }
