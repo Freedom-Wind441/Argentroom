@@ -376,10 +376,41 @@ size_t restore_delta_spectra(std::vector<char>& bytes, const std::string& name) 
     // The build-time transform is pinned to the exact shipped 192x192x81 f16
     // source. Original NPY stays authoritative in git and host/fallback builds.
     constexpr char magic[8] = {'S','P','K','D','1',0,0,0};
+    constexpr char magic3[8] = {'S','P','K','D','3',0,0,0};
     constexpr size_t header = 128, n = 192u * 192u * 81u;
-    if (bytes.size() != kDeltaSpectraBytes ||
-        std::memcmp(bytes.data(), magic, sizeof(magic)) != 0)
+    constexpr size_t nibble_start = kDeltaSpectraHeader + header;
+    constexpr size_t escape_start = nibble_start + n / 2u;
+    if (bytes.size() < kDeltaSpectraHeader)
         throw std::runtime_error(name + ": invalid compact spectra envelope");
+    if (std::memcmp(bytes.data(), magic3, sizeof(magic3)) == 0) {
+        if (bytes.size() < escape_start || bytes.size() > kDeltaSpectraBytes ||
+            (bytes.size() - escape_start) % 2u)
+            throw std::runtime_error(name + ": invalid packed nibble extent");
+        const size_t escapes = (bytes.size() - escape_start) / 2u;
+        if (escapes > n) throw std::runtime_error(name + ": invalid packed escape extent");
+        std::vector<char> expanded(kDeltaSpectraBytes);
+        std::memcpy(expanded.data(), bytes.data(), nibble_start);
+        char* words = expanded.data() + nibble_start;
+        size_t e = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const auto symbols = static_cast<uint8_t>(bytes[nibble_start + i/2u]);
+            uint32_t zig = (symbols >> ((i & 1u) * 4u)) & 15u;
+            if (zig == 15u) {
+                if (e == escapes) throw std::runtime_error(name + ": incomplete packed escapes");
+                zig += static_cast<uint8_t>(bytes[escape_start + e]) +
+                    (static_cast<uint32_t>(static_cast<uint8_t>(bytes[escape_start + escapes + e])) << 8u);
+                if (zig > 65535u) throw std::runtime_error(name + ": packed escape exceeds 16 bits");
+                ++e;
+            }
+            const uint16_t word = static_cast<uint16_t>((zig >> 1u) ^ (0u - (zig & 1u)));
+            std::memcpy(words + i * 2u, &word, sizeof(word));
+        }
+        if (e != escapes) throw std::runtime_error(name + ": unused packed escapes");
+        bytes.swap(expanded);
+    } else if (bytes.size() != kDeltaSpectraBytes ||
+               std::memcmp(bytes.data(), magic, sizeof(magic)) != 0) {
+        throw std::runtime_error(name + ": invalid compact spectra envelope");
+    }
     char* raw = bytes.data() + kDeltaSpectraHeader;
     char* payload = raw + header;
     const auto read_word = [&](size_t i) {
