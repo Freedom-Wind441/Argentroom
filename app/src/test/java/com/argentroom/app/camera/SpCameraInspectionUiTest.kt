@@ -213,7 +213,7 @@ class SpCameraInspectionUiTest {
                 compose.waitUntil(10_000L) { result.isNotEmpty() }
                 compose.runOnIdle { assertEquals(expected, result) }
                 compose.onNodeWithContentDescription(app.getString(R.string.spcam_latest)).assert(
-                    SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, app.getString(R.string.camera_proof_edit)),
+                    SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, app.getString(R.string.camera_gallery_archive)),
                 ).performClick()
                 compose.runOnIdle { assertEquals(listOf(expected.first()), opened) }
             } finally {
@@ -289,7 +289,7 @@ class SpCameraInspectionUiTest {
         assertEquals(Presets.toJsonString(fallback.state), Presets.toJsonString(recorded))
     }
 
-    @Test fun thumbnailTapAlwaysReviewsAvailablePixelsAndNeverAutoOpensWhenDevelopmentFinishes() {
+    @Test fun thumbnailShortTapUsesPreviewAndLongPressReviewNeverAutoOpensAnEditor() {
         var inspections = 0
         var taps = 0
         compose.setContent {
@@ -303,27 +303,23 @@ class SpCameraInspectionUiTest {
             }
         }
         val button = compose.onNodeWithContentDescription(app.getString(R.string.spcam_latest))
-        button.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,
-            app.getString(R.string.camera_proof_waiting))).performClick()
+        button.performClick()
         compose.runOnIdle {
-            assertEquals(0, inspections)
-            assertEquals(1, taps) // The caller explains an unavailable preview.
+            assertEquals(0, inspections); assertEquals(1, taps)
             frame = shot.copy(phase = SpShotPhase.DEVELOPING, latent = sample)
         }
-        button.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,
-            app.getString(R.string.camera_proof_developing))).performClick()
+        button.performClick()
+        compose.runOnIdle { assertEquals(0, inspections); assertEquals(2, taps) }
+        button.performTouchInput { longClick() }
         compose.runOnIdle {
-            assertEquals(1, inspections)
-            assertEquals(1, taps)
-            frame = frame.copy(phase = SpShotPhase.APP_ONLY)
+            assertEquals(1, inspections); assertEquals(2, taps)
+            frame = frame.copy(phase = SpShotPhase.DONE, resultUri = Uri.parse("content://media/external/images/media/55"))
         }
-        compose.runOnIdle { assertEquals(1, taps) }
-        button.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription,
-            app.getString(R.string.camera_proof_private))).performClick()
-        compose.runOnIdle {
-            assertEquals(2, inspections)
-            assertEquals(1, taps)
-        }
+        compose.runOnIdle { assertEquals(2, taps) }
+        button.performClick()
+        compose.runOnIdle { assertEquals(1, inspections); assertEquals(3, taps) }
+        button.performTouchInput { longClick() }
+        compose.runOnIdle { assertEquals(2, inspections); assertEquals(3, taps) }
     }
 
     @Test fun reviewingOneShotDoesNotHideFailureOfAnOlderShotOrTemporaryRecovery() {

@@ -12,7 +12,7 @@
     <string name="camera_proof_partial">已保留原片 · 请核对配方</string>
     <string name="camera_print_title">已显影的照片</string>
     <string name="camera_print_linked">从原片恢复配方，避免叠加胶片效果。</string>
-    <string name="camera_print_unlinked">未找到唯一匹配的原片与配方。你仍可查看成片。</string>
+    <string name="camera_print_unlinked">未找到唯一可验证的原片。你仍可查看成片。</string>
     <string name="camera_print_new">将成片作为新图</string>
     <string name="camera_print_checking">正在核对原片…</string>
     <string name="camera_proof_input">用 %1$s 显影</string>
@@ -30,4 +30,11 @@
     <string name="cam_meter_scope">高光 / 边缘</string>
     <string name="cam_meter_proof">胶片近似预览</string>
     <string name="cam_meter_unavailable">辅助流不可用</string>
+    <string name="camera_gallery_open">在系统相册中查看</string>
+    <string name="camera_gallery_review">照片预览</string>
+    <string name="camera_gallery_archive">原片已保留 · 相册预览</string>
+    <string name="camera_gallery_no_viewer">未找到可用的系统照片查看器。这里仅预览已保存的成片。</string>
+    <string name="camera_gallery_no_print">尚无可核实的显影成片。原片会尽可能保留；长按查看原片。</string>
+    <string name="camera_gallery_pending">照片仍在显影中，这里仅作查看。</string>
+    <string name="camera_gallery_original_kept">原片已保留在 Argentroom 中，可主动选择编辑。</string>
 </resources>

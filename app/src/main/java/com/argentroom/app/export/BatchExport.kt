@@ -63,6 +63,8 @@ internal data class BatchExportSource(
     val metadataUri: Uri = uri,
     /** Camera-only reservation, after final JPEG metadata but before publication. */
     val onPrepared: ((Long, String) -> Unit)? = null,
+    val onReserved: (Uri) -> Unit = {},
+    val onPublished: (Uri?) -> Unit = {},
     /** Shot-local metering, before render. The borrowed frame must not escape this call. */
     val onRawDecoded: ((ParamsState, LinearImage) -> Unit)? = null,
     /** A camera print-only pixel ceiling. The retained original and editor are uncapped. */
@@ -291,6 +293,10 @@ internal suspend fun runBatchExport(
                 ) { uri ->
                     committed = true
                     lastPublished = uri
+                    // A public provider commit already won. Bookkeeping failure
+                    // cannot convert it into a second publication or a retry.
+                    runCatching { source.onPublished(uri) }
+                        .onFailure { Diag.w("camera print receipt completion failed: ${it.javaClass.simpleName}") }
                 }
                 done++
             } catch (cancel: CancellationException) {
@@ -534,6 +540,7 @@ private suspend fun exportBatchPhoto(
                     savePreparedToGallery(
                         app, prepared, descriptor, options.jpegQuality, srcExif,
                         displayName = baseName, onCommitted = onCommitted, onPrepared = source.onPrepared,
+                        onReserved = source.onReserved,
                     )
                 }
             }

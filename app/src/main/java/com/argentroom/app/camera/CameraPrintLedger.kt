@@ -3,29 +3,37 @@ package com.argentroom.app.camera
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.argentroom.app.AtomicJsonStore
 import com.argentroom.app.diagnostics.Diag
 import com.argentroom.app.export.EXPORT_BRAND
 import com.argentroom.app.export.ExportCache
+import com.argentroom.app.look.Presets
 import com.argentroom.app.look.Recipes
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import org.json.JSONArray
 import org.json.JSONObject
 
-/** Only a verified link can point back to the original. A print without one stays a
- * print: it is safe to view, or explicitly select as a new image, never silently rerun. */
-internal data class CameraPrintMatch(val original: Uri?)
+/** Original identity and optional immutable capture/export recipe. A working
+ * edit is independent: clearing or changing it never invalidates the negative. */
+internal data class CameraPrintVersion(
+    val printBytes: Long, val printDigest: String, val binding: String,
+)
+internal data class CameraPrintMatch(val original: Uri?, val version: CameraPrintVersion? = null)
 
 /**
- * Private camera receipts. No image, path, gallery ID, location, recipe settings or preview
- * is added to the public JPEG. The exact *post-EXIF* digest is already available at encode.
+ * Private, content-verified camera receipts. V1 sealed receipts remain readable.
+ * V2 stages the retained negative, its exact digest and version recipe BEFORE
+ * reserving a MediaStore row. Reservation is durably recorded while the row is
+ * still pending; a provider-confirmed publish seals it. A process kill after
+ * unpending but before seal is recoverable only by checking the recorded public
+ * row and its exact bytes. Never republish or infer identity from a name/URI.
  *
- * A directory is the intent record, created before publication. A seal is added only after
- * publication, retention and sidecar save. A crash in between, a damaged receipt or another
- * exposure producing the exact same print therefore cannot pick the wrong negative. No
- * recovery step republishes anything. Everything here does blocking IO on a worker.
+ * All methods are blocking worker IO; no bitmap, activity, or renderer held.
  */
 internal class CameraPrintLedger(context: Context) {
     private val app = context.applicationContext
@@ -37,73 +45,203 @@ internal class CameraPrintLedger(context: Context) {
         internal val recipeDigest: String,
         internal val printBytes: Long,
         internal val printDigest: String,
+        internal val cameraCapture: Boolean,
     )
 
-    /** Metadata lookup and a mkdir only. Never read the negative or rehash the JPEG here. */
-    fun prepare(original: Uri, recipeJson: String, printBytes: Long, printDigest: String): Pending? =
-        runCatching {
-            require(SpCameraStorage.isRetainedReference(app, original))
-            require(printBytes > 0 && SHA.matches(printDigest))
-            val source = checkNotNull(Recipes.keyFor(original))
-            val recipe = digest(recipeJson)
-            val pending = File(File(File(root, printBytes.toString()), printDigest), binding(source, recipe))
-            check(pending.isDirectory || pending.mkdirs() || pending.isDirectory)
-            Pending(pending, original, recipe, printBytes, printDigest)
-        }.onFailure { Diag.w("camera receipt unavailable: ${it.javaClass.simpleName}") }.getOrNull()
+    private data class Receipt(
+        val json: JSONObject, val version: Int, val original: Uri, val sourceKey: String,
+        val negativeBytes: Long, val negativeDigest: String, val recipeDigest: String,
+        val manualRotationDeg: Int,
+    )
 
-    /** Run after the terminal update on a single background lane. No bitmap, editor or
-     * renderer is retained. A link is bound to both files, never just to a URI or name. */
-    fun seal(pending: Pending, retained: Uri, isCurrent: () -> Boolean = { true }): Boolean =
-        runCatching {
-            check(isCurrent() && retained == pending.original && SpCameraStorage.isRetainedOriginal(app, retained))
-            val name = checkNotNull(retained.lastPathSegment)
-            val file = File(SpCameraStorage.directory(app), name)
-            val bytes = file.length()
-            val sha = file.inputStream().use { checkNotNull(cameraPayloadSha256(it, bytes, isCurrent)) }
-            val key = checkNotNull(Recipes.keyFor(retained))
-            check(isCurrent() && pending.directory.name == binding(key, pending.recipeDigest))
-            val seal = File(pending.directory, SEAL)
-            val json = JSONObject()
-                .put("version", 1)
-                .put("negative", name)
-                .put("sourceKey", key)
-                .put("recipeDigest", pending.recipeDigest)
-                .put("negativeBytes", bytes)
-                .put("negativeDigest", sha)
-                .put("printDigest", pending.printDigest)
-                .put("printBytes", pending.printBytes)
-            AtomicJsonStore.writeUtf8(seal, json.toString(), MAX_BYTES)
-            true
-        }.onFailure { Diag.w("camera receipt not sealed: ${it.javaClass.simpleName}") }.getOrDefault(false)
+    private data class Hint(val printDigest: String, val printBytes: Long?, val binding: String?)
 
-    /** A MediaStore row can be redacted, edited in place or reused. Keep only a
-     * hashed local hint. It can veto an edit; it can NEVER grant one. */
-    private fun hintFile(uri: Uri): File? {
-        if (uri.scheme != "content" || uri.authority != "media") return null
-        return File(root, "published-" + digest(uri.toString()))
+    /** Called after the staged image's final EXIF/ICC bytes are hashed; the
+     * selected original has already moved into its immutable retained path.
+     * A full original hash is computed once here, not after the user can see
+     * the gallery photo. Recipe version bytes are separate from mutable edits. */
+    fun prepare(
+        original: Uri, recipeJson: String, printBytes: Long, printDigest: String,
+        cameraCapture: Boolean = false, manualRotationDeg: Int = 0, isCurrent: () -> Boolean = { true },
+    ): Pending? = runCatching {
+        require(isCurrent() && SpCameraStorage.isRetainedOriginal(app, original))
+        require(printBytes > 0 && SHA.matches(printDigest) && manualRotationDeg in listOf(0, 90, 180, 270))
+        // Enforce the existing schema before allowing a durable version record.
+        Presets.parseImportJson(recipeJson)
+        val source = checkNotNull(Recipes.keyFor(original))
+        val recipe = digest(recipeJson)
+        val name = checkNotNull(original.lastPathSegment)
+        val negative = File(SpCameraStorage.directory(app), name)
+        val bytes = negative.length()
+        val sha = negative.inputStream().use { checkNotNull(cameraPayloadSha256(it, bytes, isCurrent)) }
+        check(isCurrent())
+        val entry = entry(printBytes, printDigest, binding(source, recipe, manualRotationDeg))
+        val ready = File(entry, READY)
+        AtomicJsonStore.withPathLock(ready) {
+            check(entry.isDirectory || entry.mkdirs() || entry.isDirectory)
+            // An identical rerender may reuse a receipt, but cannot silently
+            // replace a negative whose bytes have changed at the same path.
+            for (prior in listOf(File(entry, SEAL), ready)) {
+                if (prior.isFile) {
+                    val old = readReceipt(prior, entry, printBytes, printDigest)
+                    check(old.original == original && old.negativeBytes == bytes &&
+                        old.negativeDigest == sha && old.recipeDigest == recipe && old.manualRotationDeg == manualRotationDeg)
+                }
+            }
+            val versionFile = File(entry, VERSION_RECIPE)
+            if (versionFile.isFile) {
+                check(digest(AtomicJsonStore.readUtf8(versionFile, AtomicJsonStore.MAX_RECIPE_BYTES)) == recipe)
+            } else {
+                AtomicJsonStore.writeUtf8(versionFile, recipeJson, AtomicJsonStore.MAX_RECIPE_BYTES)
+            }
+            check(isCurrent())
+            AtomicJsonStore.writeUtf8(ready, JSONObject()
+                .put("version", 2).put("negative", name).put("sourceKey", source)
+                .put("recipeDigest", recipe).put("manualRotationDeg", manualRotationDeg)
+                .put("negativeBytes", bytes).put("negativeDigest", sha)
+                .put("printDigest", printDigest).put("printBytes", printBytes).toString(), MAX_BYTES)
+        }
+        Pending(entry, original, recipe, printBytes, printDigest, cameraCapture)
+    }.onFailure { Diag.w("camera receipt preparation unavailable: ${it.javaClass.simpleName}") }.getOrNull()
+
+    /** A provider reservation MUST be durable before any row data is written.
+     * The exact row and artifact identity allow safe post-crash recovery. */
+    fun reserve(pending: Pending, row: Uri) {
+        check(isMediaRow(row))
+        checkReady(pending)
+        AtomicJsonStore.writeUtf8(File(pending.directory, RESERVED), JSONObject()
+            .put("row", row.toString()).put("printDigest", pending.printDigest)
+            .put("printBytes", pending.printBytes).put("binding", pending.directory.name).toString(), MAX_BYTES)
+        writeHint(pending, row)
+        if (pending.cameraCapture) rememberCameraRow(pending, row)
     }
+
+    /** Synchronous after provider-confirmed unpending. Ready data is already
+     * hashed and fsynced. Lookup still checks the actual immutable file bytes.
+     * A failed seal is recoverable from the recorded reserved/public row. */
+    fun seal(pending: Pending, retained: Uri, isCurrent: () -> Boolean = { true }): Boolean = runCatching {
+        check(isCurrent() && retained == pending.original)
+        val record = checkReady(pending)
+        check(isCurrent())
+        AtomicJsonStore.writeUtf8(File(pending.directory, SEAL), record.json.toString(), MAX_BYTES)
+        true
+    }.onFailure { Diag.w("camera receipt not sealed: ${it.javaClass.simpleName}") }.getOrDefault(false)
 
     fun notePublication(pending: Pending, published: Uri) {
-        val marker = hintFile(published) ?: return
-        runCatching { AtomicJsonStore.writeUtf8(marker, pending.printDigest, MAX_BYTES) }
-            .onFailure { Diag.w("camera publication hint unavailable: ${it.javaClass.simpleName}") }
+        if (!isMediaRow(published)) return
+        runCatching {
+            writeHint(pending, published)
+            if (pending.cameraCapture) rememberCameraRow(pending, published)
+        }.onFailure { Diag.w("camera publication index unavailable: ${it.javaClass.simpleName}") }
     }
 
-    fun lookup(print: Uri, isCurrent: () -> Boolean): CameraPrintMatch? =
-        lookupSelection(print, print, isCurrent)
+    private fun checkReady(pending: Pending): Receipt {
+        val record = readReceipt(File(pending.directory, READY), pending.directory, pending.printBytes, pending.printDigest)
+        check(record.original == pending.original && record.recipeDigest == pending.recipeDigest)
+        return record
+    }
 
-    /** Examine only the selected bytes. [incoming] may be the MediaStore origin
-     * of a private picker copy. The name/size/URI is never proof of a link. */
+    private fun readReceipt(file: File, entry: File, length: Long, hash: String): Receipt {
+        val data = AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(file, MAX_BYTES))
+        val version = data.getInt("version")
+        val name = data.getString("negative")
+        require(version in 1..2 && data.getLong("printBytes") == length && data.getString("printDigest") == hash &&
+            SpCameraCaptureFiles.shutterDate(name, EXPORT_BRAND) != null)
+        val negative = File(SpCameraStorage.directory(app), name)
+        val uri = SpCameraStorage.uriFor(app, negative)
+        val key = checkNotNull(Recipes.keyFor(uri))
+        val recipe = data.getString("recipeDigest")
+        val manualRotation = if (version == 2) data.optInt("manualRotationDeg", 0) else 0
+        require(manualRotation in listOf(0, 90, 180, 270))
+        val negativeBytes = data.getLong("negativeBytes")
+        val negativeDigest = data.getString("negativeDigest")
+        check(SHA.matches(recipe) && SHA.matches(negativeDigest) && negativeBytes > 0 &&
+            key == data.getString("sourceKey") && entry.name == binding(key, recipe, manualRotation) &&
+            uri.lastPathSegment == name && SpCameraStorage.isRetainedOriginal(app, uri) &&
+            negative.length() == negativeBytes)
+        return Receipt(data, version, uri, key, negativeBytes, negativeDigest, recipe, manualRotation)
+    }
+
+    private fun originalStillMatches(record: Receipt, isCurrent: () -> Boolean): Boolean {
+        if (!isCurrent()) return false
+        val file = File(SpCameraStorage.directory(app), record.original.lastPathSegment ?: return false)
+        return file.inputStream().use { cameraPayloadSha256(it, record.negativeBytes, isCurrent) } == record.negativeDigest &&
+            isCurrent()
+    }
+
+    /** A hashed local hint can veto a wrong row. A V2 binding can disambiguate
+     * identical artifacts only after exact bytes and original hash still match. */
+    private fun isMediaRow(uri: Uri): Boolean = uri.scheme == "content" && uri.authority == "media"
+    private fun hintFile(uri: Uri): File? = if (isMediaRow(uri)) File(root, "published-" + digest(uri.toString())) else null
+
+    private fun writeHint(pending: Pending, uri: Uri) {
+        val marker = checkNotNull(hintFile(uri))
+        AtomicJsonStore.writeUtf8(marker, JSONObject().put("printDigest", pending.printDigest)
+            .put("printBytes", pending.printBytes).put("binding", pending.directory.name).toString(), MAX_BYTES)
+    }
+
+    private fun readHint(file: File): Hint {
+        val text = AtomicJsonStore.readUtf8(file, MAX_BYTES)
+        if (SHA.matches(text)) return Hint(text, null, null) // v1 marker
+        val data = AtomicJsonStore.parseObject(text)
+        val hash = data.getString("printDigest")
+        val bytes = data.getLong("printBytes")
+        val key = data.getString("binding")
+        require(SHA.matches(hash) && SHA.matches(key) && bytes > 0)
+        return Hint(hash, bytes, key)
+    }
+
+    private fun rowIsPublished(row: Uri): Boolean {
+        if (!isMediaRow(row) || Build.VERSION.SDK_INT < 29) return false
+        return runCatching {
+            app.contentResolver.query(row, arrayOf(MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use {
+                val col = it.getColumnIndex(MediaStore.MediaColumns.IS_PENDING)
+                col >= 0 && it.moveToFirst() && !it.isNull(col) && it.getInt(col) == 0
+            } == true
+        }.getOrDefault(false)
+    }
+
+    private fun isActualPrint(row: Uri, length: Long, hash: String, isCurrent: () -> Boolean): Boolean =
+        rowIsPublished(row) && isCurrent() && runCatching {
+            app.contentResolver.openInputStream(row)?.use { cameraPayloadSha256(it, length, isCurrent) } == hash
+        }.getOrDefault(false)
+
+    /** Recover an unsealed V2 record only if its original and exact reserved
+     * MediaStore row survived and the provider confirms the row is public.
+     * An ordinary prepared intent (no publication) can never grant an edit. */
+    private fun validatedReceipt(entry: File, length: Long, hash: String, isCurrent: () -> Boolean): Receipt? {
+        val seal = File(entry, SEAL)
+        val record = if (seal.isFile) readReceipt(seal, entry, length, hash) else {
+            val ready = readReceipt(File(entry, READY), entry, length, hash)
+            val reserved = AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(File(entry, RESERVED), MAX_BYTES))
+            if (ready.version != 2 || reserved.getString("printDigest") != hash ||
+                reserved.getLong("printBytes") != length || reserved.getString("binding") != entry.name ||
+                !isActualPrint(Uri.parse(reserved.getString("row")), length, hash, isCurrent)) return null
+            ready
+        }
+        if (!originalStillMatches(record, isCurrent)) return null
+        if (!seal.isFile) {
+            // Evidence-based, idempotent recovery. No MediaStore mutation.
+            runCatching { AtomicJsonStore.writeUtf8(seal, record.json.toString(), MAX_BYTES) }
+                .onFailure { Diag.w("camera receipt recovery not sealed: ${it.javaClass.simpleName}") }
+        }
+        return record
+    }
+
+    fun lookup(print: Uri, isCurrent: () -> Boolean): CameraPrintMatch? = lookupSelection(print, print, isCurrent)
+
     fun lookupSelection(print: Uri, incoming: Uri, isCurrent: () -> Boolean): CameraPrintMatch? {
         if (!isCurrent() || SpCameraStorage.isCapture(app, print) || !root.isDirectory) return null
-        val hint = hintFile(incoming)?.takeIf { it.isFile }
-        fun unverified() = if (hint != null && isCurrent()) CameraPrintMatch(null) else null
+        val marker = hintFile(incoming)?.takeIf { it.isFile }
+        fun unverified() = if (marker != null && isCurrent()) CameraPrintMatch(null) else null
+        val hint = marker?.let { runCatching { readHint(it) }.getOrNull() ?: return unverified() }
         val length = runCatching {
             app.contentResolver.query(print, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
                 val size = it.getColumnIndex(OpenableColumns.SIZE)
                 if (size < 0 || !it.moveToFirst() || it.isNull(size)) null else it.getLong(size)
             }
-        }.getOrNull()?.takeIf { it > 0 } ?: return unverified()
+        }.getOrNull()?.takeIf { it > 0 } ?: hint?.printBytes ?: return unverified()
+        if (hint?.printBytes != null && hint.printBytes != length) return unverified()
         val sameSize = File(root, length.toString())
         if (!isCurrent()) return null
         if (!sameSize.isDirectory) return unverified()
@@ -111,46 +249,98 @@ internal class CameraPrintLedger(context: Context) {
             app.contentResolver.openInputStream(print)?.use { cameraPayloadSha256(it, length, isCurrent) }
         }.getOrNull() ?: return unverified()
         if (!isCurrent()) return null
-        if (hint != null && runCatching { AtomicJsonStore.readUtf8(hint, MAX_BYTES) }.getOrNull() != hash) {
-            return unverified()
-        }
+        if (hint != null && hint.printDigest != hash) return unverified()
         val matches = File(sameSize, hash)
         if (!matches.isDirectory) return unverified()
-        val original = runCatching {
-            val entry = matches.listFiles()?.singleOrNull() ?: return@runCatching null
-            val seal = File(entry, SEAL)
-            if (!seal.isFile) return@runCatching null
-            val data = AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(seal, MAX_BYTES))
-            val name = data.getString("negative")
-            if (data.getInt("version") != 1 || data.getLong("printBytes") != length ||
-                data.getString("printDigest") != hash || SpCameraCaptureFiles.shutterDate(name, EXPORT_BRAND) == null
-            ) return@runCatching null
-            val file = File(SpCameraStorage.directory(app), name)
-            val uri = SpCameraStorage.uriFor(app, file)
-            val key = checkNotNull(Recipes.keyFor(uri))
-            val recipe = data.getString("recipeDigest")
-            if (!SHA.matches(recipe) || key != data.getString("sourceKey") || entry.name != binding(key, recipe) ||
-                !SpCameraStorage.isRetainedOriginal(app, uri) || uri.lastPathSegment != name ||
-                file.length() != data.getLong("negativeBytes") || !isCurrent()
-            ) return@runCatching null
-            val sha = file.inputStream().use { cameraPayloadSha256(it, file.length(), isCurrent) }
-            if (sha != data.getString("negativeDigest") || !isCurrent()) return@runCatching null
-            // The user's CURRENT edit can differ from the exposure recipe. Never undo it,
-            // restore a deliberate clear, or replace a future/corrupt sidecar by defaults.
-            if (Recipes.peek(app, key) == null || matches.listFiles()?.singleOrNull() != entry) return@runCatching null
-            uri
+        val result = runCatching {
+            val entry = if (hint?.binding != null) {
+                File(matches, hint.binding).takeIf(File::isDirectory) ?: return@runCatching null
+            } else matches.listFiles()?.filter(File::isDirectory)?.singleOrNull() ?: return@runCatching null
+            val record = validatedReceipt(entry, length, hash, isCurrent) ?: return@runCatching null
+            if (hint?.binding == null && matches.listFiles()?.filter(File::isDirectory)?.singleOrNull() != entry)
+                return@runCatching null
+            CameraPrintMatch(record.original, if (record.version == 2) CameraPrintVersion(length, hash, entry.name) else null)
         }.getOrNull()
-        return if (isCurrent()) CameraPrintMatch(original) else null
+        return if (isCurrent()) result ?: CameraPrintMatch(null) else null
     }
 
-    private fun binding(key: String, recipe: String): String = digest("$key:$recipe")
+    /** Only the explicit edit-Original action invokes this. Never overwrite
+     * a current, deliberately cleared, corrupt, or future recipe. A missing
+     * version snapshot does not make an intact negative uneditable. */
+    fun restoreMissingVersion(match: CameraPrintMatch) {
+        val uri = match.original ?: return
+        val version = match.version ?: return
+        runCatching {
+            val entry = entry(version.printBytes, version.printDigest, version.binding)
+            val receipt = readReceipt(File(entry, SEAL).takeIf(File::isFile) ?: File(entry, READY),
+                entry, version.printBytes, version.printDigest)
+            check(receipt.original == uri)
+            val recipe = AtomicJsonStore.readUtf8(File(entry, VERSION_RECIPE), AtomicJsonStore.MAX_RECIPE_BYTES)
+            check(digest(recipe) == receipt.recipeDigest)
+            Recipes.withOperationGate(receipt.sourceKey) {
+                if (!Recipes.exists(app, receipt.sourceKey) && !Recipes.wasCleared(app, receipt.sourceKey)) {
+                    Recipes.saveJson(app, receipt.sourceKey, recipe, uri.lastPathSegment.orEmpty(), receipt.manualRotationDeg)
+                }
+            }
+        }.onFailure { Diag.w("camera version restore unavailable: ${it.javaClass.simpleName}") }
+    }
 
+    private fun sourceIndex(original: Uri): File =
+        File(root, "camera-original-" + checkNotNull(Recipes.keyFor(original)) + ".json")
+
+    private fun rememberCameraRow(pending: Pending, row: Uri) {
+        val file = sourceIndex(pending.original)
+        AtomicJsonStore.withPathLock(file) {
+            val existing = runCatching {
+                if (file.isFile) AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(file, MAX_BYTES)).getJSONArray("rows")
+                else JSONArray()
+            }.getOrDefault(JSONArray())
+            val next = JSONArray().put(JSONObject().put("row", row.toString())
+                .put("printBytes", pending.printBytes).put("printDigest", pending.printDigest))
+            // A failed new reservation must not erase the previous valid print.
+            for (i in 0 until minOf(existing.length(), 3)) {
+                val item = existing.optJSONObject(i) ?: continue
+                if (item.optString("row") != row.toString()) next.put(item)
+            }
+            AtomicJsonStore.writeUtf8(file, JSONObject().put("rows", next).toString(), MAX_BYTES)
+        }
+    }
+
+    fun verifyPublicPrint(row: Uri, identity: CameraPrintIdentity, isCurrent: () -> Boolean): Boolean =
+        isActualPrint(row, identity.bytes, identity.digest, isCurrent)
+
+    /** Restart-safe, bounded reverse lookup for the camera's own thumbnail.
+     * The row is checked, never substituted with an editable negative URI. */
+    fun latestPublishedForOriginal(original: Uri, isCurrent: () -> Boolean = { true }): Uri? = runCatching {
+        if (!SpCameraStorage.isRetainedOriginal(app, original)) return@runCatching null
+        val file = sourceIndex(original)
+        val rows = AtomicJsonStore.parseObject(AtomicJsonStore.readUtf8(file, MAX_BYTES)).getJSONArray("rows")
+        for (i in 0 until minOf(rows.length(), 4)) {
+            if (!isCurrent()) return@runCatching null
+            val item = rows.getJSONObject(i)
+            val row = Uri.parse(item.getString("row"))
+            val size = item.getLong("printBytes")
+            val hash = item.getString("printDigest")
+            if (size > 0 && SHA.matches(hash) && isActualPrint(row, size, hash, isCurrent)) return@runCatching row
+        }
+        null
+    }.getOrNull()
+
+    private fun entry(bytes: Long, hash: String, binding: String): File {
+        require(bytes > 0 && SHA.matches(hash) && SHA.matches(binding))
+        return File(File(File(root, bytes.toString()), hash), binding)
+    }
+    private fun binding(key: String, recipe: String, rotation: Int): String =
+        digest(if (rotation == 0) "$key:$recipe" else "$key:$recipe:rotation=$rotation")
     private fun digest(value: String): String =
         ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
 
     private companion object {
         const val MAX_BYTES = 4096
+        const val READY = "ready.json"
+        const val RESERVED = "reserved.json"
         const val SEAL = "receipt.json"
+        const val VERSION_RECIPE = "recipe.json"
         val SHA = Regex("[0-9a-f]{64}")
     }
 }

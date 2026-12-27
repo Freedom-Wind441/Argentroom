@@ -105,6 +105,41 @@ class ExportTransactionTest {
     }
 
     @Test
+    fun commit_cameraReservationIsDurableBeforeBytesAndFailureDoesNotPublish() {
+        val backend = FakePendingExportBackend()
+        val journal = FakePendingExportJournal()
+        val artifact = artifact("camera-reserve.bin")
+        expectFailure {
+            ExportTransaction(backend, journal).commit(artifact, destination(), onReserved = { token ->
+                assertEquals(StoredExportState.PENDING, backend.state(token))
+                assertTrue(token in journal.tokens())
+                assertEquals(0, backend.totalPublishCalls)
+                throw IOException("camera receipt reservation failed")
+            })
+        }
+        assertEquals(1, backend.totalDeleteCalls)
+        assertEquals(0, backend.totalPublishCalls)
+        assertTrue(journal.tokens().isEmpty())
+    }
+
+    @Test
+    fun commit_cameraReservationAndConfirmedPublicationHaveStableOrder() {
+        val backend = FakePendingExportBackend()
+        val journal = FakePendingExportJournal()
+        val events = mutableListOf<String>()
+        val token = ExportTransaction(backend, journal).commit(artifact("camera-order.bin"), destination(),
+            onReserved = {
+                assertEquals(StoredExportState.PENDING, backend.state(it))
+                assertTrue(it in journal.tokens()); events += "reserved:$it"
+            },
+            onPublished = {
+                assertEquals(StoredExportState.PUBLISHED, backend.state(it)); events += "published:$it"
+            })
+        assertEquals(listOf("reserved:$token", "published:$token"),events)
+        assertTrue(journal.tokens().isEmpty())
+    }
+
+    @Test
     fun commit_cancelledDuringDestinationCopyDeletesPendingAndNeverPublishes() {
         var cancelled = false
         val backend = FakePendingExportBackend().apply {

@@ -136,8 +136,9 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
         // When RAW decode failed (e.g. OOM or memory budget denial) and we fell back to
         // developing the JPEG, preserve the valid DNG privately rather than discarding it,
         // while keeping `destination` (and recipes/ledger) bound to the developed JPEG.
-        if (retainBackupDng) {
-            // Keep the marker and the failed backup for the next process.
+        // Never delete a real completed DNG just because a JPEG became the
+        // developed source. Late callbacks retain their own sibling separately.
+        if (retainBackupDng || destination == original(false)) {
             retainCompleted(destination == original(false))
         }
         if (retainBackupDng) clearJournal() else discard()
@@ -150,6 +151,7 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
         if (file.isFile && file.length() > 0L) return file
         val source = if (raw) dng else jpeg
         if (!source.isFile || source.length() <= 0L) return null
+        java.io.RandomAccessFile(source, "rw").use { it.fd.sync() }
         move(source, file)
         SpCaptureShotExif.retain(directory, file, jpeg)
         return file
@@ -163,11 +165,11 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
 
     /** No successful decode to prefer. Keep BOTH candidates privately. A
      * partial DNG cannot displace the processed shot or authorize publication. */
-    fun retainAvailablePrivate(): File? {
+    fun retainAvailablePrivate(preferRaw: Boolean = false): File? {
         val raw = retainCompleted(true)
         val photo = retainCompleted(false)
         clearJournal()
-        return photo ?: raw
+        return if (preferRaw) raw ?: photo else photo ?: raw
     }
 
     fun discard() {

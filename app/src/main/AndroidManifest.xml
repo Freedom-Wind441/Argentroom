@@ -66,6 +66,16 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!-- Discover only the apps able to view the developed image. The camera
+         must not resolve its own VIEW editor handler when opening the gallery. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="image/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SpektraApplication"
         android:largeHeap="true"

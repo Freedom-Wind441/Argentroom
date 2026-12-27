@@ -488,19 +488,16 @@ internal fun LatestShot(
     val title = stringResource(R.string.spcam_latest)
     val archive = shot == null && hasPrevious
     val status = when {
-        archive -> stringResource(R.string.camera_proof_edit)
+        archive -> stringResource(R.string.camera_gallery_archive)
         shot != null -> stringResource(shot.reviewStatus())
         else -> null
     }
-    // While the original is moving, a tap may inspect an existing thumbnail
-    // but must never race the file handoff or schedule an automatic open.
-    val review = onInspect?.takeUnless { shot?.phase == SpShotPhase.RETAIN_FAILED }
+    // Short tap is the gallery/readonly-preview action. Contact review
+    // (with an explicit original-edit button) is a separate long press.
     val inspectLabel = if (onInspect != null) stringResource(R.string.camera_drive_inspect) else null
-    val canEdit = review != null && shot != null && !shot.phase.inProgress
     val tapLabel = when {
-        review != null -> inspectLabel
-        shot?.phase?.inProgress == true || shot?.phase == SpShotPhase.RETAIN_FAILED -> null
-        shot != null || hasPrevious -> stringResource(R.string.camera_proof_edit)
+        shot?.resultUri != null || archive -> stringResource(R.string.camera_gallery_open)
+        shot != null -> stringResource(R.string.camera_gallery_review)
         else -> null
     }
     Box(
@@ -508,9 +505,9 @@ internal fun LatestShot(
             .size(56.dp)
             .combinedClickable(
                 enabled = shot != null || hasPrevious, role = Role.Button,
-                onLongClickLabel = if (canEdit) stringResource(R.string.camera_proof_edit) else inspectLabel,
-                onLongClick = if (canEdit) onClick else onInspect,
-                onClickLabel = tapLabel, onClick = review ?: onClick,
+                onLongClickLabel = inspectLabel,
+                onLongClick = onInspect,
+                onClickLabel = tapLabel, onClick = onClick,
             )
             .semantics {
                 contentDescription = title

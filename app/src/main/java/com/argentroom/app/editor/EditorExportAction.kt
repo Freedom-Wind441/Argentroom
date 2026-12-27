@@ -10,6 +10,8 @@
 package com.argentroom.app.editor
 
 import com.argentroom.app.R
+import com.argentroom.app.camera.CameraPrintPublication
+import com.argentroom.app.camera.SpCameraStorage
 import com.argentroom.app.camera.SpCameraDevelop
 import com.argentroom.app.camera.inProgress
 import com.argentroom.app.*
@@ -209,6 +211,16 @@ internal fun startEditorExport(
         val exportJpegQuality = exportOptions.jpegQuality
         val exportSourceUri = sourceUri
         val exportDecodeRequest = currentSourceDecodeRequest()
+        // Freeze one immutable VERSION of the camera recipe at export
+        // admission. Preserve the actual selected paper/frame and manual
+        // rotation without mutating the live editor recipe.
+        val cameraVersionRecipe = if (exportFmt != ExportFormat.SCENE_LINEAR_TIFF &&
+            exportSourceUri != null && SpCameraStorage.isRetainedReference(exportContext, exportSourceUri)) {
+            Presets.encode(state).apply {
+                getJSONObject("camera").put("captureOutputFrame", org.json.JSONObject()
+                    .put("style", exportFrame.style.name).put("look", exportFrame.look.toJson()))
+            }.toString(2)
+        } else null
         // #179 cache identity. The decode identity is spelled out rather
         // than taken from exportDecodeRequest.toString(), which embeds a
         // Context whose toString differs between two identical exports.
@@ -237,9 +249,15 @@ internal fun startEditorExport(
             var servedFromCache = false
             var renderId = 0L
             val destinationCommit = ExportCommitLinearization()
+            val owner = currentCoroutineContext().job
+            val cameraPrint = cameraVersionRecipe?.let { recipe ->
+                CameraPrintPublication(exportContext, checkNotNull(exportSourceUri), recipe,
+                    exportDecodeRequest.rotation.degrees, isCurrent = { owner.isActive })
+            }
             val onCommitted: (Uri?) -> Unit = { uri ->
                 destinationCommit.markPublished(uri?.toString())
                 trace.published()
+                cameraPrint?.published(uri)
                 skippedPayloadKey?.let { RenderPayloads.reusePolicy.publishedWithoutStore(it) }
             }
             // Hold the handle on the worker. withContext may discard even a successful
@@ -353,6 +371,8 @@ internal fun startEditorExport(
                                 outputDescriptor.format.mime,
                                 isCancelled = isCancelled,
                                 onCommitted = onCommitted,
+                                onPrepared = cameraPrint?.let { it::prepared },
+                                onReserved = { row -> cameraPrint?.reserved(row) },
                             )
                         }
                         trace.enter(Step.CLEANUP)
@@ -675,6 +695,8 @@ internal fun startEditorExport(
                                         outputDescriptor,
                                         displayName = baseName,
                                         onCommitted = onCommitted,
+                                        onPrepared = cameraPrint?.let { it::prepared },
+                                        onReserved = { row -> cameraPrint?.reserved(row) },
                                         onStaged = { file, len, sha ->
                                             exportCacheKey?.let { k ->
                                                 ExportCaches.of(exportContext)
@@ -688,6 +710,8 @@ internal fun startEditorExport(
                                         outputDescriptor,
                                         displayName = baseName,
                                         onCommitted = onCommitted,
+                                        onPrepared = cameraPrint?.let { it::prepared },
+                                        onReserved = { row -> cameraPrint?.reserved(row) },
                                         onStaged = { file, len, sha ->
                                             exportCacheKey?.let { k ->
                                                 ExportCaches.of(exportContext)
@@ -696,7 +720,7 @@ internal fun startEditorExport(
                                         },
                                     )
                                     OutputEncoder.ANDROID_BITMAP_PNG,
-                                    OutputEncoder.ANDROID_BITMAP_JPEG -> saveToGallery(
+                                    OutputEncoder.ANDROID_BITMAP_JPEG -> savePreparedToGallery(
                                         exportContext,
                                         requireNotNull(bmp) {
                                             "Bitmap encoder missing graded bitmap"
@@ -706,6 +730,8 @@ internal fun startEditorExport(
                                         srcExif,
                                         displayName = baseName,
                                         onCommitted = onCommitted,
+                                        onPrepared = cameraPrint?.let { it::prepared },
+                                        onReserved = { row -> cameraPrint?.reserved(row) },
                                         onStaged = { file, len, sha ->
                                             exportCacheKey?.let { k ->
                                                 ExportCaches.of(exportContext)
