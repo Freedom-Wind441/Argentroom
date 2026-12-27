@@ -116,7 +116,7 @@ struct StudioView:View {
                 do{let url=try result.get();request=UUID();comparing=false;studio.openFile(url)}
                 catch{studio.error=error.localizedDescription}
             }
-            .fullScreenCover(isPresented:$camera){NativeCamera{studio.open($0)}}
+            .fullScreenCover(isPresented:$camera){NativeCamera{url in comparing=false;studio.openFile(url)}}
             .onChange(of:photo){_,item in
                 guard let item else{return}
                 let token=UUID();request=token

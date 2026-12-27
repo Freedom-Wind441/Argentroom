@@ -47,3 +47,24 @@ changes pixels, idle RAW proxy release and exact genuine RAW regeneration.
 The 34 original art assets plus the 105 new flat package studies are copied
 without alterations (with existing Portra 800 push aliases); all 125 films
 and 13 papers/print stocks resolve actual catalog artwork.
+
+### Additional lifecycle and memory audit
+
+- [Huawei image decoder guide](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/image-decoding/)
+  states that the Image component manages displayed PixelMaps; manual release
+  is reserved here for superseded maps that never became visible. Cancellation
+  and page-lifetime tokens guard asynchronous state publication.
+- [Huawei document saving guide](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/save-user-file/)
+  documents DocumentViewPicker save URIs with temporary read/write access.
+  The explicit original-copy route streams and then verifies SHA-256. Camera
+  snapshots are retained in a separate app-private directory instead of
+  being removed as disposable import snapshots.
+- [Huawei focus controller guide](https://developer.huawei.com/consumer/en/doc/harmonyos-references/arkts-apis-uicontext-focuscontroller/)
+  documents UIContext focus clearing. Phone film-search focus now gives the
+  catalog layout room, rather than letting preview/dock occupy all screen.
+- The actual Node N-API host test now avoids rebuilding and copying the
+  already-shown linear RAW reference during recipe-only changes. For the
+  1500×1000 Sony proxy, this omits 6,000,000 bytes on each bridge transfer;
+  the developed RGBA output matched byte-for-byte. This is not a Harmony
+  device RAM or timing measurement, and the ArkTS UI still requires the
+  authorized Huawei compiler/device.

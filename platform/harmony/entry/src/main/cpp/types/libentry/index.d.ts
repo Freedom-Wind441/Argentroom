@@ -31,4 +31,4 @@ export const cancel: () => void;
 export const releasePreview: () => boolean;
 export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
-  admittedBytes: number, recipe: Recipe) => Promise<RenderResult>;
+  admittedBytes: number, recipe: Recipe, includeReference?: boolean) => Promise<RenderResult>;

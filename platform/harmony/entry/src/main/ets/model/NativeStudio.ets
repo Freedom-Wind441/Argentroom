@@ -34,6 +34,13 @@ export interface Document {
   name: string;
   sha256: string;
   raw: boolean;
+  retainedCapture: boolean;
+}
+export interface CaptureEntry {
+  id: string;
+  name: string;
+  bytes: number;
+  modified: number;
 }
 export interface Raster {
   rgba: ArrayBuffer;
@@ -134,26 +141,57 @@ export class NativeStudio {
     return await this.copyOriginal(selected.photoUris[0]);
   }
   async capture(): Promise<Document | undefined> {
-    // System-owned camera UI: no permanent camera permission and no
-    // premature publication of its unprocessed JPEG in the public album.
-    const path = this.context.tempDir + '/capture-' + util.generateRandomUUID() + '.jpg';
+    // Use a retained, app-private original FROM the shutter, not a temp
+    // file that could be erased if copying or developing afterwards fails.
+    const dir = this.context.filesDir + '/camera-originals'; mkdir(dir);
+    const name = 'Argentroom-' + Date.now() + '-' + util.generateRandomUUID() + '.jpg';
+    const path = dir + '/' + name;
     let blank = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
     fileIo.closeSync(blank);
     try {
+      const uri = fileUri.getUriFromPath(path);
       let result = await cameraPicker.pick(this.context, [cameraPicker.PickerMediaType.PHOTO],
-        { cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK, saveUri: fileUri.getUriFromPath(path) });
-      if (result.resultCode !== 0 || result.resultUri.length === 0) { return undefined; }
-      return await this.copyOriginal(result.resultUri);
+        { cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK, saveUri: uri });
+      if (result.resultCode !== 0) { return undefined; }
+      if (fileIo.statSync(path).size > 0) { return await this.openCaptured(name); }
+      if (result.resultUri.length === 0) { return undefined; }
+      return await this.copyOriginal(result.resultUri, true);
     } finally {
-      if (fileIo.accessSync(path)) { fileIo.unlinkSync(path); }
+      // Delete an unused placeholder, never a nonempty camera original.
+      if (fileIo.accessSync(path) && fileIo.statSync(path).size === 0) { fileIo.unlinkSync(path); }
     }
   }
-  private async copyOriginal(uri: string): Promise<Document> {
+  async listCaptured(): Promise<CaptureEntry[]> {
+    const dir = this.context.filesDir + '/camera-originals';
+    if (!fileIo.accessSync(dir)) { return []; }
+    const names = await fileIo.listFile(dir);
+    const entries: CaptureEntry[] = [];
+    for (const id of names) {
+      if (!/^[a-zA-Z0-9._-]{1,200}$/.test(id) || id === '.' || id === '..') { continue; }
+      const stat = await fileIo.stat(dir + '/' + id);
+      if (stat.isFile() && stat.size > 0 && stat.size <= 512 * 1024 * 1024) {
+        entries.push({ id: id, name: id, bytes: stat.size, modified: stat.mtime });
+      }
+    }
+    return entries.sort((a: CaptureEntry, b: CaptureEntry) => b.modified - a.modified);
+  }
+  async openCaptured(id: string): Promise<Document> {
+    if (!/^[a-zA-Z0-9._-]{1,200}$/.test(id) || id === '.' || id === '..') { throw new Error('非法原片标识'); }
+    const path = this.context.filesDir + '/camera-originals/' + id;
+    const stat = await fileIo.stat(path);
+    if (!stat.isFile() || stat.size < 1 || stat.size > 512 * 1024 * 1024) { throw new Error('原片尺寸不受支持'); }
+    const digest = await readDigest(path);
+    if (await readDigest(path) !== digest) { throw new Error('原片读取期间发生变化'); }
+    return { path: path, name: id, sha256: digest, raw: knownRaw(id), retainedCapture: true };
+  }
+  private async copyOriginal(uri: string, retainedCapture: boolean = false): Promise<Document> {
     let name = new fileUri.FileUri(uri).name;
     if (name.length === 0) { name = 'original'; }
-    const dir = this.context.filesDir + '/originals';
+    const dir = this.context.filesDir + (retainedCapture ? '/camera-originals' : '/originals');
     mkdir(dir);
-    let destination = dir + '/' + util.generateRandomUUID() + '-source';
+    // Keep camera originals distinguishable from disposable document snapshots.
+    const safeName = name.replace(/[^a-zA-Z0-9._-]/g, '_').substring(0, 90);
+    let destination = dir + '/' + util.generateRandomUUID() + '-' + (safeName.length > 0 ? safeName : 'source');
     const source = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
     let published = false;
     try {
@@ -174,17 +212,47 @@ export class NativeStudio {
       let digest = bytesToHex((await md.digest()).data);
       if (total === 0 || await readDigest(destination) !== digest) { throw new Error('原片校验失败'); }
       published = true;
-      return { path: destination, name: name, sha256: digest, raw: knownRaw(name) };
+      return { path: destination, name: name, sha256: digest, raw: knownRaw(name), retainedCapture: retainedCapture };
     } finally {
       fileIo.closeSync(source);
       if (!published && fileIo.accessSync(destination)) { fileIo.unlinkSync(destination); }
     }
   }
   discard(document: Document | undefined): void {
-    if (document && document.path.startsWith(this.context.filesDir + '/originals/') && fileIo.accessSync(document.path)) {
+    if (document && !document.retainedCapture && document.path.startsWith(this.context.filesDir + '/originals/') && fileIo.accessSync(document.path)) {
       fileIo.unlinkSync(document.path);
-      native.releasePreview();
     }
+    if (document) { native.releasePreview(); }
+  }
+  async saveOriginal(document: Document): Promise<boolean> {
+    // An explicit system chooser grants write access to exactly one new file.
+    // It does not grant broad gallery permission or publish the photo.
+    const options = new picker.DocumentSaveOptions();
+    const cleanName = document.name.replace(/[^a-zA-Z0-9._-]/g, '_').substring(0, 90);
+    options.newFileNames = ['Argentroom-' + util.generateRandomUUID() + '-' + (cleanName.length > 0 ? cleanName : 'original')];
+    const chooser = new picker.DocumentViewPicker(this.context);
+    const results = await chooser.save(options);
+    if (results.length !== 1) { return false; }
+    const source = fileIo.openSync(document.path, fileIo.OpenMode.READ_ONLY);
+    try {
+      const target = fileIo.openSync(results[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const digest = cryptoFramework.createMd('SHA256');
+      try {
+        const chunk = new ArrayBuffer(1024 * 1024);
+        for (;;) {
+          const n = await fileIo.read(source.fd, chunk);
+          if (n === 0) { break; }
+          const bytes = new Uint8Array(chunk, 0, n);
+          await digest.update({ data: bytes });
+          writeAll(target.fd, bytes);
+        }
+      } finally { fileIo.closeSync(target); }
+      if (bytesToHex((await digest.digest()).data) !== document.sha256) { throw new Error('原片源校验失败'); }
+      // Document picker provides temporary read/write URI access. Check the
+      // user's newly created copy rather than assuming writes were complete.
+      if (await readDigest(results[0]) !== document.sha256) { throw new Error('原片副本校验失败'); }
+      return true;
+    } finally { fileIo.closeSync(source); }
   }
   async decodeSDR(document: Document, cap: number, edge: number): Promise<Raster> {
     if (document.raw) { throw new Error('RAW 必须进原始传感器解码路径'); }
@@ -260,10 +328,10 @@ export class NativeStudio {
     } catch (_e) {}
     return 0;
   }
-  async render(document: Document, cached: Raster | undefined, preview: boolean, cap: number, recipe: Recipe): Promise<RenderResult> {
+  async render(document: Document, cached: Raster | undefined, preview: boolean, cap: number, recipe: Recipe, includeReference: boolean = true): Promise<RenderResult> {
     if (!this.prepared) { throw new Error('光谱数据尚未准备'); }
     if (document.raw) {
-      return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe);
+      return await native.renderRaw(document.path, this.context.tempDir, preview, cap, await this.rawBudget(), recipe, includeReference);
     }
     const raster = preview && cached ? cached : await this.decodeSDR(document, cap, preview ? 1400 : 9000);
     return await native.renderRgba(raster.rgba, raster.width, raster.height, recipe);

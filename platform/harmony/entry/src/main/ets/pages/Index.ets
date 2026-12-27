@@ -1,7 +1,7 @@
 // Original native ArkUI darkroom. Image-first adaptive tablet/phone workspace.
 import { common, appManager } from '@kit.AbilityKit';
 import { image } from '@kit.ImageKit';
-import { NativeStudio, Film, Document, Raster } from '../model/NativeStudio';
+import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/NativeStudio';
 import { filmCover } from '../model/FilmCovers';
 import { Recipe, RenderResult } from 'libentry.so';
 
@@ -24,6 +24,9 @@ struct Index {
   @State private papers: Film[] = [];
   @State private filtered: Film[] = [];
   @State private query: string = '';
+  @State private filmSearching: boolean = false;
+  @State private showCaptures: boolean = false;
+  @State private captured: CaptureEntry[] = [];
   @State private film: string = 'fujifilm_velvia_100';
   @State private filmEV: number = 0;
   @State private paperID: string = '';
@@ -45,64 +48,110 @@ struct Index {
   private document?: Document;
   private pixels?: Raster;
   private revision: number = 0;
+  private lifecycle: number = 0;
+  private active: boolean = false;
   private debounce: number = -1;
   private accent = '#F3B96A';
   private background = '#11100F';
   private card = '#211F1C';
 
-  aboutToAppear(): void { this.start(); }
+  aboutToAppear(): void { this.active = true; this.start(); }
   aboutToDisappear(): void {
-    this.revision++;
-    if (this.debounce >= 0) { clearTimeout(this.debounce); }
+    this.active = false; this.lifecycle++; this.revision++;
+    if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     this.studio?.cancel();
     this.studio?.discard(this.document);
+    this.document = undefined; this.pixels = undefined;
+    // ArkUI Image manages its displayed PixelMap. Do not manually release
+    // an object still referenced by the native renderer; clear the UI state.
+    this.original = undefined; this.developed = undefined;
   }
   private async start(): Promise<void> {
+    const lifetime = ++this.lifecycle;
     try {
       let context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      this.studio = new NativeStudio(context);
-      try { this.glass = !(await appManager.isRamConstrainedDevice()); } catch (_e) { this.glass = false; }
-      const materials = await this.studio.prepare();
+      const service = new NativeStudio(context);
+      this.studio = service;
+      let glass = false;
+      try { glass = !(await appManager.isRamConstrainedDevice()); } catch (_e) {}
+      if (!this.active || lifetime !== this.lifecycle) { return; }
+      this.glass = glass;
+      const materials = await service.prepare();
+      if (!this.active || lifetime !== this.lifecycle) { return; }
       this.films = materials.films;
       this.papers = materials.papers;
       this.filtered = this.films;
       this.ready = true; this.status = '导入一张照片开始';
-    } catch (e) { this.status = '引擎初始化失败：' + String(e); }
+    } catch (e) {
+      if (this.active && lifetime === this.lifecycle) { this.status = '引擎初始化失败：' + String(e); }
+    }
   }
   private recipe(): Recipe {
     return { film: this.film, filmEV: this.filmEV, paperID: this.paperID, paperEV: this.paperEV,
       highlights: this.highlights, shadows: this.shadows, whites: this.whites, blacks: this.blacks, halo: this.halo,
       headroom: this.headroom, fast: this.fast, grain: this.grain, autoExposure: this.autoExposure };
   }
-  private async open(kind: number): Promise<void> {
-    if (!this.ready || this.exporting || this.importing || !this.studio) { return; }
+  private async open(kind: number, savedID: string = ''): Promise<void> {
+    if (!this.active || !this.ready || this.exporting || this.importing || !this.studio) { return; }
+    const service = this.studio;
+    const lifetime = this.lifecycle;
     this.importing = true;
     try {
       let doc: Document | undefined;
-      if (kind === 0) { doc = await this.studio.pickPhoto(); }
-      else if (kind === 1) { doc = await this.studio.pickFile(); }
-      else { doc = await this.studio.capture(); }
+      if (kind === 0) { doc = await service.pickPhoto(); }
+      else if (kind === 1) { doc = await service.pickFile(); }
+      else if (kind === 2) { doc = await service.capture(); }
+      else { doc = await service.openCaptured(savedID); }
       if (!doc) { return; }
+      if (!this.active || lifetime !== this.lifecycle) { service.discard(doc); return; }
       const token = ++this.revision;
-      this.studio.cancel();
+      service.cancel();
       if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
-      this.studio.discard(this.document);
-      this.document = doc; this.pixels = undefined;
+      service.discard(this.document);
+      this.document = doc; this.pixels = undefined; this.showCaptures = false;
       this.original = undefined; this.developed = undefined; this.comparing = false;
-      this.sourceName = doc.name; this.isRaw = doc.raw;
+      this.sourceName = doc.name + (doc.retainedCapture ? ' · 已保全相机原片' : ''); this.isRaw = doc.raw;
       this.receipt = '原片 SHA-256 ' + doc.sha256.substring(0, 12);
       this.status = doc.raw ? 'LibRaw · 原始传感器解码' : '系统色彩管理 · SDR 解码';
       this.busy = true;
       if (!doc.raw) {
-        const raster = await this.studio.decodeSDR(doc, 2_000_000, 1400);
-        if (token !== this.revision) { return; }
-        this.pixels = raster;
-        this.original = await this.studio.toPixel(raster);
+        const raster = await service.decodeSDR(doc, 2_000_000, 1400);
+        if (!this.active || token !== this.revision) { return; }
+        const preview = await service.toPixel(raster);
+        if (!this.active || token !== this.revision) { await preview.release(); return; }
+        this.pixels = raster; this.original = preview;
       }
-      if (token === this.revision) { this.schedule(); }
+      if (this.active && token === this.revision) { this.schedule(); }
     } catch (e) {
-      this.busy = false; this.status = '读取失败：' + String(e);
-    } finally { this.importing = false; }
+      if (this.active && lifetime === this.lifecycle) { this.busy = false; this.status = '读取失败：' + String(e); }
+    } finally { if (this.active && lifetime === this.lifecycle) { this.importing = false; } }
+  }
+  private async showCameraOriginals(): Promise<void> {
+    const service = this.studio; const lifetime = this.lifecycle;
+    if (!this.active || !service || this.exporting || this.importing) { return; }
+    if (this.showCaptures) { this.showCaptures = false; return; }
+    this.importing = true;
+    try {
+      const files = await service.listCaptured();
+      if (this.active && lifetime === this.lifecycle) {
+        this.captured = files; this.showCaptures = true;
+      }
+    } catch (e) {
+      if (this.active && lifetime === this.lifecycle) { this.status = '原片库读取失败：' + String(e); }
+    } finally { if (this.active && lifetime === this.lifecycle) { this.importing = false; } }
+  }
+  private async saveOriginal(): Promise<void> {
+    const service = this.studio; const doc = this.document; const lifetime = this.lifecycle;
+    if (!this.active || !service || !doc || this.exporting || this.importing) { return; }
+    this.importing = true;
+    try {
+      const saved = await service.saveOriginal(doc);
+      if (saved && this.active && lifetime === this.lifecycle) { this.status = '原片副本已校验保存'; }
+    } catch (e) {
+      if (this.active && lifetime === this.lifecycle) { this.status = '原片保存失败：' + String(e); }
+    } finally {
+      if (this.active && lifetime === this.lifecycle) { this.importing = false; }
+    }
   }
   private currentFilm(): Film | undefined {
     return this.films.find((stock: Film) => stock.id === this.film);
@@ -114,6 +163,7 @@ struct Index {
   }
   private chooseFilm(stock: Film): void {
     if (this.exporting) { return; }
+    this.stopFilmSearch();
     this.film = stock.id;
     if (stock.group === 'color_reversal' || (stock.monochrome && !this.papers.some((paper: Film) =>
       paper.id === this.paperID && paper.monochrome))) { this.paperID = ''; }
@@ -127,6 +177,12 @@ struct Index {
   private paperIndex(): number {
     return this.compatiblePapers().findIndex((p: Film) => p.id === this.paperID) + 1;
   }
+  private stopFilmSearch(): void {
+    if (this.filmSearching) {
+      this.getUIContext().getFocusController().clearFocus();
+      this.filmSearching = false;
+    }
+  }
   private filter(value: string): void {
     this.query = value;
     const q = value.trim().toLowerCase();
@@ -134,7 +190,7 @@ struct Index {
       f.name.toLowerCase().includes(q) || f.id.toLowerCase().includes(q) || String(f.iso).includes(q));
   }
   private schedule(): void {
-    if (!this.document || !this.studio || this.exporting) { return; }
+    if (!this.active || !this.document || !this.studio || this.exporting) { return; }
     this.studio.cancel();
     if (this.debounce >= 0) { clearTimeout(this.debounce); }
     const token = ++this.revision;
@@ -144,39 +200,51 @@ struct Index {
   private async renderPreview(token: number): Promise<void> {
     const doc = this.document;
     const service = this.studio;
-    if (!doc || !service || token !== this.revision) { return; }
+    if (!this.active || !doc || !service || token !== this.revision) { return; }
+    let output: image.PixelMap | undefined;
+    let reference: image.PixelMap | undefined;
     try {
-      const r = await service.render(doc, this.pixels, true, 2_000_000, this.recipe());
-      if (token !== this.revision) { return; }
-      const output = await service.toPixel({ rgba: r.rgba, width: r.width, height: r.height });
-      if (token !== this.revision) { await output.release(); return; }
-      this.developed = output;
-      if (doc.raw && r.reference.byteLength > 0) {
-        const reference = await service.toPixel({ rgba: r.reference, width: r.refWidth, height: r.refHeight });
-        if (token !== this.revision) { await reference.release(); return; }
-        this.original = reference;
+      const needReference = doc.raw && this.original === undefined;
+      const r = await service.render(doc, this.pixels, true, 2_000_000, this.recipe(), needReference);
+      if (!this.active || token !== this.revision) { return; }
+      output = await service.toPixel({ rgba: r.rgba, width: r.width, height: r.height });
+      if (!this.active || token !== this.revision) { return; }
+      if (needReference && r.reference.byteLength > 0) {
+        reference = await service.toPixel({ rgba: r.reference, width: r.refWidth, height: r.refHeight });
+      }
+      if (!this.active || token !== this.revision) { return; }
+      this.developed = output; output = undefined;
+      if (reference) { this.original = reference; reference = undefined; }
+      if (doc.raw) {
         this.receipt = 'RAW ' + r.effectiveBits + 'bit → ' + r.processedBits + 'bit · SHA-256 ' + doc.sha256.substring(0, 12);
       }
       this.status = '显影完成 · ' + r.width + ' × ' + r.height + (doc.raw ? ' · RAW 代理' : ' · SDR');
       this.busy = false;
     } catch (e) {
-      if (token === this.revision) { this.busy = false; this.status = '显影失败：' + String(e); }
+      if (this.active && token === this.revision) { this.busy = false; this.status = '显影失败：' + String(e); }
+    } finally {
+      // Only undisplayed, superseded maps are manually released.
+      if (output) { await output.release(); }
+      if (reference) { await reference.release(); }
     }
   }
   private async exportPhoto(): Promise<void> {
     const doc = this.document; const service = this.studio;
-    if (!doc || !service || this.exporting || this.importing) { return; }
-    this.exporting = true; this.busy = true; this.revision++;
+    if (!this.active || !doc || !service || this.exporting || this.importing) { return; }
+    const lifetime = this.lifecycle; const token = ++this.revision;
+    this.exporting = true; this.busy = true;
     service.cancel();
     if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     try {
       this.status = doc.raw ? 'LibRaw · 完整解码（非代理）' : '读取完整出片尺寸';
-      const result = await service.render(doc, undefined, false, this.cap, this.recipe());
+      const result = await service.render(doc, undefined, false, this.cap, this.recipe(), false);
+      if (!this.active || token !== this.revision) { return; }
       this.status = '等待保存确认 · ' + result.width + ' × ' + result.height;
       await service.saveToGallery(result);
-      this.status = '已保存到相册 · ' + result.width + ' × ' + result.height;
-    } catch (e) { this.status = '出片未完成：' + String(e); }
-    finally { this.exporting = false; this.busy = false; }
+      if (this.active && lifetime === this.lifecycle) { this.status = '已保存到相册 · ' + result.width + ' × ' + result.height; }
+    } catch (e) {
+      if (this.active && lifetime === this.lifecycle) { this.status = '出片未完成：' + String(e); }
+    } finally { if (this.active && lifetime === this.lifecycle) { this.exporting = false; this.busy = false; } }
   }
   private abort(): void {
     this.revision++;
@@ -193,7 +261,9 @@ struct Index {
           Text('光谱暗房').fontSize(22).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
         }.alignItems(HorizontalAlign.Start)
         Blank()
-        if (this.original || this.developed) {
+        Button(this.showCaptures ? '返回暗房' : '相机原片').fontSize(12).height(40).backgroundColor('#35302B')
+          .enabled(this.ready && !this.exporting && !this.importing).onClick(() => this.showCameraOriginals())
+        if (!this.showCaptures && (this.original || this.developed)) {
           Button(this.comparing ? (this.isRaw ? '线性参考' : '原片') : '显影')
             .fontSize(13).backgroundColor('#35302B').fontColor(this.accent)
             .height(40).onClick(() => { this.comparing = !this.comparing; })
@@ -201,7 +271,32 @@ struct Index {
         }
       }.width('100%')
       Stack() {
-        if (this.comparing && this.original) {
+        if (this.showCaptures) {
+          Column({ space: 10 }) {
+            Text('相机原片库').fontSize(19).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
+            Text('原片保存在设备本地；可重新显影或导出精确副本。').fontSize(12).fontColor('#AAA49B')
+            if (this.captured.length === 0) {
+              Blank()
+              Text('还没有保留的相机原片').fontSize(14).fontColor('#AAA49B')
+              Blank()
+            } else {
+              List({ space: 6 }) {
+                ForEach(this.captured, (entry: CaptureEntry) => {
+                  ListItem() {
+                    Row({ space: 8 }) {
+                      Column({ space: 4 }) {
+                        Text(new Date(entry.modified * 1000).toLocaleString()).fontSize(13).fontColor('#F4F0EA')
+                        Text((entry.bytes / 1048576).toFixed(1) + ' MB').fontSize(11).fontColor('#AAA49B')
+                      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                      Button('显影').fontSize(13).height(42).backgroundColor('#35302B').onClick(() => this.open(3, entry.id))
+                        .enabled(!this.importing && !this.exporting)
+                    }.padding(8).backgroundColor(this.card).borderRadius(12)
+                  }
+                }, (entry: CaptureEntry) => entry.id)
+              }.layoutWeight(1).width('100%').cachedCount(4)
+            }
+          }.padding(12).width('100%').height('100%').alignItems(HorizontalAlign.Start)
+        } else if (this.comparing && this.original) {
           Image(this.original).width('100%').height('100%').objectFit(ImageFit.Contain)
             .accessibilityText(this.isRaw ? '实际线性 RAW 参考' : '原始照片')
         } else if (this.developed) {
@@ -227,6 +322,10 @@ struct Index {
         }.width('100%')
         if (this.sourceName.length > 0) { Text(this.sourceName).fontSize(11).fontColor('#BBB5AB').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }); }
         if (this.receipt.length > 0) { Text(this.receipt).fontSize(11).fontColor('#AAA49B').maxLines(2); }
+        if (this.document) {
+          Button('保存原片副本').fontSize(12).height(36).backgroundColor('#35302B')
+            .enabled(!this.exporting && !this.importing).onClick(() => this.saveOriginal())
+        }
       }.alignItems(HorizontalAlign.Start).padding(12).width('100%').backgroundColor(this.card).borderRadius(17)
     }.width('100%').height('100%').padding(4)
   }
@@ -261,9 +360,16 @@ struct Index {
         Blank()
         Text(this.filtered.length + ' STOCKS').fontSize(10).fontColor(this.accent).letterSpacing(1)
       }.width('100%')
-      TextInput({ placeholder: '搜索胶片 / ISO', text: this.query }).fontSize(14)
-        .backgroundColor('#2B2824').fontColor('#F4F0EA').height(44).borderRadius(14)
-        .onChange((q: string) => this.filter(q))
+      Row({ space: 8 }) {
+        TextInput({ placeholder: '搜索胶片 / ISO', text: this.query }).fontSize(14)
+          .backgroundColor('#2B2824').fontColor('#F4F0EA').height(44).borderRadius(14)
+          .layoutWeight(1).onChange((q: string) => this.filter(q))
+          .onFocus(() => { this.filmSearching = true; }).onBlur(() => { this.filmSearching = false; })
+        if (this.filmSearching) {
+          Button('完成').fontSize(13).height(44).backgroundColor('#35302B')
+            .onClick(() => this.stopFilmSearch())
+        }
+      }.width('100%')
       if (vertical) {
         List({ space: 8 }) {
           ForEach(this.filtered, (stock: Film) => { ListItem() { this.StockCard(stock); }.width('100%'); }, (stock: Film) => stock.id)
@@ -357,7 +463,7 @@ struct Index {
         Button('相机').fontSize(12).backgroundColor(this.card).onClick(() => this.open(2))
           .enabled(this.ready && !this.exporting && !this.importing)
       }.width('100%')
-      if (this.width > 760 && this.height > 440) {
+      if (this.width > 760 && (this.height > 440 || this.filmSearching)) {
         Row({ space: 12 }) {
           if (this.width > 1040) { Column() { this.Shelf(true); }.width(224).height('100%'); }
           Column() { this.Canvas(); }.layoutWeight(1).height('100%')
@@ -368,12 +474,15 @@ struct Index {
         }.layoutWeight(1).width('100%')
       } else {
         Column({ space: 12 }) {
-          Column() { this.Canvas(); }.layoutWeight(1).width('100%')
-          if (this.panel === 0) { this.Shelf(false); }
+          if (!this.filmSearching || this.panel !== 0) {
+            Column() { this.Canvas(); }.layoutWeight(1).width('100%')
+          }
+          if (this.panel === 0) { this.Shelf(this.filmSearching); }
           else { this.Inspector().height(Math.max(176, this.height * 0.31)); }
         }.layoutWeight(1).width('100%')
       }
       // Native floating surface, not an image of a navigation bar.
+      if (!this.filmSearching || this.width > 760) {
       Row({ space: 8 }) {
         Button('胶片').layoutWeight(1).fontColor(this.panel === 0 ? this.accent : '#F4F0EA')
           .backgroundColor('#292620').height(48).onClick(() => { this.panel = 0; })
@@ -385,6 +494,7 @@ struct Index {
       }.padding(7).backgroundColor(this.glass ? '#BC211F1C' : '#FF211F1C')
         .backgroundBlurStyle(this.glass ? BlurStyle.Thin : BlurStyle.NONE)
         .borderRadius(28).width('100%')
+      }
     }.padding({ left: 12, right: 12, top: 10, bottom: 12 }).width('100%').height('100%')
       .backgroundColor(this.background).onAreaChange((_old: Area, next: Area) => {
         this.width = Number(next.width); this.height = Number(next.height);

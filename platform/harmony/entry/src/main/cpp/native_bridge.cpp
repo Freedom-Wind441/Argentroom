@@ -44,7 +44,7 @@ struct Task {
     std::vector<uint8_t> rgba;
     int w=0,h=0,cap=0;
     uint64_t budget=0;
-    bool raw=false,proxy=false,success=false;
+    bool raw=false,proxy=false,includeReference=true,success=false;
     AROptions options{};
     Cancel cancel;
     ARImage output{},reference{};
@@ -128,7 +128,7 @@ void execute(napi_env,void* data){
                 if(t.proxy){state.preview=decoded;state.cachedPath=t.path;state.cachedCap=t.cap;state.previewInfo=t.info;}
             }
             rc=ar_render_linear_raw(state.engine.get(),decoded.get(),&t.options,t.cancel.get(),&t.output);
-            if(!rc&&t.proxy)rc=ar_linear_raw_reference(decoded.get(),t.cancel.get(),&t.reference);
+            if(!rc&&t.proxy&&t.includeReference)rc=ar_linear_raw_reference(decoded.get(),t.cancel.get(),&t.reference);
         }
         if(rc){t.error=ar_last_error();return;}
         t.success=true;
@@ -225,12 +225,14 @@ napi_value rgba(napi_env e,napi_callback_info info){
 }
 napi_value raw(napi_env e,napi_callback_info info){
     try{
-        size_t n=6;napi_value a[6];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
-        if(n!=6)throw std::runtime_error("expected RAW path, scratch directory, proxy, pixel cap, memory budget, recipe");
+        size_t n=7;napi_value a[7];AR_NAPI(napi_get_cb_info(e,info,&n,a,nullptr,nullptr));
+        if(n!=6&&n!=7)throw std::runtime_error("expected RAW path, scratch directory, proxy, pixel cap, memory budget, recipe and optional reference flag");
         auto t=std::make_unique<Task>();t->raw=true;t->path=str(e,a[0]);t->scratch=str(e,a[1]);
         t->proxy=boolean(e,a[2]);t->cap=integer(e,a[3],1,24'000'000);
         double budget=num(e,a[4]);if(budget<0||budget>2ull*1024*1024*1024)throw std::runtime_error("invalid RAW admission budget");
-        t->budget=uint64_t(budget);recipe(e,a[5],*t);return queue(e,std::move(t));
+        t->budget=uint64_t(budget);recipe(e,a[5],*t);
+        if(n==7)t->includeReference=boolean(e,a[6]);
+        return queue(e,std::move(t));
     }catch(const std::exception& err){return error(e,err);}
 }
 napi_value registerModule(napi_env e,napi_value exports){

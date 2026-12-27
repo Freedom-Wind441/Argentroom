@@ -1,117 +1,370 @@
-// Argentroom — native camera acquisition using AVFoundation. GPL-3.0-or-later.
+// Argentroom — physical-lens AVFoundation camera; RAW is never a JPEG alias.
+// GPL-3.0-or-later.
 import AVFoundation
 import SwiftUI
 import UIKit
 
-final class CameraController: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+struct CameraLens:Identifiable,Equatable{
+    let id:String
+    let title:String
+}
+
+final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDelegate {
     let session=AVCaptureSession()
     private let output=AVCapturePhotoOutput()
-    private let queue=DispatchQueue(label:"argentroom.apple.camera")
+    private let queue=DispatchQueue(label:"argentroom.apple.camera",qos:.userInitiated)
     @Published private(set) var ready=false
     @Published private(set) var status="正在准备相机"
-    var onPhoto:((Data)->Void)?
-    private var configured=false
-    private var captureInFlight=false
+    @Published private(set) var lenses:[CameraLens]=[]
+    @Published private(set) var activeLens=""
+    @Published private(set) var previewDevice:AVCaptureDevice?
+    @Published private(set) var source:CameraSource = .jpeg
+    @Published private(set) var rawAvailable=false
+    @Published private(set) var jpegMegapixels:Int?
+    // Main-thread only; cleared when the sheet disappears.
+    var onPhoto:((URL)->Void)?
+    private var devices:[AVCaptureDevice]=[]
+    private var input:AVCaptureDeviceInput?
+    private var rotation:AVCaptureDevice.RotationCoordinator?
     private var wanted=false
+    private var preferRAW=true
+    private var activeCaptureSource:CameraSource = .jpeg
+    private var pendingID:Int64?
+    private var pendingSource:CameraSource?
+    private var pendingFile:URL?
+    private var pendingError:String?
 
-    func start() {
-        queue.async { self.wanted=true }
+    private static func label(_ device:AVCaptureDevice)->String{
+        if device.position == .front{return "前置"}
+        switch device.deviceType{
+        case .builtInUltraWideCamera:return "超广角"
+        case .builtInTelephotoCamera:return "长焦"
+        default:return "主摄"
+        }
+    }
+    private var bayerFormat:OSType?{
+        output.availableRawPhotoPixelFormatTypes.first(where:{AVCapturePhotoOutput.isBayerRAWPixelFormat($0)})
+    }
+    private func publishReady(_ message:String?=nil){
+        let camera=input?.device
+        let running=wanted && session.isRunning && pendingID==nil
+        let supported=running && bayerFormat != nil
+        let chosen:CameraSource=preferRAW && supported ? .bayerRAW:.jpeg
+        if running{activeCaptureSource=chosen}
+        let available=devices.map{CameraLens(id:$0.uniqueID,title:Self.label($0))}
+        let maximum=output.maxPhotoDimensions
+        let mp=maximum.width>0 && maximum.height>0 ? Int((Double(maximum.width)*Double(maximum.height)/1_000_000).rounded()):nil
+        DispatchQueue.main.async{[weak self] in
+            guard let self else{return}
+            self.ready=running;self.rawAvailable=supported;self.source=chosen
+            self.lenses=available;self.activeLens=camera?.uniqueID ?? ""
+            self.previewDevice=camera;self.jpegMegapixels=mp
+            self.status=message ?? (running ? (chosen == .bayerRAW ? "原生 Bayer RAW · DNG":supported ? "系统 JPEG":"系统 JPEG · 此镜头无 Bayer RAW"):"相机未能启动")
+        }
+    }
+    func start(){
+        queue.async{self.wanted=true}
         AVCaptureDevice.requestAccess(for:.video){[weak self] allowed in
             guard let self else{return}
-            if !allowed {
-                DispatchQueue.main.async{self.status="未授权相机"}
-                return
-            }
-            self.queue.async {
+            self.queue.async{
                 guard self.wanted else{return}
-                if !self.configured {
-                    self.session.beginConfiguration()
-                    self.session.sessionPreset = .photo
-                    guard let device=AVCaptureDevice.default(.builtInWideAngleCamera,for:.video,position:.back),
-                          let input=try? AVCaptureDeviceInput(device:device),
-                          self.session.canAddInput(input),self.session.canAddOutput(self.output)
-                    else {
-                        self.session.commitConfiguration()
-                        DispatchQueue.main.async{self.status="当前设备无法启动相机"}
-                        return
-                    }
-                    self.session.addInput(input);self.session.addOutput(self.output)
-                    self.output.maxPhotoQualityPrioritization = .quality
-                    self.session.commitConfiguration();self.configured=true
+                guard allowed else{self.publishReady("未授权相机");return}
+                if self.pendingID != nil{return}
+                if self.input != nil{
+                    if !self.session.isRunning{self.session.startRunning()}
+                    self.publishReady();return
                 }
-                if !self.session.isRunning {self.session.startRunning()}
-                DispatchQueue.main.async{self.ready=self.session.isRunning;self.status=self.ready ? "系统 JPEG 拍摄":"相机未能启动"}
+                let found=AVCaptureDevice.DiscoverySession(deviceTypes:[.builtInWideAngleCamera,.builtInUltraWideCamera,.builtInTelephotoCamera,.builtInTrueDepthCamera],mediaType:.video,position:.unspecified).devices
+                self.devices=found.filter{!$0.isVirtualDevice}.sorted{
+                    func rank(_ d:AVCaptureDevice)->Int{
+                        if d.position == .front{return 3}
+                        if d.deviceType == .builtInUltraWideCamera{return 0}
+                        if d.deviceType == .builtInTelephotoCamera{return 2}
+                        return 1
+                    }
+                    return rank($0)<rank($1)
+                }
+                guard let first=self.devices.first(where:{$0.position == .back && $0.deviceType == .builtInWideAngleCamera}) ?? self.devices.first
+                else{self.publishReady("当前设备没有可用的物理相机");return}
+                self.configure(first)
             }
         }
     }
-    func stop() { queue.async {[weak self] in
-        guard let self else{return}
-        self.wanted=false
-        if self.session.isRunning{self.session.stopRunning()}
-    } }
-    func capture() {
-        queue.async {[weak self] in
-            guard let self,self.session.isRunning,!self.captureInFlight else{return}
-            self.captureInFlight=true
-            DispatchQueue.main.async{self.ready=false;self.status="拍摄中"}
-            let settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg])
-            settings.photoQualityPrioritization = .quality
+    private func configure(_ device:AVCaptureDevice){
+        guard wanted,pendingID==nil else{return}
+        let replacement:AVCaptureDeviceInput
+        do{replacement=try AVCaptureDeviceInput(device:device)}
+        catch{publishReady(error.localizedDescription);return}
+        if session.isRunning{session.stopRunning()}
+        session.beginConfiguration()
+        if session.canSetSessionPreset(.photo){session.sessionPreset = .photo}
+        let previous=input
+        if let previous{session.removeInput(previous)}
+        if session.canAddInput(replacement){
+            session.addInput(replacement);input=replacement
+        }else{
+            if let previous,session.canAddInput(previous){session.addInput(previous);input=previous}
+            else{input=nil}
+            session.commitConfiguration()
+            if input != nil{session.startRunning()}
+            publishReady("无法切换到该物理镜头")
+            return
+        }
+        if !session.outputs.contains(where:{$0 === output}){
+            guard session.canAddOutput(output) else{
+                session.removeInput(replacement);input=nil;session.commitConfiguration()
+                publishReady("当前镜头不能提供照片输出");return
+            }
+            session.addOutput(output)
+        }
+        output.maxPhotoQualityPrioritization = .quality
+        session.commitConfiguration()
+        // The photo preset may select a different active format at commit.
+        // Set a real supported JPEG maximum before startRunning. RAW uses
+        // its advertised native Bayer format, not a promised JPEG dimension.
+        if let maxSize=device.activeFormat.supportedMaxPhotoDimensions.max(by:{
+            Int64($0.width)*Int64($0.height)<Int64($1.width)*Int64($1.height)
+        }){output.maxPhotoDimensions=maxSize}
+        rotation=AVCaptureDevice.RotationCoordinator(device:device,previewLayer:nil)
+        if wanted{session.startRunning()}
+        publishReady()
+    }
+    func selectLens(_ id:String){
+        queue.async{[weak self] in
+            guard let self,self.wanted,self.pendingID==nil,id != self.input?.device.uniqueID,
+                  let device=self.devices.first(where:{$0.uniqueID==id}) else{return}
+            DispatchQueue.main.async{self.ready=false;self.status="正在切换物理镜头"}
+            self.configure(device)
+        }
+    }
+    func selectSource(_ source:CameraSource){
+        queue.async{[weak self] in
+            guard let self,self.pendingID==nil else{return}
+            if source == .bayerRAW && self.bayerFormat == nil {
+                self.publishReady("该镜头未提供 Bayer RAW");return
+            }
+            self.preferRAW=source == .bayerRAW;self.publishReady()
+        }
+    }
+    func focus(at point:CGPoint){
+        queue.async{[weak self] in
+            guard let self,self.wanted,let device=self.input?.device,
+                  self.pendingID==nil else{return}
+            do{
+                try device.lockForConfiguration();defer{device.unlockForConfiguration()}
+                if device.isFocusPointOfInterestSupported,device.isFocusModeSupported(.autoFocus){
+                    device.focusPointOfInterest=point;device.focusMode = .autoFocus
+                }
+                if device.isExposurePointOfInterestSupported,device.isExposureModeSupported(.autoExpose){
+                    device.exposurePointOfInterest=point;device.exposureMode = .autoExpose
+                }
+            }catch{self.publishReady("无法设置对焦 / 测光点")}
+        }
+    }
+    func stop(){
+        queue.async{[weak self] in
+            guard let self else{return}
+            self.wanted=false
+            if self.session.isRunning{self.session.stopRunning()}
+        }
+    }
+    func capture(){
+        queue.async{[weak self] in
+            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil else{return}
+            let settings:AVCapturePhotoSettings
+            let source:CameraSource
+            if self.activeCaptureSource == .bayerRAW{
+                guard let raw=self.bayerFormat else{
+                    // A capability change must not silently make a RAW
+                    // shutter produce a JPEG. A subsequent explicit choice
+                    // is allowed after displaying the real state.
+                    self.preferRAW=false;self.publishReady("该镜头 RAW 不可用，请确认 JPEG 后重拍");return
+                }
+                settings=AVCapturePhotoSettings(rawPixelFormatType:raw);source = .bayerRAW
+            }else{
+                guard self.output.availablePhotoCodecTypes.contains(.jpeg) else{
+                    self.publishReady("当前镜头没有 JPEG 编码能力");return
+                }
+                settings=AVCapturePhotoSettings(format:[AVVideoCodecKey:AVVideoCodecType.jpeg]);source = .jpeg
+                let maximum=self.output.maxPhotoDimensions
+                if maximum.width>0 && maximum.height>0{
+                    settings.maxPhotoDimensions=maximum
+                }
+                settings.photoQualityPrioritization = .quality
+            }
+            if let connection=self.output.connection(with:.video),
+               let angle=self.rotation?.videoRotationAngleForHorizonLevelCapture,
+               connection.isVideoRotationAngleSupported(angle){connection.videoRotationAngle=angle}
+            self.pendingID=settings.uniqueID;self.pendingSource=source
+            self.pendingFile=nil;self.pendingError=nil
+            DispatchQueue.main.async{self.ready=false;self.status="正在拍摄 \(source.title)"}
             self.output.capturePhoto(with:settings,delegate:self)
         }
     }
-    func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?) {
-        let data=photo.fileDataRepresentation()
-        DispatchQueue.main.async {
-            if let data,error==nil{self.onPhoto?(data)}
-            else{self.status=error?.localizedDescription ?? "未得到照片"}
+    func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?){
+        let id=photo.resolvedSettings.uniqueID
+        let actualRaw=photo.isRawPhoto
+        let data=error==nil ? photo.fileDataRepresentation():nil
+        queue.async{[weak self] in
+            guard let self,self.pendingID==id,let source=self.pendingSource else{return}
+            guard (source == .bayerRAW)==actualRaw,let data else{
+                self.pendingError=error?.localizedDescription ?? "相机返回的格式不匹配";return
+            }
+            do{
+                self.pendingFile=try CameraOriginalStore.preserve(data,source:source)
+            }catch{self.pendingError=error.localizedDescription}
         }
     }
-    func photoOutput(_ output:AVCapturePhotoOutput,didFinishCaptureFor resolvedSettings:AVCaptureResolvedPhotoSettings,error:Error?) {
+    func photoOutput(_ output:AVCapturePhotoOutput,didFinishCaptureFor resolvedSettings:AVCaptureResolvedPhotoSettings,error:Error?){
+        let id=resolvedSettings.uniqueID
         queue.async{[weak self] in
-            guard let self else{return}
-            self.captureInFlight=false
-            DispatchQueue.main.async{self.ready=self.session.isRunning}
+            guard let self,self.pendingID==id else{return}
+            let file=self.pendingFile
+            let failure=self.pendingError ?? error?.localizedDescription
+            self.pendingID=nil;self.pendingSource=nil;self.pendingFile=nil;self.pendingError=nil
+            guard self.wanted else{return} // originals still retained if dismissed mid-shutter
+            if !self.session.isRunning && self.input != nil{self.session.startRunning()}
+            if let file{
+                self.publishReady("原片已保全 · 正在打开暗房")
+                DispatchQueue.main.async{[weak self] in self?.onPhoto?(file)}
+            }else{
+                self.publishReady(failure ?? "未得到原片")
+            }
         }
     }
 }
 
-private final class CameraPreviewUIView:UIView {
+private final class CameraPreviewUIView:UIView{
     override class var layerClass:AnyClass{AVCaptureVideoPreviewLayer.self}
     var preview:AVCaptureVideoPreviewLayer{layer as! AVCaptureVideoPreviewLayer}
-}
-private struct NativeFinder:UIViewRepresentable {
-    let session:AVCaptureSession
-    func makeUIView(context:Context)->CameraPreviewUIView {
-        let view=CameraPreviewUIView()
-        view.preview.session=session;view.preview.videoGravity = .resizeAspectFill
-        return view
+    var focus:((CGPoint)->Void)?
+    private var deviceID:String?
+    private var rotation:AVCaptureDevice.RotationCoordinator?
+    private var observation:NSKeyValueObservation?
+    private let reticle=CAShapeLayer()
+    private var reticleGeneration=0
+    func setup(){
+        preview.videoGravity = .resizeAspectFill
+        layer.addSublayer(reticle);reticle.fillColor=UIColor.clear.cgColor
+        reticle.strokeColor=UIColor.systemYellow.cgColor;reticle.lineWidth=1.5;reticle.opacity=0
+        addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(tap(_:))))
     }
-    func updateUIView(_ view:CameraPreviewUIView,context:Context){}
+    func useDevice(_ device:AVCaptureDevice?){
+        guard deviceID != device?.uniqueID else{return}
+        observation=nil;rotation=nil;deviceID=device?.uniqueID
+        guard let device else{return}
+        let coordinator=AVCaptureDevice.RotationCoordinator(device:device,previewLayer:preview)
+        rotation=coordinator
+        observation=coordinator.observe(\.videoRotationAngleForHorizonLevelPreview,options:[.initial,.new]){[weak self] _,_ in
+            DispatchQueue.main.async{self?.applyRotation()}
+        }
+    }
+    override func layoutSubviews(){super.layoutSubviews();applyRotation()}
+    private func applyRotation(){
+        guard let angle=rotation?.videoRotationAngleForHorizonLevelPreview,
+              let c=preview.connection,c.isVideoRotationAngleSupported(angle) else{return}
+        c.videoRotationAngle=angle
+    }
+    @objc private func tap(_ recognizer:UITapGestureRecognizer){
+        let point=recognizer.location(in:self)
+        focus?(preview.captureDevicePointConverted(fromLayerPoint:point))
+        reticle.removeAllAnimations()
+        reticleGeneration+=1
+        let generation=reticleGeneration
+        CATransaction.begin();CATransaction.setDisableActions(true)
+        reticle.frame=bounds
+        reticle.path=UIBezierPath(roundedRect:CGRect(x:point.x-28,y:point.y-28,width:56,height:56),cornerRadius:6).cgPath
+        reticle.opacity=0
+        CATransaction.commit()
+        if UIAccessibility.isReduceMotionEnabled{
+            CATransaction.begin();CATransaction.setDisableActions(true);reticle.opacity=1;CATransaction.commit()
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.8){[weak self] in
+                guard let self,self.reticleGeneration==generation else{return}
+                CATransaction.begin();CATransaction.setDisableActions(true);self.reticle.opacity=0;CATransaction.commit()
+            }
+        }else{
+            let fade=CABasicAnimation(keyPath:"opacity");fade.fromValue=1;fade.toValue=0;fade.duration=0.85
+            reticle.add(fade,forKey:"focus-fade")
+        }
+    }
 }
-struct NativeCamera:View {
+private struct NativeFinder:UIViewRepresentable{
+    let session:AVCaptureSession
+    let device:AVCaptureDevice?
+    let focus:(CGPoint)->Void
+    func makeUIView(context:Context)->CameraPreviewUIView{
+        let view=CameraPreviewUIView();view.setup()
+        view.preview.session=session;view.focus=focus;view.useDevice(device);return view
+    }
+    func updateUIView(_ view:CameraPreviewUIView,context:Context){view.focus=focus;view.useDevice(device)}
+}
+
+struct NativeCamera:View{
     @StateObject private var controller=CameraController()
     @Environment(\.dismiss) private var dismiss
-    let onCapture:(Data)->Void
-    var body:some View {
-        ZStack {
+    @Environment(\.scenePhase) private var scenePhase
+    let onCapture:(URL)->Void
+    var body:some View{
+        ZStack{
             Color.black.ignoresSafeArea()
-            NativeFinder(session:controller.session).ignoresSafeArea()
-            VStack {
+            NativeFinder(session:controller.session,device:controller.previewDevice,focus:controller.focus(at:)).ignoresSafeArea()
+            VStack(spacing:12){
                 HStack{
-                    Button("关闭",systemImage:"xmark"){dismiss()}.labelStyle(.iconOnly)
+                    Button{dismiss()}label:{Image(systemName:"xmark").frame(width:44,height:44)}
+                        .background(.ultraThinMaterial,in:Circle()).accessibilityLabel("关闭相机")
                     Spacer()
-                    Text(controller.status).font(.caption.monospaced())
-                }.padding()
+                    VStack(alignment:.trailing,spacing:3){
+                        Text(controller.status).font(.caption.monospaced())
+                        if controller.source == .jpeg,let mp=controller.jpegMegapixels{
+                            Text("此镜头 JPEG 上限 \(mp) MP").font(.caption2).foregroundStyle(.secondary)
+                        }else if controller.source == .bayerRAW{
+                            Text("实际原生 RAW 像素由设备提供").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }.padding(10).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:14))
+                }
                 Spacer()
-                Button{controller.capture()}label:{
-                    ZStack{Circle().stroke(.white,lineWidth:2).frame(width:76,height:76)
-                        Circle().fill(.white).frame(width:64,height:64)}
-                }.disabled(!controller.ready).accessibilityLabel("拍摄照片")
-                .padding(.bottom,36)
-            }.foregroundStyle(.white)
-        }.onAppear{
-            controller.onPhoto={ data in onCapture(data);dismiss() }
+                if !controller.lenses.isEmpty{
+                    ScrollView(.horizontal,showsIndicators:false){
+                        HStack(spacing:8){
+                            ForEach(controller.lenses){lens in
+                                Button{controller.selectLens(lens.id)}label:{
+                                    Text(lens.title).font(.subheadline.weight(.medium)).padding(.horizontal,12).frame(minHeight:44)
+                                        .background(controller.activeLens==lens.id ? Color.white.opacity(0.19):.clear,in:Capsule())
+                                }.buttonStyle(.plain).accessibilityAddTraits(controller.activeLens==lens.id ? .isSelected:[])
+                            }
+                        }.padding(4).background(.ultraThinMaterial,in:Capsule())
+                    }.fixedSize(horizontal:false,vertical:true).disabled(!controller.ready)
+                }
+                HStack(spacing:24){
+                    HStack(spacing:4){
+                        ForEach(CameraSource.allCases){source in
+                            Button{controller.selectSource(source)}label:{
+                                Text(source.title).font(.caption.monospaced().weight(.medium)).padding(10)
+                                    .background(controller.source==source ? .white.opacity(0.18):.clear,in:Capsule())
+                            }.buttonStyle(.plain).disabled(!controller.ready || (source == .bayerRAW && !controller.rawAvailable))
+                                .accessibilityAddTraits(controller.source==source ? .isSelected:[])
+                        }
+                    }.padding(3).background(.ultraThinMaterial,in:Capsule())
+                    Button{controller.capture()}label:{
+                        ZStack{
+                            Circle().stroke(.white,lineWidth:2).frame(width:76,height:76)
+                            Circle().fill(.white).frame(width:64,height:64)
+                        }
+                    }.disabled(!controller.ready).accessibilityLabel("拍摄照片")
+                }
+                Text("原片保存在“文件”中的 Argentroom Originals；显影不覆盖原片。")
+                    .font(.caption2).multilineTextAlignment(.center).padding(8)
+                    .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:12))
+            }.padding().foregroundStyle(.white)
+        }
+        .onAppear{
+            controller.onPhoto={url in onCapture(url);dismiss()}
             controller.start()
-        }.onDisappear{controller.stop()}
+        }
+        .onChange(of:scenePhase){_,phase in
+            if phase == .background{controller.stop()}
+            else if phase == .active{controller.start()}
+        }
+        .onDisappear{controller.onPhoto=nil;controller.stop()}
     }
 }
