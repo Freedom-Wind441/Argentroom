@@ -458,3 +458,6 @@ if(SFRAW_HOST_BUILD_FUZZER)
   target_link_options(sfraw_dng_sniffer_fuzzer PRIVATE -fsanitize=fuzzer)
   add_dependencies(sfraw_dng_sniffer_fuzzer sfraw_libraw_fuzz_corpus)
 endif()
+
+# Ordinary real EOS R8 full-resolution A/B probe (separate proof workflow).
+include("${CMAKE_CURRENT_LIST_DIR}/crx_normal_target.cmake")

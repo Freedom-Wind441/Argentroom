@@ -1,0 +1,76 @@
+export interface Recipe {
+  film: string;
+  filmEV: number;
+  paperID: string;
+  highlights: number;
+  shadows: number;
+  whites: number;
+  blacks: number;
+  paperEV: number;
+  halo: number;
+  headroom: number;
+  fast: boolean;
+  grain: boolean;
+  autoExposure: boolean;
+  rawWhiteBalance?: number;
+  rawTemperature?: number;
+  rawTint?: number;
+  frameFormat?: string;
+  frameFog?: number;
+  frameLeaks?: number;
+  cropActive?: boolean;
+  cropCenterX?: number;
+  cropCenterY?: number;
+  cropSizeX?: number;
+  cropSizeY?: number;
+}
+export interface DisplayHistogram {
+  red:number[];green:number[];blue:number[];luma:number[];
+  samples:number;nearBlack:number;nearWhite:number;anyHighChannel:number;
+}
+export interface RenderResult {
+  rgba: ArrayBuffer;
+  width: number;
+  height: number;
+  reference: ArrayBuffer;
+  refWidth: number;
+  refHeight: number;
+  referenceEncoding: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  effectiveBits: number;
+  processedBits: number;
+  storedBits:number;
+  linearizationValues:number;
+  linearizedMaximum:number;
+  proxy: boolean;
+  histogram?: DisplayHistogram;
+  outputExternal: boolean;
+  referenceExternal: boolean;
+}
+export const configure: (assetDir: string) => boolean;
+export const cancel: () => void;
+export const releasePreview: () => boolean;
+export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number, includeReference?: boolean, analyzeDisplay?:boolean) => Promise<RenderResult>;
+export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
+  admittedBytes: number, recipe: Recipe, includeReference?: boolean, analyzeDisplay?:boolean) => Promise<RenderResult>;
+
+export interface CameraProjectProjection {
+  sourceName: string;
+  sourceSha256: string;
+  sourceBytes: number;
+  raw: boolean;
+  recipeState: number;
+  rotation: number;
+  geometryPending: boolean;
+  masksPending: boolean;
+  stampPending: boolean;
+  recipe: Recipe;
+}
+export const inspectProject: (manifest: ArrayBuffer) => CameraProjectProjection;
+export interface NativeCropRect {x:number;y:number;width:number;height:number;}
+export const cropRect:(width:number,height:number,cx:number,cy:number,sx:number,sy:number)=>NativeCropRect;
+
+export const validateRecipe:(recipe:Recipe)=>boolean;
+
+export const deriveProjectManifest:(manifest:ArrayBuffer,recipe:Recipe,referenceWidth:number,referenceHeight:number)=>ArrayBuffer;

@@ -1,0 +1,71 @@
+/* Native projection of an Android camera-project v1 manifest.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * The caller MUST separately stream-verify both SHA-256 checks, exact original
+ * length, file signature and final EOF before associating any edit with a
+ * source. This API parses only the bounded JSON; it never opens a path. */
+#ifndef ARGENTROOM_CAMERA_PROJECT_H
+#define ARGENTROOM_CAMERA_PROJECT_H
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    char source_name[129];
+    char source_sha256[65];
+    uint64_t source_bytes;
+    int32_t is_raw;
+    int32_t recipe_state; /* 0 original only, 1 reset, 2 edited */
+    int32_t rotation; /* manual clockwise relative to original metadata */
+    char film_id[101];
+    char print_id[101];
+    double film_ev, paper_ev, highlights, shadows, whites, blacks;
+    double halation, headroom;
+    int32_t auto_exposure, grain;
+    int32_t raw_white_balance;
+    double raw_temperature, raw_tint;
+    char frame_format[101];
+    double frame_fog,frame_leaks;
+    /* All full Android recipes must be preserved separately. The portable
+     * native subset must not be advertised as identical to their render. */
+    int32_t crop_active;
+    double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
+    int32_t has_unmapped_geometry,has_unmapped_masks,has_unmapped_stamp;
+} ARCameraProjectInfo;
+
+/* Validates schema/version, exact bounded source identity and the currently
+ * supported mapping to native controls. Unrecognized advanced fields remain
+ * present in the caller's original manifest (not silently reconstructed).
+ * Returns 0 for validity; no publication or image decode is performed. */
+int32_t ar_camera_project_manifest(const uint8_t* bytes,size_t length,ARCameraProjectInfo* output);
+/* Explicit, limited reverse mapping of existing Android-origin edited
+ * recipes. Callers MUST already verify the original manifest and source
+ * receipt; this only edits bounded JSON tokens and keeps untouched bytes. */
+enum {
+    AR_PROJECT_EDIT_FILM_EV=1u<<0, AR_PROJECT_EDIT_PAPER_EV=1u<<1,
+    AR_PROJECT_EDIT_HIGHLIGHTS=1u<<2, AR_PROJECT_EDIT_SHADOWS=1u<<3,
+    AR_PROJECT_EDIT_WHITES=1u<<4, AR_PROJECT_EDIT_BLACKS=1u<<5,
+    AR_PROJECT_EDIT_HALATION=1u<<6, AR_PROJECT_EDIT_HEADROOM=1u<<7,
+    AR_PROJECT_EDIT_GRAIN=1u<<8, AR_PROJECT_EDIT_AUTO_EXPOSURE=1u<<9,
+    AR_PROJECT_EDIT_RAW_WB=1u<<10, AR_PROJECT_EDIT_CROP=1u<<11,
+    AR_PROJECT_EDIT_ALL=(1u<<12)-1
+};
+typedef struct {
+    uint32_t mask;
+    double film_ev,paper_ev,highlights,shadows,whites,blacks,halation,headroom;
+    int32_t grain,auto_exposure;
+    double raw_temperature,raw_tint;
+    int32_t crop_active;
+    double crop_center_x,crop_center_y,crop_size_x,crop_size_y;
+} ARProjectEdits;
+typedef struct { uint8_t* bytes;size_t length; } AREditedManifest;
+/* 0 success, 1 invalid/no supported edit, 2 allocation failure. Caller owns
+ * returned allocation and must use the paired free. */
+int32_t ar_camera_project_edit_manifest(const uint8_t* original,size_t length,const ARProjectEdits* edits,AREditedManifest* output);
+void ar_camera_project_edited_manifest_free(AREditedManifest* output);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

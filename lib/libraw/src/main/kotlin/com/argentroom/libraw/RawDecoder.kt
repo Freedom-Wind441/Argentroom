@@ -457,7 +457,10 @@ object RawDecoder {
      *  * **Uncompressed** (Compression 1) — decoded natively.
      *  * **Lossless-JPEG / LJ92** (Compression 7) — the common Pixel encoding;
      *    decoded natively by LibRaw's own internal lossless-JPEG code (no
-     *    libjpeg needed).
+     *    libjpeg needed). The separately validated RGB LinearRAW DNG
+     *    companding-table subset (e.g. the named iPhone 12 Pro specimen)
+     *    reports [RawPacking.LINEARIZED_LOSSLESS], actual distinct-code
+     *    precision and the reconstructed linear range; it is not Bayer.
      * Variants that need a typed, explicitly display-referred platform/next-codec
      * fallback (no precision-preserving float/libjpeg/libjxl route is qualified):
      *
@@ -578,7 +581,8 @@ object RawDecoder {
  *  - Uncompressed DNG (Compression 1) — plain mobile / Pixel DNGs.
  *  - Lossless-JPEG / LJ92 DNG (Compression 7) — common Google Pixel and other
  *    computational-RAW DNGs; LibRaw decodes these with its own internal
- *    lossless-JPEG code (no libjpeg required).
+ *    lossless-JPEG code (no libjpeg required), including the explicitly
+ *    qualified lossless coded RGB DNG decompanding subset.
  *  - Lossy-JPEG DNG (Compression 0x884C, LinearRaw), e.g. Samsung / Pixel Expert
  *    RAW, through the bundled libjpeg-turbo. The precision descriptor labels these
  *    [RawPacking.LOSSY_COMPRESSED].

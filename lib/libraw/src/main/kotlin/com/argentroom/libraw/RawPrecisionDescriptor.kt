@@ -47,6 +47,8 @@ enum class RawPacking(val code: Int) {
      * but lossy: never present these samples as sensor-exact.
      */
     LOSSY_COMPRESSED(6),
+    /** Lossless coded RGB with a verified DNG decompanding table, not Bayer sensor-exact. */
+    LINEARIZED_LOSSLESS(7),
     ;
 
     internal companion object {
@@ -186,6 +188,8 @@ class RawPrecisionDescriptor private constructor(
     /** Nominal output-grid reduction factor, regardless of preview sampling filter. */
     val outputSubsampleStep: Int,
     val displayColorSpace: String?,
+    val linearizedMaximum: Long? = null,
+    val linearizationDistinctValues: Int? = null,
 ) {
     val cfaPattern: List<Int> = cfaPattern.toList()
     val blackLevelChannels: List<Long> = blackLevelChannels.toList()
@@ -196,10 +200,16 @@ class RawPrecisionDescriptor private constructor(
     val isLossy: Boolean
         get() = packing == RawPacking.LOSSY_COMPRESSED
 
+    /** Unlike ordinary lossless Bayer, these codes represent a reconstructed linear domain. */
+    val isCompanded: Boolean
+        get() = packing == RawPacking.LINEARIZED_LOSSLESS
+
     companion object {
         const val CURRENT_VERSION: Int = 1
+        const val COMPANDED_VERSION: Int = 2
 
         private const val WORD_COUNT = 136
+        private const val COMPANDED_WORD_COUNT = 138
         private const val REAL_COUNT = 2
         private const val BLACK_PATTERN_CAPACITY = 64
         private const val CFA_PATTERN_CAPACITY = 36
@@ -217,14 +227,15 @@ class RawPrecisionDescriptor private constructor(
         private const val CFA_PATTERN_COLUMNS_AT = 135
 
         internal fun fromNative(words: IntArray, reals: FloatArray): RawPrecisionDescriptor {
-            require(words.size == WORD_COUNT) {
-                "RAW descriptor ABI expected $WORD_COUNT words, got ${words.size}"
+            require(words.isNotEmpty())
+            val version = words[0]
+            val isCompandedVersion = version == COMPANDED_VERSION
+            require((version == CURRENT_VERSION && words.size == WORD_COUNT) ||
+                (isCompandedVersion && words.size == COMPANDED_WORD_COUNT)) {
+                "Unsupported RAW descriptor version/size $version/${words.size}"
             }
             require(reals.size == REAL_COUNT) {
                 "RAW descriptor ABI expected $REAL_COUNT reals, got ${reals.size}"
-            }
-            require(words[0] == CURRENT_VERSION) {
-                "unsupported RAW descriptor version ${words[0]}"
             }
 
             val sampleFormat = RawSampleFormat.requireCode(words[1])
@@ -242,6 +253,9 @@ class RawPrecisionDescriptor private constructor(
 
             val byteOrder = RawByteOrder.requireCode(words[5])
             val packing = RawPacking.requireCode(words[6])
+            require(isCompandedVersion == (packing == RawPacking.LINEARIZED_LOSSLESS))
+            val linearMaximum = if (isCompandedVersion) words[136].toUnsignedLong() else null
+            val distinctValues = if (isCompandedVersion) words[137] else null
             val layout = RawPixelLayout.requireCode(words[7])
             require(layout != RawPixelLayout.UNKNOWN)
             val colorChannels = words[8]
@@ -284,7 +298,15 @@ class RawPrecisionDescriptor private constructor(
             val declaredMaximum = declaredBits?.let { bits ->
                 if (bits == 16) 65535L else (1L shl bits) - 1L
             } ?: 65535L
-            require(whiteLevels.all { it <= declaredMaximum })
+            if (isCompandedVersion) {
+                require(declaredBits != null && linearMaximum != null && distinctValues != null)
+                require(linearMaximum > declaredMaximum && linearMaximum <= 65535)
+                require(distinctValues in 2..(declaredMaximum.toInt() + 1))
+                require(whiteLevels.all { it == linearMaximum })
+                require(commonBlack == 0L && channelBlack.all { it == 0L } && blackPattern.isEmpty())
+            } else {
+                require(whiteLevels.all { it <= declaredMaximum })
+            }
             var largestSpan = 0L
             repeat(activeLevelChannels) { channel ->
                 val cells = if (blackPattern.isEmpty()) listOf(0L) else blackPattern
@@ -297,7 +319,11 @@ class RawPrecisionDescriptor private constructor(
                     )
                 }
             }
-            require(effectiveBits == bitsRequired(largestSpan))
+            if (isCompandedVersion) {
+                require(effectiveBits == bitsRequired(requireNotNull(distinctValues).toLong()))
+            } else {
+                require(effectiveBits == bitsRequired(largestSpan))
+            }
 
             val cfaCount = words[CFA_PATTERN_COUNT_AT]
             require(cfaCount in 0..CFA_PATTERN_CAPACITY)
@@ -368,6 +394,12 @@ class RawPrecisionDescriptor private constructor(
                             RawPacking.TIFF_PACKED_BITS
                         },
                     )
+                } else if (packing == RawPacking.LINEARIZED_LOSSLESS) {
+                    require(isCompandedVersion && compression == 7)
+                    require(layout == RawPixelLayout.LINEAR && colorChannels == 3)
+                    require(processedBits == 16)
+                    require(whiteProvenance == RawLevelProvenance.DNG_METADATA)
+                    require(blackProvenance == RawLevelProvenance.DNG_METADATA)
                 } else if (packing == RawPacking.LOSSY_COMPRESSED) {
                     require(compression == LOSSY_JPEG_COMPRESSION)
                     require(declaredBits == 16)
@@ -388,7 +420,7 @@ class RawPrecisionDescriptor private constructor(
             require(requestedMaxLongEdge != null || outputSubsampleStep == 1)
 
             return RawPrecisionDescriptor(
-                version = CURRENT_VERSION,
+                version = version,
                 sampleFormat = sampleFormat,
                 declaredBitsPerSample = declaredBits,
                 effectiveBitsPerSample = effectiveBits,
@@ -419,6 +451,8 @@ class RawPrecisionDescriptor private constructor(
                 requestedMaxLongEdge = requestedMaxLongEdge,
                 outputSubsampleStep = outputSubsampleStep,
                 displayColorSpace = null,
+                linearizedMaximum = linearMaximum,
+                linearizationDistinctValues = distinctValues,
             )
         }
 

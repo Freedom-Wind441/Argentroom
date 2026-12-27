@@ -580,6 +580,11 @@ int spk_engine_tc_lut_cache_stats_json(spk_engine*, char* buf, int cap);
 /* Full pipeline: RGB → negative → (print) → scan. `out` is allocated by the engine
  * (display-referred RGB in params.output_color_space); free with spk_image_free. */
 spk_status spk_simulate(spk_engine*, const spk_image* in, const spk_params*, spk_image* out);
+/* Exact physical rebate canvas geometry, without image allocation or rendering.
+ * Input is already upright and prepared (no crop/upscale/DI). The caller
+ * uses this to admit only safe output sizes before starting a real render. */
+spk_status spk_query_film_edge_canvas(spk_engine*, const spk_params*, int32_t width,
+                                      int32_t height, int32_t* output_width, int32_t* output_height);
 
 /* Additive cancellable form. Existing spk_simulate callers keep the exact same
  * ABI and numerical path by using a null callback internally. On cancellation

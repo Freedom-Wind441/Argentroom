@@ -5679,6 +5679,42 @@ uint64_t spk_band_diffusion_prepasses(void) {
     return g_diffusion_prepasses.load(std::memory_order_relaxed);
 }
 
+spk_status spk_query_film_edge_canvas(spk_engine* eng, const spk_params* p,
+                                      int32_t w, int32_t h, int32_t* ow, int32_t* oh) {
+    clear_last_error_message();
+    if (ow) *ow = 0;
+    if (oh) *oh = 0;
+    // The portable caller supplies the actual prepared scene, not a request
+    // for general engine geometry or digital-intermediate route prediction.
+    if (!eng || !p || !ow || !oh || w <= 0 || h <= 0 ||
+        w > 20000 || h > 20000 || p->crop || p->digital_intermediate ||
+        (p->upscale_factor != 0.f && p->upscale_factor != 1.f)) return SPK_ERR_BAD_ARGS;
+    if (!p->overscan_active && !spk::date_imprint_wanted(*p)) {
+        *ow = w; *oh = h; return SPK_OK;
+    }
+    if (!p->film_profile || (!p->scan_film && !p->print_profile)) return SPK_ERR_BAD_ARGS;
+    try {
+        const auto film = load_engine_profile(eng, p->film_profile);
+        const auto scanned = p->scan_film ? film : load_engine_profile(eng, p->print_profile);
+        const double fmm = p->film_format_mm > 0.f ? p->film_format_mm : 35.f;
+        spk::OverscanPlan plan;
+        std::string error;
+        if (!spk::prepare_overscan(*p, *film, *scanned, film_reference(*film), w, h,
+                fmm * 1000.0 / std::max(w,h), plan, error)) {
+            set_last_error_message(error.c_str());
+            return SPK_ERR_BAD_ARGS;
+        }
+        *ow = static_cast<int32_t>(plan.layout.canvas_w);
+        *oh = static_cast<int32_t>(plan.layout.canvas_h);
+        return SPK_OK;
+    } catch (const std::bad_alloc&) {
+        return SPK_ERR_OOM;
+    } catch (const std::exception& e) {
+        set_last_error_message(e.what());
+        return SPK_ERR_PROFILE_INVALID;
+    } catch (...) { return SPK_ERR_INTERNAL; }
+}
+
 spk_status spk_simulate(spk_engine* eng, const spk_image* in, const spk_params* p,
                         spk_image* out) {
     return spk_simulate_cancellable(eng, in, p, out, nullptr, nullptr);

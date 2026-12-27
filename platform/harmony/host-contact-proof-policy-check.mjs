@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import{pathToFileURL}from'node:url';
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ar-contact-proof-'));
+try{
+ const src=fs.readFileSync(new URL('./entry/src/main/ets/model/ContactProofPolicy.ets',import.meta.url),'utf8').replace("import { Recipe } from 'libentry.so';",'');
+ const p=path.join(dir,'policy.ts');fs.writeFileSync(p,src);
+ const {proofDefaults,selectedPaper,proofVariant,PROOF_CAP,PROOF_OUTPUT_CAP}=await import(pathToFileURL(p).href);
+ const stock=(id,group='color_negative',monochrome=false)=>({id,name:id,group,monochrome});
+ const films=[stock('fujifilm_velvia_100','color_reversal'),stock('kodak_portra_400'),stock('fujifilm_provia_100f','color_reversal'),stock('kodak_vision3_500t'),stock('kodak_tri_x_400','black_and_white',true),stock('extra')];
+ const papers=[stock('colour'),stock('mono','black_and_white',true)];
+ const base={film:films[1].id,filmEV:.7,paperID:'colour',paperEV:-.1,highlights:15,shadows:22,whites:5,blacks:-3,halo:.8,headroom:4,fast:false,grain:true,autoExposure:true,
+  rawWhiteBalance:3,rawTemperature:3900,rawTint:1.14,cropActive:true,cropCenterX:.51,cropCenterY:.43,cropSizeX:.66,cropSizeY:.41,frameFormat:'135',frameFog:1,frameLeaks:.4};
+ assert.equal(new Set(proofDefaults(films[1].id,films)).size,5);assert.equal(proofDefaults('extra',films).length,6);
+ assert.equal(selectedPaper('colour',films[0],papers),'');assert.equal(selectedPaper('colour',films[4],papers),'');assert.equal(selectedPaper('mono',films[4],papers),'mono');assert.equal(selectedPaper('colour',films[1],papers),'colour');
+ const original=JSON.stringify(base);const variant=proofVariant(base,films[4],papers);
+ assert.equal(JSON.stringify(base),original);assert.equal(variant.film,films[4].id);assert.equal(variant.paperID,'');assert.equal(variant.frameFormat,'');
+ for(const k of Object.keys(base).filter(k=>!['film','paperID','frameFormat','frameFog','frameLeaks'].includes(k)))assert.equal(variant[k],base[k],k);
+ assert.equal(variant.frameFog,0);assert.equal(variant.frameLeaks,0);assert.equal(PROOF_CAP,300000);assert.equal(PROOF_OUTPUT_CAP,650000);
+ console.log('PASS proof policy: at most six unique real catalog IDs, existing positive/monochrome paper pairing, source calibration/crop/colour/exposure exact, frame exclusion explicit, original recipe unchanged');
+}finally{fs.rmSync(dir,{recursive:true,force:true});}

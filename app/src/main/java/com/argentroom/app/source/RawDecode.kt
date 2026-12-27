@@ -8,6 +8,7 @@
 package com.argentroom.app.source
 
 import com.argentroom.app.render.*
+import com.argentroom.app.diagnostics.Diag
 import android.content.Context
 import android.net.Uri
 import com.argentroom.engine.LinearImage
@@ -215,6 +216,18 @@ private fun decodeRawAtEdge(
         // If even that allocation fails, propagate -> loadSource's platform decoder.
         val direct = readUriToDirectBuffer(ctx, uri, cancellation) ?: throw e
         RawDecoder.decodeToLinear(direct, settings, cancellation)
+    }
+    // Report the real native decoder contract, not the camera's advertised
+    // resolution or a generic RAW badge. Computational linear DNG is not
+    // an untouched CFA mosaic. No URI, file name or photographic metadata is logged.
+    runCatching {
+        val p = result.precisionDescriptor
+        Diag.i("raw native ${result.width}x${result.height} route=${p.decoderRoute} " +
+            "layout=${p.pixelLayout} packing=${p.packing} descriptor=v${p.version} " +
+            "storedBits=${p.declaredBitsPerSample ?: "unknown"} effectiveBits=${p.effectiveBitsPerSample ?: "unknown"} " +
+            "processedBits=${p.processedBitsPerSample ?: "unknown"} half=${p.halfSizeRequested} " +
+            "gridStep=${p.outputSubsampleStep} compandedDistinct=${p.linearizationDistinctValues ?: "n/a"} " +
+            "linearWhite=${p.linearizedMaximum ?: "n/a"}")
     }
     return rawResultToLinearImage(result, maxEdge)
 

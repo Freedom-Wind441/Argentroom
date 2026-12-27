@@ -1,0 +1,148 @@
+/* Argentroom portable native photo-development bridge. GPL-3.0-or-later.
+ * A deliberately small C ABI shared by native Apple and HarmonyOS clients. */
+#ifndef ARGENTROOM_AR_BRIDGE_H
+#define ARGENTROOM_AR_BRIDGE_H
+#include <stdint.h>
+#include <stddef.h>
+#include "ARCameraProject.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct ARContext ARContext;
+typedef struct ARCancel ARCancel;
+typedef struct ARLinearRaw ARLinearRaw;
+
+typedef struct {
+    const char* film_id;        /* exact bundled profile identifier */
+    const char* print_id;       /* NULL/empty uses film target print; slides scan directly */
+    float film_ev;              /* negative exposure in stops */
+    float print_ev;             /* paper exposure adjustment in stops */
+    float halation_amount;      /* 0..4 */
+    float headroom_ev;          /* 0..8; only stock-compatible halation uses it */
+    int32_t fast;               /* 1 Fast / 0 Exact, CPU */
+    int32_t grain;
+    int32_t auto_exposure;
+    float camera_highlights;     /* scene-linear gain, neutral 0, -100..100 */
+    float camera_shadows;
+    float camera_whites;
+    float camera_blacks;
+    // Empty disables film edge and preserves existing recipes byte-for-byte.
+    // Real physical overscan, upright source fit, no implicit crop.
+    const char* frame_format;
+    float frame_fog;             /* 0..4 */
+    float frame_leaks;           /* 0..4 */
+    // The same crop coordinates as Android: center uses the corresponding
+    // source axis, size uses the longest source edge, upright source space.
+    int32_t crop_active;
+    float crop_center_x,crop_center_y,crop_size_x,crop_size_y;
+} AROptions;
+
+typedef struct {
+    uint8_t* rgba;
+    int32_t width;
+    int32_t height;
+    size_t byte_count;
+} ARImage;
+
+/* Actual encoded display-preview histogram, never sensor RAW clipping.
+ * 64 bins per channel and encoded Rec.709-like luma; counts include any
+ * printed scene edge. A bounded sample is used only above max_samples. */
+typedef struct {
+    uint32_t red[64],green[64],blue[64],luma[64];
+    uint32_t samples,near_black,near_white,any_high_channel;
+} ARDisplayHistogram;
+int32_t ar_display_histogram(const uint8_t* rgba,size_t byte_count,int32_t width,int32_t height,
+                            uint32_t max_samples,ARDisplayHistogram* histogram);
+
+/* Context owns an engine and its immutable bundled assets. Use one context per
+ * serialized render service. Destroy only after all its renders have completed. */
+ARContext* ar_create(const char* assets_directory);
+void ar_destroy(ARContext* context);
+void ar_default_options(AROptions* options);
+/* Exact shared engine crop box for UI/reference presentation. */
+int32_t ar_crop_rect(int32_t width,int32_t height,float cx,float cy,float sx,float sy,
+                     int32_t* x,int32_t* y,int32_t* crop_width,int32_t* crop_height);
+
+ARCancel* ar_cancel_create(void);
+void ar_cancel_request(ARCancel* cancel);
+void ar_cancel_destroy(ARCancel* cancel);
+
+/* Opaque sRGB RGBA8 input from platform's colour-managed image decoder.
+ * The caller must flatten transparent pixels first. Returned RGBA8 is encoded
+ * sRGB and owned by ARImage; ar_image_free releases it. Returns zero on success,
+ * seven for cancellation, or the core's actual error code. No pixel fallback. */
+int32_t ar_render(ARContext* context, const uint8_t* rgba, size_t byte_count,
+                 int32_t width, int32_t height, const AROptions* options,
+                 ARCancel* cancel, ARImage* output);
+/* Compact opaque extended-linear sRGB D65 RGBA32F in place to packed
+ * linear ROMM D50 RGB32F. Native endian. Caller owns aligned storage.
+ * Supply exactly 4*pixel_count floats. Discard on error (partial writes). */
+int32_t ar_pack_linear_romm(float* rgba, size_t float_count);
+/* Borrow tightly packed, finite linear ROMM RGB floats for this call only.
+ * Output ownership, encoding and cancellation match ar_render. */
+int32_t ar_render_linear_romm(ARContext* context, const float* rgb, size_t float_count,
+                              int32_t width, int32_t height, const AROptions* options,
+                              ARCancel* cancel, ARImage* output);
+/* Colour-managed sRGB8 JPEG fallback. Same ownership as ar_render. */
+int32_t ar_render_jpeg_srgb(ARContext* context, const uint8_t* rgba, size_t byte_count,
+                            int32_t width, int32_t height, const AROptions* options,
+                            ARCancel* cancel, ARImage* output);
+/* Known standard encoded JPEG pixel coordinates, NOT an arbitrary ICC guess.
+ * 1 = sRGB, 2 = Display P3, 3 = Adobe RGB (1998). The platform must obtain the
+ * actual colourspace of its decoded bytes. No early clipping to sRGB. */
+int32_t ar_render_jpeg_color(ARContext* context, const uint8_t* rgba, size_t byte_count,
+                             int32_t width, int32_t height, int32_t encoding,
+                             const AROptions* options, ARCancel* cancel, ARImage* output);
+typedef struct {
+    int32_t width, height;       /* actual decoded dimensions before pixel ceiling */
+    int32_t effective_bits, processed_bits;
+    int32_t pixel_layout, packing;
+    int32_t compression;
+    int32_t half_size_requested, subsample_step;
+    int32_t decode_status, libraw_code;
+    int32_t stored_bits,linearized_maximum,linearization_distinct_values;
+} ARRawInfo;
+typedef struct {
+    int32_t preview;            /* half-size proxy; never used for an export */
+    int32_t pixel_ceiling;      /* output maximum pixels; never enlarged */
+    int32_t edge_ceiling;       /* proxy edge ceiling */
+    int32_t white_balance;      /* 0 AsShot, 1 Daylight, 2 Tungsten, 3 Custom, 4 experimental calibrated DNG */
+    double temperature_k, tint;
+    uint64_t admitted_bytes;    /* caller measured budget, zero = conservative native baseline */
+    // If present, preview/export limits describe real retained crop pixels,
+    // with separate finite full-frame source ceilings.
+    int32_t crop_active;
+    float crop_size_x,crop_size_y;
+
+} ARRawOptions;
+int32_t ar_raw_available(void);
+/* Immutable decoded linear buffer. Reuse the same proxy across recipe changes;
+ * destroy only once all its synchronous render operations have finished. */
+int32_t ar_decode_raw_fd(int32_t source_fd, int32_t scratch_fd, const ARRawOptions* options,
+                         ARCancel* cancel, ARRawInfo* info, ARLinearRaw** output);
+void ar_linear_raw_destroy(ARLinearRaw* raw);
+int32_t ar_render_linear_raw(ARContext* context,const ARLinearRaw* raw,const AROptions* options,
+                            ARCancel* cancel,ARImage* output);
+/* Colour-managed SDR reference to the actual decoded scene-linear pixels,
+ * not an embedded JPEG or camera-rendered original. */
+int32_t ar_linear_raw_reference(const ARLinearRaw* raw,ARCancel* cancel,ARImage* output);
+/* Same input-reference transform over only the actual cropped coordinates;
+ * no full-frame RGBA allocation merely to display a small selected region. */
+int32_t ar_linear_raw_reference_crop(const ARLinearRaw* raw,const AROptions* crop,
+                                     ARCancel* cancel,ARImage* output);
+void ar_default_raw_options(ARRawOptions* options);
+/* Actual linear ProPhoto RAW decode, without a JPEG/8-bit intermediary.
+ * Both descriptors remain caller-owned. Open a fresh source_fd for each call
+ * (its read offset is consumed). scratch_fd must be a private empty, unlinked
+ * writable regular file; decoder snapshots into its own private read mapping.
+ * Requires a film recipe. No display-referred path is used.
+ * Failure is typed and never falls back to an embedded thumbnail. */
+int32_t ar_render_raw_fd(ARContext* context, int32_t source_fd, int32_t scratch_fd,
+                        const ARRawOptions* raw_options, const AROptions* options,
+                        ARCancel* cancel, ARRawInfo* info, ARImage* output);
+void ar_image_free(ARImage* image);
+const char* ar_last_error(void);
+#ifdef __cplusplus
+}
+#endif
+#endif

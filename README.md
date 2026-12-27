@@ -21,6 +21,8 @@ Shoot, develop and print photographs on Android. Argentroom brings film selectio
 
 [**125** film profiles · **13** print media](docs/films-and-papers.md)　/　[**125 built-in presets**](docs/PRESETS.md)　/　[Release history](https://github.com/zy839971925-zyy/Argentroom/releases)
 
+**Native development previews:** [iPhone/iPad](platform/apple/README.md) · [Harmony/OpenHarmony](platform/harmony/README.md). These are independent engineering targets, not additional signed releases.
+
 ## Through the Argentroom viewfinder
 
 **REDMI K80 Ultra · captured directly in Argentroom**
