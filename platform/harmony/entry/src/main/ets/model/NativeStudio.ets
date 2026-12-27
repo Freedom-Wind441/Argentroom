@@ -14,6 +14,7 @@ import { NativeProjects, LocalProject, LocalSource } from './NativeProjects';
 import { jpegOrientation } from './JPEGOrientation';
 import { mustUseRAW } from './PhotoKind';
 import { CaptureVault, CapturedSource } from './CaptureVault';
+import { PROOF_CAP, PROOF_OUTPUT_CAP } from './ContactProofPolicy';
 
 export interface StockFieldNote {
   basis:string;
@@ -530,6 +531,31 @@ export class NativeStudio {
     else { raster=await this.decodeSDR(document,cap,preview?1400:9000,recipe,preview); }
     return await native.renderRgba(raster.rgba,raster.width,raster.height,recipe,raster.encoding??0,preview&&includeReference,preview);
   }
+  /** Reuse ONE colour-managed SDR ingress or the native RAW preview's
+   * path+cap+crop+WB cache. No reference image, histogram or extra film frame
+   * is generated for the small proof workbench. Normal editor cache fields
+   * are not overwritten. */
+  async contactInput(document:Document,recipe:Recipe):Promise<Raster|undefined>{
+    if(!this.prepared){throw new Error('光谱数据尚未准备');}
+    return document.raw?undefined:await this.decodeSDR(document,PROOF_CAP,760,recipe,true);
+  }
+  async contactRender(document:Document,input:Raster|undefined,recipe:Recipe,stillCurrent:()=>boolean):Promise<RenderResult>{
+    if(!this.prepared||!stillCurrent()||(recipe.frameFormat??'').length>0){throw new Error('试片配方不可用或已取消');}
+    let result:RenderResult;
+    if(document.raw){
+      const budget=await this.rawBudget();
+      if(!stillCurrent()){throw new Error('试片已取消');}
+      result=await native.renderRaw(document.path,this.context.tempDir,true,PROOF_CAP,budget,recipe,false,false);
+    }else{
+      if(!input){throw new Error('原始颜色输入不可用');}
+      result=await native.renderRgba(input.rgba,input.width,input.height,recipe,input.encoding??0,false,false);
+    }
+    if(result.width<1||result.height<1||result.width*result.height>PROOF_OUTPUT_CAP||result.reference.byteLength!==0){
+      throw new Error('试片真实输出尺寸超过保护上限');
+    }
+    return result;
+  }
+  releaseContactPreview():void {native.releasePreview();}
   cancel(): void { native.cancel(); }
   async saveToGallery(result: RenderResult, onStage: (stage: string) => void): Promise<void> {
     // Real OS encoder and user-authorised album creation dialog, no broad

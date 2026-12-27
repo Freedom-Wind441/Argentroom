@@ -1,5 +1,6 @@
 /* Argentroom — non-JNI bridge to the real spectral engine. GPL-3.0-or-later. */
 #include "ARBridge.h"
+#include "DisplayPacking.h"
 #include "spektra.h"
 #include "profiles/profile.h"
 #include "model/color_output.h"
@@ -64,10 +65,7 @@ struct ImageGuard {
     spk_image image{};
     ~ImageGuard(){spk_image_free(&image);}
 };
-uint8_t display_byte(float v) {
-    if(!std::isfinite(v)) return 0;
-    return static_cast<uint8_t>(std::lround(std::clamp(v,0.f,1.f)*255.f));
-}
+uint8_t display_byte(float v) {return ar_display::byte(v);}
 }
 namespace {
 const ARProfileMeta& profile_meta(ARContext* context,const std::string& id){
@@ -164,16 +162,20 @@ int32_t render_rgb(ARContext* context, spk_image source, const AROptions& o,
         return fail(SPK_ERR_INTERNAL,"physical film canvas differs from the admitted geometry");
     uint64_t n=static_cast<uint64_t>(rendered.image.width)*rendered.image.height;
     if(n>max_pixels)return fail(SPK_ERR_OOM,"film output exceeds buffer limit");
-    std::unique_ptr<uint8_t,decltype(&std::free)> encoded(static_cast<uint8_t*>(std::malloc(n*4u)),&std::free);
-    if(!encoded)return fail(SPK_ERR_OOM,"display image allocation failed");
-    for(size_t i=0;i<n;++i){
-        if((i&0x7fffu)==0&&cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
-        encoded.get()[4*i]=display_byte(rendered.image.data[3*i]);
-        encoded.get()[4*i+1]=display_byte(rendered.image.data[3*i+1]);
-        encoded.get()[4*i+2]=display_byte(rendered.image.data[3*i+2]);
-        encoded.get()[4*i+3]=255;
-    }
-    *out=ARImage{encoded.release(),rendered.image.width,rendered.image.height,static_cast<size_t>(n)*4u};
+    // The C ABI handed us unique malloc/free ownership of a completed
+    // final frame, not cached density, an immutable RAW input or a borrowed
+    // intermediate. Compact in place with precisely the existing byte rule.
+    // This avoids a second whole-image RGBA allocation during conversion.
+    if(!ar_display::compact(rendered.image.data,static_cast<size_t>(n),cancelled,cancel))
+        return fail(SPK_ERR_CANCELLED,"render cancelled");
+    const int32_t w=rendered.image.width,h=rendered.image.height;
+    auto* packed=ar_display::shrink(rendered.image.data,static_cast<size_t>(n));
+    // realloc may have moved the allocation. Detach the old descriptor
+    // immediately, then use exactly the same free-compatible ARImage ABI.
+    rendered.image.data=nullptr;
+    std::unique_ptr<uint8_t,decltype(&std::free)> encoded(packed,&std::free);
+    if(cancelled(cancel))return fail(SPK_ERR_CANCELLED,"render cancelled");
+    *out=ARImage{encoded.release(),w,h,static_cast<size_t>(n)*4u};
     last_error.clear();return SPK_OK;
 }
 }

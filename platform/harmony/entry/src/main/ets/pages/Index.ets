@@ -5,6 +5,9 @@ import { NativeStudio, Film, Document, Raster, CaptureEntry } from '../model/Nat
 import { filmCover } from '../model/FilmCovers';
 import { Recipe, RenderResult, DisplayHistogram } from 'libentry.so';
 import { NativeCameraPage } from './NativeCameraPage';
+import { ProofStock, proofDefaults, proofVariant, selectedPaper } from '../model/ContactProofPolicy';
+
+interface ContactTile {id:string;bitmap?:image.PixelMap;width:number;height:number;paper:string;failure?:string}
 
 @Entry
 @Component
@@ -13,6 +16,21 @@ struct Index {
   @State private nativeCameraVisible:boolean=false;
   @State private nativeCameraClosing:boolean=false;
   @State private nativeCaptureNote:string='';
+  @State private contactVisible:boolean=false;
+  @State private contactRunning:boolean=false;
+  @State private contactClosing:boolean=false;
+  @State private contactChoosing:boolean=false;
+  @State private contactIDs:string[]=[];
+  @State private contactDraft:string[]=[];
+  @State private contactSearch:string='';
+  @State private contactTiles:ContactTile[]=[];
+  @State private contactStaged:string='';
+  private contactDocument?:Document;
+  private contactBase?:Recipe;
+  private contactGeneration:number=0;
+  private contactTask:Promise<void>=Promise.resolve();
+  private contactPriorStatus:string='';
+  private contactInterrupted:boolean=false;
   private nativeInterruptedWork:boolean=false;
   private foreground:boolean=true;
   private nativeReturnStatus:string='';
@@ -95,7 +113,7 @@ struct Index {
 
   aboutToAppear(): void { this.active = true; this.start(); }
   aboutToDisappear(): void {
-    this.active = false; this.lifecycle++; this.revision++;
+    this.active = false; this.lifecycle++; this.revision++;this.contactGeneration++;
     if (this.debounce >= 0) { clearTimeout(this.debounce); this.debounce = -1; }
     this.studio?.cancel();
     if(this.document!==this.projectSaveSource){this.studio?.discard(this.document);}
@@ -134,7 +152,7 @@ struct Index {
       cropSizeX:this.cropSizeX,cropSizeY:this.cropSizeY };
   }
   private async open(kind: number, savedID: string = '',nativeCapture?:Document): Promise<void> {
-    if (!this.active || !this.ready || this.exporting || this.importing || !this.studio) { return; }
+    if (!this.active || !this.ready || this.exporting || this.importing || this.contactVisible || this.contactClosing || !this.studio) { return; }
     const service = this.studio;
     const lifetime = this.lifecycle;
     this.importing = true;
@@ -289,9 +307,107 @@ struct Index {
     if (this.exporting) { return; }
     this.stopFilmSearch();
     this.film = stock.id;
-    if (stock.group === 'color_reversal' || (stock.monochrome && !this.papers.some((paper: Film) =>
-      paper.id === this.paperID && paper.monochrome))) { this.paperID = ''; }
+    this.paperID=selectedPaper(this.paperID,this.asProofStock(stock),this.papers.map((paper:Film)=>this.asProofStock(paper)));
     this.schedule();
+  }
+  private asProofStock(stock:Film):ProofStock{
+    return {id:stock.id,name:stock.name,group:stock.group,monochrome:stock.monochrome};
+  }
+  private canContact():boolean{
+    return this.ready&&this.document!==undefined&&!this.exporting&&!this.importing&&!this.nativeCameraVisible&&!this.nativeCameraClosing;
+  }
+  private contactFilms():Film[]{
+    const result:Film[]=[];
+    for(const id of this.contactIDs){const stock=this.films.find((f:Film)=>f.id===id);if(stock){result.push(stock);}}
+    return result;
+  }
+  private contactChoices():Film[]{
+    const q=this.contactSearch.trim().toLowerCase();
+    return q.length===0?this.films:this.films.filter((stock:Film)=>stock.name.toLowerCase().includes(q)||stock.id.toLowerCase().includes(q)||String(stock.iso).includes(q));
+  }
+  private contactProof(id:string):ContactTile|undefined{return this.contactTiles.find((tile:ContactTile)=>tile.id===id);}
+  private contactSelectedName():string{return this.films.find((stock:Film)=>stock.id===this.contactStaged)?.name??'选择一张试片';}
+  private beginContact():void{
+    if(!this.active||!this.canContact()||this.contactVisible||this.contactClosing){return;}
+    this.stopFilmSearch();this.contactDocument=this.document;this.contactBase=this.recipe();
+    this.contactInterrupted=this.busy;this.contactPriorStatus=this.status;this.abort();
+    this.contactIDs=proofDefaults(this.film,this.films.map((stock:Film)=>this.asProofStock(stock)));
+    this.contactTiles=[];this.contactStaged=this.film;this.contactChoosing=false;this.contactVisible=true;
+    this.restartContact();
+  }
+  private contactValid(generation:number):boolean{
+    return this.active&&this.contactVisible&&!this.contactClosing&&generation===this.contactGeneration&&
+      this.contactDocument===this.document&&this.contactBase!==undefined&&JSON.stringify(this.contactBase)===JSON.stringify(this.recipe());
+  }
+  private restartContact():void{
+    if(!this.contactVisible||this.contactClosing){return;}
+    const previous=this.contactTask,generation=++this.contactGeneration;
+    const service=this.studio;service?.cancel();this.contactTiles=[];this.contactRunning=this.contactIDs.length>0;
+    const task=this.generateContact(previous,generation);this.contactTask=task.catch(()=>{});
+  }
+  private async generateContact(previous:Promise<void>,generation:number):Promise<void>{
+    await previous;
+    const service=this.studio,doc=this.contactDocument,base=this.contactBase;
+    if(!this.contactValid(generation)||!service||!doc||!base){return;}
+    const stocks=this.contactFilms();const papers=this.papers.map((stock:Film)=>this.asProofStock(stock));
+    try{
+      const input=await service.contactInput(doc,base);
+      for(const stock of stocks){
+        if(!this.contactValid(generation)){return;}
+        let bitmap:image.PixelMap|undefined=undefined;
+        const variant=proofVariant(base,this.asProofStock(stock),papers);
+        const paper=stock.group==='color_reversal'?'反转片 · 直接扫描':(this.papers.find((p:Film)=>p.id===variant.paperID)?.name??'默认匹配相纸');
+        try{
+          const result=await service.contactRender(doc,input,variant,()=>this.contactValid(generation));
+          if(!this.contactValid(generation)){return;}
+          bitmap=await service.toPixel({rgba:result.rgba,width:result.width,height:result.height});
+          if(!this.contactValid(generation)){return;}
+          const tile:ContactTile={id:stock.id,bitmap:bitmap,width:result.width,height:result.height,paper:paper};
+          this.contactTiles=this.contactTiles.concat([tile]);bitmap=undefined;
+        }catch(e){if(this.contactValid(generation)){
+          const tile:ContactTile={id:stock.id,width:0,height:0,paper:paper,failure:String(e)};
+          this.contactTiles=this.contactTiles.concat([tile]);
+        }}finally{if(bitmap){await bitmap.release();}}
+      }
+    }catch(e){if(this.contactValid(generation)){
+      this.contactTiles=stocks.map((stock:Film):ContactTile=>({id:stock.id,width:0,height:0,paper:'',failure:String(e)}));
+    }}finally{if(this.contactValid(generation)){this.contactRunning=false;}}
+  }
+  private chooseContactStock():void{
+    this.contactDraft=this.contactIDs.slice();this.contactSearch='';this.contactChoosing=true;
+  }
+  private toggleContactDraft(id:string):void{
+    let draft=this.contactDraft.slice();
+    if(draft.includes(id)){draft=draft.filter((value:string)=>value!==id);}
+    else if(draft.length<6){draft.push(id);}
+    this.contactDraft=draft;
+  }
+  private confirmContactDraft():void{
+    this.contactChoosing=false;
+    if(JSON.stringify(this.contactDraft)===JSON.stringify(this.contactIDs)){return;}
+    this.contactIDs=this.contactDraft.slice();if(!this.contactIDs.includes(this.contactStaged)){this.contactStaged='';}
+    this.restartContact();
+  }
+  private async leaveContact(apply:boolean=false):Promise<void>{
+    if(!this.contactVisible||this.contactClosing){return;}
+    const base=this.contactBase,doc=this.contactDocument,stock=apply&&this.contactProof(this.contactStaged)?.bitmap!==undefined?
+      this.films.find((f:Film)=>f.id===this.contactStaged):undefined;
+    this.contactClosing=true;this.contactGeneration++;const service=this.studio;service?.cancel();
+    await this.contactTask;service?.releaseContactPreview();
+    if(!this.active){return;}
+    // Displayed maps belong to ArkUI; only unpublished stale maps above are
+    // manually released. Clear the temporary proof tiles after the task ends.
+    this.contactTiles=[];this.contactVisible=false;this.contactClosing=false;this.contactRunning=false;
+    this.contactDocument=undefined;this.contactBase=undefined;
+    if(stock&&this.foreground&&doc===this.document&&base!==undefined&&JSON.stringify(base)===JSON.stringify(this.recipe())){
+      this.contactInterrupted=false;this.contactPriorStatus='';this.chooseFilm(stock);
+    }else{this.resumeContactReturn();}
+  }
+  private resumeContactReturn():void{
+    if(!this.active||!this.foreground||this.contactVisible||this.contactClosing){return;}
+    if(this.contactInterrupted){this.contactInterrupted=false;this.schedule();}
+    else if(this.contactPriorStatus.length>0){this.status=this.contactPriorStatus;}
+    this.contactPriorStatus='';
   }
   private paperOptions(): SelectOption[] {
     let options: SelectOption[] = [{ value: '胶片原生匹配' }];
@@ -314,7 +430,7 @@ struct Index {
       f.name.toLowerCase().includes(q) || f.id.toLowerCase().includes(q) || String(f.iso).includes(q));
   }
   private schedule(): void {
-    if (!this.active || !this.document || !this.studio || this.exporting) { return; }
+    if (!this.active || !this.document || !this.studio || this.exporting || this.contactVisible || this.contactClosing) { return; }
     this.studio.cancel();
     if (this.debounce >= 0) { clearTimeout(this.debounce); }
     const token = ++this.revision;
@@ -570,6 +686,9 @@ struct Index {
         Text('胶片库').fontColor('#F4F0EA').fontSize(17).fontWeight(FontWeight.Medium)
         Blank()
         Text(this.filtered.length + ' STOCKS').fontSize(10).fontColor(this.accent).letterSpacing(1)
+        Button('试片').fontSize(12).height(44).fontColor(this.accent).backgroundColor('#35302B')
+          .enabled(this.canContact()&&!this.contactVisible&&!this.contactClosing).onClick(()=>this.beginContact())
+          .accessibilityText('真实胶片试片对比')
       }.width('100%')
       Row({ space: 8 }) {
         TextInput({ placeholder: '搜索胶片 / ISO', text: this.query }).fontSize(14)
@@ -791,9 +910,96 @@ struct Index {
       }.alignItems(HorizontalAlign.Start).padding(14).width('100%')
     }.width('100%').height('100%').scrollBar(BarState.Auto).backgroundColor(this.card).borderRadius(23).enabled(!this.exporting)
   }
-  onPageHide():void{this.foreground=false;this.nativeCameraVisible=false;}
-  onPageShow():void{this.foreground=true;if(!this.nativeCameraVisible&&!this.nativeCameraClosing){this.resumeNativeReturn();}}
-  onBackPress():boolean{if(this.nativeCameraVisible){this.nativeCameraVisible=false;return true;}return false;}
+  @Builder private ContactTileView(stock:Film){
+    Button({type:ButtonType.Normal,stateEffect:true}){
+      Column({space:5}){
+        Stack(){
+          if(this.contactProof(stock.id)?.bitmap!==undefined){
+            Image(this.contactProof(stock.id)?.bitmap as image.PixelMap).width('100%').height('100%').objectFit(ImageFit.Contain)
+              .accessibilityLevel('no')
+          }else if(this.contactProof(stock.id)?.failure){
+            Text(this.contactProof(stock.id)?.failure??'').fontSize(11).fontColor('#C6B7A8').maxLines(3).padding(6)
+          }else{
+            Column({space:6}){LoadingProgress().width(22).height(22).color(this.accent);Text('等待真实显影').fontSize(11).fontColor('#AAA49B')}
+          }
+        }.width('100%').layoutWeight(1).backgroundColor('#050505').borderRadius(10).clip(true)
+        Row({space:5}){
+          Text(stock.name).fontSize(13).fontWeight(FontWeight.Medium).fontColor('#F4F0EA').layoutWeight(1).maxLines(2)
+          if(this.contactStaged===stock.id){Text('✓').fontSize(16).fontColor(this.accent);}
+        }.width('100%')
+        Text(this.contactProof(stock.id)?.paper??(stock.group==='color_reversal'?'直接扫描':'真实印相')).fontSize(11).fontColor('#AAA49B').maxLines(2)
+        if(this.contactProof(stock.id)?.bitmap!==undefined){
+          Text(String(this.contactProof(stock.id)?.width)+' × '+String(this.contactProof(stock.id)?.height)+' · 真实试片').fontSize(10).fontColor('#AAA49B')
+        }
+      }.width('100%').height('100%').alignItems(HorizontalAlign.Start).padding(8)
+    }.height(this.viewportWidth>760?260:208).width('100%').borderRadius(16).backgroundColor('#24211E')
+      .border({width:this.contactStaged===stock.id?1.5:0,color:this.accent})
+      .enabled(!this.contactClosing&&this.contactProof(stock.id)?.bitmap!==undefined)
+      .accessibilityText(stock.name+(this.contactProof(stock.id)?.bitmap!==undefined?'，真实试片可选':'，等待真实试片')+(this.contactStaged===stock.id?'，已暂选':''))
+      .onClick(()=>{if(this.contactProof(stock.id)?.bitmap!==undefined){this.contactStaged=stock.id;}})
+  }
+  @Builder private ContactSheet(){
+    Column({space:10}){
+      Row({space:6}){
+        Column({space:3}){
+          Text('CONTACT / DARKROOM').fontSize(10).fontColor(this.accent).letterSpacing(2)
+          Text(this.contactChoosing?'选择胶片':'胶片试片台').fontSize(21).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Button(this.contactChoosing?'取消':'关闭').height(44).fontSize(13).backgroundColor('#35302B')
+          .enabled(!this.contactClosing).onClick(()=>{if(this.contactChoosing){this.contactChoosing=false;}else{this.leaveContact();}})
+      }.width('100%')
+      if(this.contactChoosing){
+        Text('已选 '+this.contactDraft.length+' / 6 · 确认组合后才渲染，原配方不变。').fontSize(12).fontColor('#AAA49B').width('100%')
+        TextInput({placeholder:'搜索胶片 / ISO',text:this.contactSearch}).height(44).backgroundColor('#2B2824').fontColor('#F4F0EA')
+          .onChange((text:string)=>{this.contactSearch=text;})
+        List({space:4}){
+          ForEach(this.contactChoices(),(stock:Film)=>{
+            ListItem(){
+              Button({type:ButtonType.Normal,stateEffect:true}){
+                Row(){Text(stock.name).fontSize(14).fontColor('#F4F0EA').layoutWeight(1).maxLines(2);
+                  Text(this.contactDraft.includes(stock.id)?'✓':'＋').fontColor(this.accent).fontSize(17)}.width('100%').padding(10)
+              }.width('100%').height(54).borderRadius(12).backgroundColor('#2B2824')
+                .enabled(this.contactDraft.includes(stock.id)||this.contactDraft.length<6)
+                .accessibilityText(stock.name+(this.contactDraft.includes(stock.id)?'，已选':'，添加')).onClick(()=>this.toggleContactDraft(stock.id))
+            }
+          },(stock:Film)=>stock.id)
+        }.layoutWeight(1).width('100%').cachedCount(5)
+        Button('确认组合').height(48).width('100%').backgroundColor(this.accent).fontColor('#211A13').onClick(()=>this.confirmContactDraft())
+      }else{
+        Column({space:6}){
+          Text('同一束光，不同的底片').fontSize(18).fontColor('#F4F0EA').fontWeight(FontWeight.Medium)
+          Text('当前胶片：'+(this.currentFilm()?.name??this.film)).fontSize(12).fontColor(this.accent)
+          Text((this.contactDocument?.raw?'RAW 原片':'SDR 照片')+' · 同一裁切、校准与影调 · '+(this.fast?'Fast':'Exact')+' 光谱显影。试片不含片边，颗粒细节以最终出片为准。')
+            .fontSize(12).fontColor('#AAA49B').width('100%')
+          Row({space:7}){
+            if(this.contactRunning){LoadingProgress().width(20).height(20).color(this.accent);}
+            Text('试片 '+this.contactTiles.length+' / '+this.contactIDs.length+' · '+this.contactTiles.filter((r:ContactTile)=>r.bitmap!==undefined).length+' 成功')
+              .fontSize(12).fontColor('#F4F0EA').layoutWeight(1)
+            Button('选胶片').height(44).fontSize(12).backgroundColor('#35302B').enabled(!this.contactClosing).onClick(()=>this.chooseContactStock())
+          }.width('100%')
+          if(this.contactIDs.length>0){Progress({value:this.contactTiles.length,total:this.contactIDs.length,type:ProgressType.Linear}).color(this.accent).width('100%')}
+        }.padding(12).width('100%').alignItems(HorizontalAlign.Start).backgroundColor(this.card).borderRadius(18)
+        if(this.contactIDs.length===0){
+          Column({space:8}){Text('还没有选择胶片').fontSize(16).fontColor('#AAA49B');Button('选择胶片').height(44).onClick(()=>this.chooseContactStock())}
+            .layoutWeight(1).justifyContent(FlexAlign.Center)
+        }else{
+          Grid(){ForEach(this.contactFilms(),(stock:Film)=>{GridItem(){this.ContactTileView(stock)}},(stock:Film)=>stock.id)}
+            .columnsTemplate(this.viewportWidth>900?'1fr 1fr 1fr':(this.viewportWidth>340?'1fr 1fr':'1fr'))
+            .columnsGap(10).rowsGap(10).layoutWeight(1).width('100%')
+        }
+        Row({space:10}){
+          Column({space:4}){Text(this.contactSelectedName()).fontSize(14).fontColor('#F4F0EA').maxLines(2);
+            Text('原编辑和工程未改变').fontSize(11).fontColor('#AAA49B')}.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Button('应用胶片').height(48).backgroundColor(this.accent).fontColor('#211A13')
+            .enabled(!this.contactClosing&&this.contactProof(this.contactStaged)?.bitmap!==undefined).onClick(()=>this.leaveContact(true))
+        }.padding(9).width('100%').backgroundColor(this.card).borderRadius(18)
+      }
+    }.width('100%').height('100%')
+  }
+  onPageHide():void{this.foreground=false;this.nativeCameraVisible=false;if(this.contactVisible){this.leaveContact();}}
+  onPageShow():void{this.foreground=true;if(!this.nativeCameraVisible&&!this.nativeCameraClosing){this.resumeNativeReturn();}this.resumeContactReturn();}
+  onBackPress():boolean{if(this.nativeCameraVisible){this.nativeCameraVisible=false;return true;}if(this.contactVisible){
+    if(this.contactChoosing){this.contactChoosing=false;}else{this.leaveContact();}return true;}return false;}
   private resumeNativeReturn():void{
     if(!this.active||!this.foreground||this.nativeCameraVisible||this.nativeCameraClosing){return;}
     if(this.nativeInterruptedWork){this.nativeInterruptedWork=false;this.schedule();}
@@ -822,6 +1028,8 @@ struct Index {
             this.nativeCameraVisible=false;
             if(this.active&&doc){this.nativeInterruptedWork=false;this.nativeReturnStatus='';this.nativeCaptureNote=note;this.status=note;this.open(4,'',doc);}
           }})
+      }else if(this.contactVisible){
+        this.ContactSheet()
       }else{
       Row({ space: 9 }) {
         Text('Argentroom').fontSize(this.viewportWidth > 620 ? 24 : 19).fontWeight(FontWeight.Medium).fontColor('#F4F0EA')
