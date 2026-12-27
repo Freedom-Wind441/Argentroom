@@ -235,6 +235,10 @@
     <!-- Diagnostics -->
     <string name="screen_diag_app_version">App: %1$s</string>
     <string name="screen_diag_privacy_note">Nothing is uploaded automatically. Reports include app/device version, redact paths, URIs and image metadata, and keep the last crash for at most 7 days. Copy or Share is always an explicit action.</string>
+    <string name="diag_camera_heading">Camera capabilities (read-only)</string>
+    <string name="diag_camera_note">Read public Camera2 RAW/JPEG and pixel-mode metadata without opening the camera. This does not prove a sensor can actually capture the advertised sizes. The report includes no photos, IDs or EXIF.</string>
+    <string name="diag_camera_read">Read camera capabilities</string>
+    <string name="diag_camera_loading">Reading camera capabilities…</string>
     <string name="screen_diag_last_crash">Last crash</string>
     <string name="screen_diag_no_crash">No crash recorded.</string>
     <string name="screen_diag_copy">Copy</string>

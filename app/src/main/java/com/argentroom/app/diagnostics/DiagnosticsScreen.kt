@@ -56,6 +56,8 @@ fun DiagnosticsScreen() {
     var engineCache by remember { mutableStateOf<String?>(null) }
     var device by remember { mutableStateOf<String?>(null) }
     var exits by remember { mutableStateOf<String?>(null) }
+    var camera by remember { mutableStateOf<String?>(null) }
+    var cameraLoading by remember { mutableStateOf(false) }
     var events by remember { mutableStateOf<String?>(null) }
     // Read the persisted crash off the main thread (file IO).
     LaunchedEffect(Unit) {
@@ -88,6 +90,25 @@ fun DiagnosticsScreen() {
         // --- 1.0.1: device and GPU ---
         SectionHeading(stringResource(R.string.diag_device_heading))
         device?.let { MonoBlock(it) }
+
+        SectionHeading(stringResource(R.string.diag_camera_heading))
+        Text(
+            stringResource(R.string.diag_camera_note), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(enabled = !cameraLoading, onClick = {
+            cameraLoading = true
+            scope.launch {
+                try {
+                    camera = withContext(dispatchers.io) {
+                        runCatching { CameraCapabilitySnapshot.text(ctx) }.getOrDefault("unavailable")
+                    }
+                } finally {
+                    cameraLoading = false
+                }
+            }
+        }) { Text(stringResource(if (cameraLoading) R.string.diag_camera_loading else R.string.diag_camera_read)) }
+        camera?.let { MonoBlock(it) }
 
         // --- 1.0.1: why earlier sessions ended (Android's own record) ---
         SectionHeading(stringResource(R.string.diag_exits_heading))

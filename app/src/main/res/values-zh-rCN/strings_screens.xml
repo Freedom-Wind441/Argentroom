@@ -181,6 +181,10 @@
     <string name="screen_settings_show_onboarding">重新显示入门引导</string>
     <string name="screen_diag_app_version">应用：%1$s</string>
     <string name="screen_diag_privacy_note">不会自动上传任何内容。报告包含应用/设备版本，并对路径、URI 和图像元数据进行脱敏；最近崩溃记录最多保留 7 天。复制或分享始终需要您主动操作。</string>
+    <string name="diag_camera_heading">相机硬件能力（只读）</string>
+    <string name="diag_camera_note">不启动相机，读取系统公开的 RAW/JPEG 像素模式与能力。声明的尺寸不代表设备实际拍摄成功，不包含相片、相机设备 ID 或 EXIF。</string>
+    <string name="diag_camera_read">读取相机能力</string>
+    <string name="diag_camera_loading">正在读取相机能力…</string>
     <string name="screen_diag_last_crash">最近崩溃</string>
     <string name="screen_diag_no_crash">未记录到崩溃。</string>
     <string name="screen_diag_copy">复制</string>

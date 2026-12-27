@@ -353,9 +353,11 @@ object Diagnostics {
         val exits = ExitHistory.read(context).ifBlank { "none recorded (Android 11+ only)" }
         val cache = engineCacheSection(engineCacheSnapshot())
         val memory = memorySection(memorySnapshot())
+        val camera = runCatching { CameraCapabilitySnapshot.text(context) }
+            .getOrDefault("--- static camera capabilities ---\nunavailable\n\n")
         val events = DiagLog.read(context, 600 * 1024).ifBlank { "empty" }
         return sanitizeForExport(
-            header + crash + "--- process exits recorded by Android ---\n$exits\n\n" + cache + memory +
+            header + crash + "--- process exits recorded by Android ---\n$exits\n\n" + cache + memory + camera +
                 "--- event log (this and earlier sessions) ---\n$events\n\n" +
                 "--- logcat (this session) ---\n" + captureLogcat(),
             MAX_REPORT_BYTES,
