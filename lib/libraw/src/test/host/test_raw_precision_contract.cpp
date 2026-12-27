@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <unistd.h>
+#include <pthread.h>
 
 namespace sfraw::test {
 using LibRawOpenAttemptObserver = void (*)(void*);
@@ -493,6 +494,63 @@ argentroom::DecodeResult decodeFromTemporaryFd(
   return result;
 }
 
+// Real iOS Swift executor crash used a 544 KiB stack, smaller than the
+// LibRaw 0.22.2 object (768544 bytes on the x86-64 host). Test all three
+// decoder entry paths on an even smaller real POSIX worker stack.
+void checkSmallStackDecode() {
+  const auto bytes = sfraw::hosttest::makePrecisionUncompressedDng({});
+  const auto baseline = argentroom::decodeFromBuffer(bytes.data(), bytes.size(), {});
+  check(baseline.ok, "small-stack fixture baseline", describe(baseline));
+  if (!baseline.ok) return;
+  struct Job {
+    const std::vector<std::uint8_t>* bytes;
+    std::uint64_t expected;
+    bool buffer = false, fd = false, mapped = false;
+  } job{&bytes, exactDigest(baseline)};
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) != 0) {
+    check(false, "small-stack pthread attributes"); return;
+  }
+  const int sized = pthread_attr_setstacksize(&attr, 512U * 1024U);
+  pthread_t worker{};
+  const int created = sized != 0 ? sized : pthread_create(&worker, &attr, +[](void* ptr) -> void* {
+    auto& j = *static_cast<Job*>(ptr);
+    try {
+      const auto& source = *j.bytes;
+      {
+        const auto r = argentroom::decodeFromBuffer(source.data(), source.size(), {});
+        j.buffer = r.ok && exactDigest(r) == j.expected;
+      }
+      {
+        const auto r = decodeFromTemporaryFd(source);
+        j.fd = r.ok && exactDigest(r) == j.expected;
+      }
+      FILE* in = std::tmpfile();
+      char path[] = "/tmp/sfraw-stack-XXXXXX";
+      const int scratch = ::mkstemp(path);
+      if (scratch >= 0) ::unlink(path);
+      if (in != nullptr && scratch >= 0 &&
+          std::fwrite(source.data(), 1U, source.size(), in) == source.size() &&
+          std::fflush(in) == 0 && std::fseek(in, 0L, SEEK_SET) == 0) {
+        argentroom::DecodeOptions options;
+        options.inputScratchFd = scratch;
+        const auto r = argentroom::decodeFromFd(::fileno(in), options);
+        j.mapped = r.ok && exactDigest(r) == j.expected;
+      }
+      if (in != nullptr) std::fclose(in);
+      if (scratch >= 0) ::close(scratch);
+    } catch (...) {}
+    return nullptr;
+  }, &job);
+  pthread_attr_destroy(&attr);
+  check(created == 0, "real 512KiB decoder worker created");
+  if (created != 0) return;
+  const int joined = pthread_join(worker, nullptr);
+  check(joined == 0 && job.buffer, "small-stack buffer pixel parity");
+  check(joined == 0 && job.fd, "small-stack FD pixel parity");
+  check(joined == 0 && job.mapped, "small-stack mapped FD pixel parity");
+}
+
 void checkHostilePreOpenMatrix(const std::vector<std::uint8_t>& bytes,
                                const std::string& label) {
   for (const bool throughFd : {false, true}) {
@@ -662,6 +720,7 @@ void checkPrecisionCase(std::uint16_t bits,
 }  // namespace
 
 int main() {
+  checkSmallStackDecode();
   for (const std::uint16_t bits : {8U, 10U, 12U, 14U, 16U}) {
     checkPrecisionCase(bits, sfraw::hosttest::TiffByteOrder::kLittleEndian);
     checkPrecisionCase(bits, sfraw::hosttest::TiffByteOrder::kBigEndian);
