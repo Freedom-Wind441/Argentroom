@@ -11,6 +11,9 @@ import android.graphics.Bitmap
 internal class OriginalPreview private constructor(
     val bitmap: Bitmap,
     private val identity: DecodedSourceCache.FrameIdentity,
+    private val referenceIdentity:DecodedSourceCache.FrameIdentity,
+    private val referenceDecode:GradeCache.DecodeKey,
+    val includesArtisticBalance:Boolean,
     private val region: CropBox,
     private val key: GradeCache.Key,
 ) {
@@ -38,17 +41,36 @@ internal class OriginalPreview private constructor(
             checkpoint: () -> Unit = {},
         ): OriginalPreview {
             checkpoint()
-            val box = beforeFrameBox(source.image, key.engineParams)
-            if (visible != null && visible.identity === source.identity && !source.identity.retired &&
-                !visible.bitmap.isRecycled && visible.region == box && visible.key.decode == key.decode
-            ) {
-                // Refresh the binding, not the pixels. The old and new wrapper deliberately
-                // share the Bitmap so a cancelled submission cannot retire the visible one.
-                return OriginalPreview(visible.bitmap, source.identity, box, key)
+            // The active render lease is still the proof identity used by
+            // the film/paper contact sheets. The comparison pixels, however,
+            // originate from the separately pinned neutral base when admitted.
+            val original=source.originalImage
+            val reference=source.originalIdentity
+            val box=beforeFrameBox(original,key.engineParams)
+            val exactDisplay=source.neutralDisplay?.takeIf{it.covers(box)}
+            val independent=reference!==source.identity||exactDisplay!=null
+            val normalized=key.decode.copy(creativeTemp=0f,creativeTint=0f,filmBalance="")
+            var referenceDecode=if(independent)normalized else key.decode
+            var includes=source.originalIncludesArtisticBalance&&exactDisplay==null
+            fun wrap(bitmap:Bitmap)=OriginalPreview(bitmap,source.identity,reference,
+                referenceDecode,includes,box,key)
+            fun canReuse()=visible!=null&&visible.referenceIdentity===reference&&!reference.retired&&
+                !visible.bitmap.isRecycled&&visible.region==box&&visible.referenceDecode==referenceDecode&&
+                visible.includesArtisticBalance==includes
+            if(canReuse())return wrap(checkNotNull(visible).bitmap)
+            if(exactDisplay!=null){
+                // A copied region has the same source pixels, orientation,
+                // color transform and exact engine crop as the full reference.
+                try{return disposeOnFailure(exactDisplay.copyFor(box,checkpoint),Bitmap::recycle){wrap(it)}}
+                catch(_:OutOfMemoryError){
+                    // Never present a differently adjusted image as original.
+                    includes=source.originalIncludesArtisticBalance;referenceDecode=key.decode
+                    if(canReuse())return wrap(checkNotNull(visible).bitmap)
+                }
             }
             return disposeOnFailure(
-                displayRegionBitmap(source.image, box, checkpoint), Bitmap::recycle,
-            ) { bitmap -> OriginalPreview(bitmap, source.identity, box, key) }
+                displayRegionBitmap(original,box,checkpoint),Bitmap::recycle,
+            ){wrap(it)}
         }
     }
 }

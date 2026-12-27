@@ -35,7 +35,19 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-private class PreviewSamplingChanged : CancellationException("RAW preview sampling changed")
+private class PreviewSamplingChanged : CancellationException("Decoded preview source changed")
+
+/** Match all bytes-producing inputs to the engine/grade key, not just
+ * RAW area sampling. The cache may have acquired a newer artistic value
+ * while a debounce/coroutine reached the loader; do not poison the older
+ * render's grade-cache key or its comparison reference.
+ */
+internal fun DecodedSourceCache.Request.matchesGradeDecode(k:GradeCache.DecodeKey):Boolean=
+    !authorizationRequired&&uri==k.uri&&kind==k.kind&&whiteBalance==k.whiteBalance&&
+    temperature==k.temperature&&tint==k.tint&&creativeTemp==k.creativeTemp&&creativeTint==k.creativeTint&&
+    filmBalance==k.filmBalance&&rotationDegrees==k.rotationDegrees&&maxEdge==k.maxEdge&&
+    hotPixels==k.hotPixels&&chromaNoise==k.chromaNoise&&straightenDegrees==k.straightenDegrees&&
+    jpegBaseOnly==k.jpegBaseOnly&&rawAreaPreview==k.rawAreaPreview
 
 /** On the UI thread, ensure an already finishing old kernel cannot publish
  * after the preference changed but before Compose launches the next revision. */
@@ -135,7 +147,7 @@ internal suspend fun CoroutineScope.runDraftPreviewPass(
     // mix one film's decode with another film's parameters on the render thread.
     val draftParams = key.engineParams.interactiveProof(draftEdge, editingHalation)
     val proxyRequest = cachedSourceDecodeRequest(sourceCache, key.decode.maxEdge)
-    if (proxyRequest.ticket.request.rawAreaPreview != key.decode.rawAreaPreview) return
+    if (!proxyRequest.ticket.request.matchesGradeDecode(key.decode)) return
     val proxyLease = sourceCache.acquire(
         proxyRequest.ticket,
     ) ?: return                      // proxy not cached yet — settle owns the decode
@@ -304,7 +316,7 @@ internal suspend fun CoroutineScope.runFinalPreviewPass(
                         var completionProbeHeld = false
                         try {
                             val submission = loadSourceCachedForPreview(cacheKey.decode.maxEdge).use { lease ->
-                                if (lease.rawAreaPreview != cacheKey.decode.rawAreaPreview) throw PreviewSamplingChanged()
+                                if (!lease.request.matchesGradeDecode(cacheKey.decode)) throw PreviewSamplingChanged()
                                 decoding = false
                                 // Compare/peek uses the same immutable source and engine crop
                                 // (#254). A look change should not rematrix the original.

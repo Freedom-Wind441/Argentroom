@@ -102,7 +102,10 @@ internal fun exportRefusesDecode(
 internal data class CachedSourceDecodeRequest(
     val decode: SourceDecodeRequest,
     val ticket: DecodedSourceCache.Ticket,
+    val neutralBase: NeutralProxyRequest? = null,
+    val neutralReferenceCrop:NeutralReferenceCrop?=null,
 )
+internal data class NeutralProxyRequest(val decode:SourceDecodeRequest,val ticket:DecodedSourceCache.Ticket)
 
 /**
  * The decode half of the #179 cache identity. Spelled out rather than taken from the request's
@@ -304,35 +307,7 @@ internal suspend fun decodeSourceRequest(
                     "${turnedW}x$turnedH -> ${rotated.width}x${rotated.height}",
             )
         }
-        val pixelCount = try {
-            Math.multiplyExact(rotated.width, rotated.height)
-        } catch (failure: ArithmeticException) {
-            throw IllegalArgumentException(
-                "decoded image dimensions overflow: ${rotated.width}x${rotated.height}",
-                failure,
-            )
-        }
-        rotated.acquireDataLease().use { lease ->
-            val data = lease.data
-            if (!CreativeWhiteBalance.isNeutral(request.creativeTemp, request.creativeTint)) {
-                CreativeWhiteBalance.applyInPlace(
-                    data,
-                    pixelCount,
-                    CreativeWhiteBalance.matrix(request.creativeTemp, request.creativeTint),
-                    isCancelled,
-                )
-            }
-            if (request.balanceToFilmStock &&
-                FilmStockBalance.isMeaningful(request.context, request.filmProfile)
-            ) {
-                CreativeWhiteBalance.applyInPlace(
-                    data,
-                    pixelCount,
-                    FilmStockBalance.matrix(request.context, request.filmProfile),
-                    isCancelled,
-                )
-            }
-        }
+        applySourceArtisticBalance(rotated,request,isCancelled)
         if (isCancelled()) throw CancellationException("source decode cancelled")
         val ingress = bitmapTimings?.let { " ${it.diagnostics()}" }.orEmpty()
         Diag.i("decode kind=${request.kind.name} ${rotated.width}x${rotated.height} maxEdge=$maxEdge$ingress")
@@ -350,6 +325,32 @@ internal suspend fun decodeSourceRequest(
     } catch (failure: Throwable) {
         ownedImage?.close()
         throw failure
+    }
+}
+
+/** Artistic input correction, separate from sensor WB/geometry. Export
+ * and the interactive disposable copy use this same exact order and math.
+ */
+internal fun applySourceArtisticBalance(image:LinearImage,request:SourceDecodeRequest,isCancelled:()->Boolean) {
+    val pixelCount = try {
+        Math.multiplyExact(image.width, image.height)
+    } catch (failure: ArithmeticException) {
+        throw IllegalArgumentException(
+            "decoded image dimensions overflow: ${image.width}x${image.height}",failure,
+        )
+    }
+    image.acquireDataLease().use { lease ->
+        val data = lease.data
+        if (!CreativeWhiteBalance.isNeutral(request.creativeTemp, request.creativeTint)) {
+            CreativeWhiteBalance.applyInPlace(
+                data,pixelCount,CreativeWhiteBalance.matrix(request.creativeTemp,request.creativeTint),isCancelled,
+            )
+        }
+        if (request.balanceToFilmStock && FilmStockBalance.isMeaningful(request.context, request.filmProfile)) {
+            CreativeWhiteBalance.applyInPlace(
+                data,pixelCount,FilmStockBalance.matrix(request.context,request.filmProfile),isCancelled,
+            )
+        }
     }
 }
 

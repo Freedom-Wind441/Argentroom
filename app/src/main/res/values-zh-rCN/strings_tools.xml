@@ -140,6 +140,15 @@
     <string name="tool_viewer_preview_desc" formatted="false">双指捏合或双击缩放，拖动平移。</string>
     <string name="tool_viewer_preview_desc_hold">双指捏合或双击缩放，拖动平移。长按看原图。</string>
     <string name="tool_viewer_original_desc">未编辑的原始照片。松开返回编辑后版本。</string>
+    <string name="tool_viewer_adjusted_canvas_desc">显影输入与成片画布</string>
+    <string name="tool_viewer_adjusted_compare_label">比较显影输入</string>
+    <string name="tool_viewer_adjusted_hold_label">长按查看显影输入</string>
+    <string name="tool_viewer_adjusted_basis_tag">显影输入 · WB</string>
+    <string name="tool_viewer_adjusted_basis_desc">显影输入含创意白平衡。当前预览未保留未调整的参考原图。松开返回显影照片。</string>
+    <string name="tool_viewer_adjusted_hold_desc">双指捏合或双击缩放，拖动平移。长按看包含创意白平衡的显影输入。</string>
+    <string name="tool_viewer_adjusted_compare_desc">含创意白平衡的显影输入与成片对比。拖动或点按可移动分隔线。</string>
+    <string name="tool_viewer_adjusted_compare_state">显影输入显示宽度为 %1$d%%</string>
+    <string name="tool_viewer_adjusted_show_before">仅显示显影输入</string>
     <string name="tool_viewer_zoom_state">缩放 %1$d%%</string>
     <string name="tool_viewer_zoom_percent">%1$d%%</string>
     <string name="tool_viewer_zoom_in">放大</string>

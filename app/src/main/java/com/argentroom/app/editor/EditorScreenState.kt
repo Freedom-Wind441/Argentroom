@@ -38,6 +38,7 @@ internal class EditorScreenState {
     // that the same buffer can be re-fed to the engine without a defensive copy.
     // EXPORT does NOT use this cache — it always decodes fresh at EXPORT_MAX_EDGE_PX.
     val sourceCache = DecodedSourceCache()
+    val creativePreviewBasis=CreativePreviewBasis()
 
     // Retained-result grade cache: grade-only edits (saturation/vibrance/gamut/
     // masks) re-grade the last settle render's pristine engine output in pure
@@ -147,6 +148,7 @@ internal class EditorScreenState {
         metadataEpoch.longValue++
         publicationGate.invalidate()
         sourceCache.invalidate()
+        creativePreviewBasis.invalidate()
         zoomSourceCache.invalidate()
         gradeCache.clear()
         previewDecodeFlight.invalidate()
@@ -179,6 +181,7 @@ internal class EditorScreenState {
         previewDecodeFlight.invalidate()
         zoomSourceCache.invalidate()
         sourceCache.invalidate()
+        creativePreviewBasis.invalidate()
     }
 }
 

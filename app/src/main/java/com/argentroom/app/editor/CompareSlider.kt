@@ -68,14 +68,15 @@ fun CompareSlider(
     after: Bitmap,
     modifier: Modifier = Modifier,
     showOriginal: Boolean = false,
+    beforeIncludesArtisticBalance:Boolean=false,
 ) {
     var split by remember { mutableFloatStateOf(0.5f) }
     val focus = remember(before) { ComparisonFocus() }
     val beforeImg = rememberLeasedImage(before) ?: return
     val afterImg = rememberLeasedImage(after) ?: return
     val resources = LocalResources.current
-    val compareDesc = stringResource(R.string.tool_viewer_compare_desc)
-    val showBefore = stringResource(R.string.tool_viewer_compare_show_before)
+    val compareDesc = stringResource(if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_compare_desc else R.string.tool_viewer_compare_desc)
+    val showBefore = stringResource(if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_show_before else R.string.tool_viewer_compare_show_before)
     val showAfter = stringResource(R.string.tool_viewer_compare_show_after)
     val splitHalf = stringResource(R.string.tool_viewer_compare_split_half)
 
@@ -94,13 +95,13 @@ fun CompareSlider(
 
     val controls = if (showOriginal) {
         // Holding the toolbar Compare key must not destroy a carefully positioned divider.
-        Modifier.semantics { contentDescription = resources.getString(R.string.sp_state_original) }
+        Modifier.semantics { contentDescription = resources.getString(if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_basis_desc else R.string.sp_state_original) }
     } else {
         Modifier
             .semantics(mergeDescendants = true) {
                 contentDescription = compareDesc
                 stateDescription = resources.getString(
-                    R.string.tool_viewer_compare_state, (split * 100f).roundToInt(),
+                    if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_compare_state else R.string.tool_viewer_compare_state, (split * 100f).roundToInt(),
                 )
                 progressBarRangeInfo = ProgressBarRangeInfo(split, 0f..1f)
                 setProgress { move(it) }
@@ -148,12 +149,14 @@ fun CompareSlider(
             )
             if (!showOriginal) {
                 CompareHandle(focus) { split }
-                CompareTag(stringResource(R.string.tool_viewer_before_tag), before = true) { split }
+                CompareTag(stringResource(if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_basis_tag else R.string.tool_viewer_before_tag), before = true) { split }
                 CompareTag(stringResource(R.string.tool_viewer_after_tag), before = false) { split }
+            }else if(beforeIncludesArtisticBalance){
+                CompareTag(stringResource(R.string.tool_viewer_adjusted_basis_tag),before=true){1f}
             }
         }
         if (!showOriginal) {
-            CompareDetail(beforeImg, afterImg, focus, { split }, Modifier.matchParentSize())
+            CompareDetail(beforeImg, afterImg, focus, { split }, Modifier.matchParentSize(),beforeIncludesArtisticBalance)
         }
     }
 }

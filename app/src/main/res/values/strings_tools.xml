@@ -235,6 +235,15 @@
     <string name="tool_viewer_preview_desc_hold">Pinch or double-tap to zoom. Drag to pan. Hold to see the original.</string>
     <!-- Spoken while the press-and-hold before/after peek is showing. -->
     <string name="tool_viewer_original_desc">Original photo, before any edits. Release to return to the edited version.</string>
+    <string name="tool_viewer_adjusted_canvas_desc">Development input and developed photo</string>
+    <string name="tool_viewer_adjusted_compare_label">Compare development input</string>
+    <string name="tool_viewer_adjusted_hold_label">Hold to view development input</string>
+    <string name="tool_viewer_adjusted_basis_tag">INPUT · WB</string>
+    <string name="tool_viewer_adjusted_basis_desc">Development input with creative white balance. The unadjusted reference is not retained for this preview. Release to return to the developed photo.</string>
+    <string name="tool_viewer_adjusted_hold_desc">Pinch or double-tap to zoom. Drag to pan. Hold to see the input with creative white balance.</string>
+    <string name="tool_viewer_adjusted_compare_desc">Development input including creative white balance, compared with the developed photo. Drag or tap to move the divider.</string>
+    <string name="tool_viewer_adjusted_compare_state">Input shown across %1$d%% of the width</string>
+    <string name="tool_viewer_adjusted_show_before">Show development input only</string>
     <string name="tool_viewer_zoom_state">Zoom %1$d%%</string>
     <string name="tool_viewer_zoom_percent">%1$d%%</string>
     <string name="tool_viewer_zoom_in">Zoom in</string>

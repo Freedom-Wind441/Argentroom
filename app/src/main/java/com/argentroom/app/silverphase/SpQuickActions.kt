@@ -37,6 +37,7 @@ internal class SpQuickActions(
     val onHistory: (() -> Unit)?,
     val onCompare: () -> Unit,
     val onPeekOriginal: (Boolean) -> Unit,
+    val beforeIncludesArtisticBalance:Boolean=false,
 )
 
 /** Compare always wins if space is tight. The complete menu is still available at every width. */
@@ -91,12 +92,12 @@ internal fun SpQuickActionStrip(actions: SpQuickActions, slots: Int) {
                 )
             }
         }
-        val compare = spS(R.string.sp_compare_original)
+        val compare = spS(if(actions.beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_compare_label else R.string.sp_compare_original)
         HoldIconButton(
             onClick = actions.onCompare,
             onHoldStart = { actions.onPeekOriginal(true) },
             onHoldEnd = { actions.onPeekOriginal(false) },
-            holdLabel = spS(R.string.studio_hold_original),
+            holdLabel = spS(if(actions.beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_hold_label else R.string.studio_hold_original),
             enabled = actions.compareEnabled,
             modifier = Modifier.size(size).helpSpot(help, HelpSpot.COMPARE).semantics {
                 contentDescription = compare

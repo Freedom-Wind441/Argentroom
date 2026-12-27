@@ -1011,6 +1011,7 @@ internal fun EditorScreen(
         sourceKindState = sourceKindState,
         rotationState = rotationState,
         sourceCache = sourceCache,
+        creativePreviewBasis=screen.creativePreviewBasis,
         zoomSourceCache = zoomSourceCache,
         previewDecodeFlight = previewDecodeFlight,
         zoomDecodeFlight = zoomDecodeFlight,
@@ -1309,6 +1310,7 @@ internal fun EditorScreen(
             preview = preview,
             placeholder = openPlaceholder,
             before = beforePreview,
+            beforeIncludesArtisticBalance=screen.beforePreviewState.value?.includesArtisticBalance==true,
             busy = previewBusy,
             decoding = decoding,
             exporting = exportInFlight,
@@ -1612,11 +1614,13 @@ internal fun EditorScreen(
     // slot only; reading its ticks here would invalidate the entire editor (#270).
     val spStatusText = when {
         exportInFlight -> null
-        comparison.peek -> stringResource(R.string.sp_state_original)
+        comparison.peek -> stringResource(if(screen.beforePreviewState.value?.includesArtisticBalance==true)
+            R.string.tool_viewer_adjusted_basis_tag else R.string.sp_state_original)
         decoding -> stringResource(R.string.sp_state_reading)
         previewBusy -> stringResource(R.string.sp_state_processing)
         renderErr != null -> stringResource(R.string.sp_state_failed)
-        comparison.split -> stringResource(R.string.sp_compare_original)
+        comparison.split -> stringResource(if(screen.beforePreviewState.value?.includesArtisticBalance==true)
+            R.string.tool_viewer_adjusted_basis_tag else R.string.sp_compare_original)
         preview != null -> stringResource(R.string.sp_state_preview)
         else -> null
     }
@@ -1663,6 +1667,7 @@ internal fun EditorScreen(
                 canUndo = canUndo, canRedo = canRedo, compareEnabled = comparison.enabled,
                 comparing = comparison.split, onUndo = ::doUndo, onRedo = ::doRedo,
                 onHistory = showHistory.takeIf { hasHistory }, onCompare = compareAction, onPeekOriginal = peekAction,
+                beforeIncludesArtisticBalance=screen.beforePreviewState.value?.includesArtisticBalance==true,
             ),
             onStage = { st -> spMaterials = null; spToolsOpen = false; spToolName = null; spStageId = st.id },
             onClosePanel = { spMaterials = null; spStageId = null },
@@ -1727,7 +1732,7 @@ internal fun EditorScreen(
                     com.argentroom.app.silverphase.SpMenuItem(spS(R.string.sp_zoom_to_fit), hasPhoto && !ownCanvas, divider = true) {
                         viewerVm.requestZoom(ViewerZoom.FIT)
                     },
-                    com.argentroom.app.silverphase.SpMenuItem(spS(R.string.sp_compare_original), comparison.enabled, checked = comparison.split) {
+                    com.argentroom.app.silverphase.SpMenuItem(spS(if(screen.beforePreviewState.value?.includesArtisticBalance==true)R.string.tool_viewer_adjusted_compare_label else R.string.sp_compare_original), comparison.enabled, checked = comparison.split) {
                         compareAction()
                     },
                     com.argentroom.app.silverphase.SpMenuItem(spS(R.string.sp_histogram), hasPhoto && !ownCanvas, checked = viewerUi.histogram && !ownCanvas) {
@@ -1959,6 +1964,7 @@ internal fun EditorScreen(
                 // clipping overlay, so those toggles rest while either shows.
                 compare = comparison.split,
                 compareEnabled = comparison.enabled,
+                beforeIncludesArtisticBalance=screen.beforePreviewState.value?.includesArtisticBalance==true,
                 viewTogglesEnabled = (preview != null || gpuProxy != null) && !ownCanvas,
                 histogram = viewerUi.histogram && !ownCanvas,
                 clipWarnings = viewerUi.clipWarnings && !ownCanvas,

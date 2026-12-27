@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -99,6 +100,7 @@ internal fun PreviewRegion(
     strip: FolderStripModel? = null,
     /** Single timer for the image itself; null keeps the tablet's native detector. */
     onPhonePeek: ((Boolean) -> Unit)? = null,
+    beforeIncludesArtisticBalance:Boolean=false,
 ) {
     // A retained request must not hide the GPU fit proxy, strip or swipe until
     // the actual registered split can take over the photo.
@@ -108,8 +110,8 @@ internal fun PreviewRegion(
     val previewDesc = when {
         preview == null && placeholder != null -> stringResource(R.string.sp_state_preview)
         preview == null -> stringResource(R.string.editor_preview_desc_empty)
-        peeking -> stringResource(R.string.tool_viewer_original_desc)
-        splitVisible -> stringResource(R.string.editor_preview_desc_compare)
+        peeking -> stringResource(if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_basis_desc else R.string.tool_viewer_original_desc)
+        splitVisible -> stringResource(if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_canvas_desc else R.string.editor_preview_desc_compare)
         else -> stringResource(R.string.editor_preview_desc_film)
     }
     val previewActions = if (preview != null && !splitVisible) {
@@ -366,7 +368,7 @@ internal fun PreviewRegion(
                 // Keep the slider mounted through a hold so the user's split position
                 // survives a momentary original peek. No new render or zoom hand-off.
                 bmp != null && splitVisible && before != null ->
-                    CompareSlider(before = before, after = bmp, showOriginal = peeking)
+                    CompareSlider(before = before, after = bmp, showOriginal = peeking,beforeIncludesArtisticBalance=beforeIncludesArtisticBalance)
                 bmp != null -> ZoomableImage(
                     bitmap = bmp,
                     // Clipping warnings: the GPU surface steps aside while they show
@@ -386,6 +388,7 @@ internal fun PreviewRegion(
                     // surface, so the hold here is free for a momentary comparison.
                     peek = before,
                     forcePeek = peeking,
+                    peekIncludesArtisticBalance=beforeIncludesArtisticBalance,
                     localHold = !ownHold,
                     // One visible comparison state should mean one TalkBack
                     // announcement, not identical parent and child nodes.
@@ -406,6 +409,14 @@ internal fun PreviewRegion(
 
             // The optional histogram samples the same leased preview off-main. Arrange
             // the status around it, not through it; keep the fitted image unchanged.
+            if(gpuActive&&peeking&&beforeIncludesArtisticBalance){
+                Text(stringResource(R.string.tool_viewer_adjusted_basis_tag),
+                    color=com.argentroom.app.ui.SpektraBrand.onCanvas,
+                    style=MaterialTheme.typography.labelSmall,
+                    modifier=Modifier.align(Alignment.TopStart).padding(12.dp).clearAndSetSemantics {}
+                        .background(com.argentroom.app.ui.SpektraBrand.scrim.copy(alpha=.76f),RoundedCornerShape(7.dp))
+                        .padding(horizontal=8.dp,vertical=4.dp))
+            }
             PreviewInstruments(
                 histogram = bmp?.takeIf { showHistogram },
                 exporting = exporting,

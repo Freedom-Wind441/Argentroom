@@ -80,6 +80,7 @@ class CompareDetailUiTest {
     private val before by lazy { plate(true) }
     private var after by mutableStateOf<Bitmap?>(null)
     private var peek by mutableStateOf(false)
+    private var adjusted by mutableStateOf(false)
     private var visible by mutableStateOf(true)
 
     private fun mount(font: Float = 1f, rtl: Boolean = false, reduce: Boolean = true) {
@@ -93,7 +94,7 @@ class CompareDetailUiTest {
                     LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
                 ) {
                     Box(Modifier.fillMaxSize().testTag("screen")) {
-                        if (visible) CompareSlider(before, after!!, showOriginal = peek)
+                        if (visible) CompareSlider(before, after!!, showOriginal = peek,beforeIncludesArtisticBalance=adjusted)
                     }
                 }
             }
@@ -131,6 +132,23 @@ class CompareDetailUiTest {
         position(25, 80)
         zoom(2).assertIsSelected()
         pairedColors(Color.Green, Color.Yellow)
+    }
+
+    @Test fun honestAdjustedInputKeepsTheWipeAndActualHoldSemantics(){
+        mount()
+        slider().performSemanticsAction(SemanticsActions.SetProgress){assertTrue(it(.23f))}
+        compose.runOnIdle{adjusted=true}
+        slider().assertDoesNotExist()
+        val adjustedSlider=action(R.string.tool_viewer_adjusted_compare_desc).assertIsDisplayed()
+        assertEquals(.23f,adjustedSlider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current,.001f)
+        compose.runOnIdle{peek=true}
+        action(R.string.tool_viewer_adjusted_basis_desc).assertIsDisplayed()
+        action(R.string.sp_state_original).assertDoesNotExist()
+        compose.runOnIdle{peek=false}
+        assertEquals(.23f,adjustedSlider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current,.001f)
+        compose.runOnIdle{adjusted=false}
+        slider().assertIsDisplayed()
+        assertEquals(.23f,slider().fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current,.001f)
     }
 
     @Test fun lowerLeftPixelIsNotCoveredByEitherCloseUpCaption() {

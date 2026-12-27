@@ -67,6 +67,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -299,6 +300,7 @@ fun ZoomableImage(
     // The containing editor already announces its stable comparison canvas.
     // Standalone viewers retain their own image announcement.
     announceImage: Boolean = true,
+    peekIncludesArtisticBalance:Boolean=false,
 ) {
     var scale by remember { mutableFloatStateOf(initialScale) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -486,9 +488,9 @@ fun ZoomableImage(
         Image(
             bitmap = if (peekShown && peekImage != null) peekImage else image,
             contentDescription = if (!announceImage) null else if (peekShown && peekImage != null) {
-                stringResource(R.string.tool_viewer_original_desc)
+                stringResource(if(peekIncludesArtisticBalance)R.string.tool_viewer_adjusted_basis_desc else R.string.tool_viewer_original_desc)
             } else if (peekImage != null) {
-                stringResource(R.string.tool_viewer_preview_desc_hold)
+                stringResource(if(peekIncludesArtisticBalance)R.string.tool_viewer_adjusted_hold_desc else R.string.tool_viewer_preview_desc_hold)
             } else {
                 stringResource(R.string.tool_viewer_preview_desc)
             },
@@ -568,6 +570,13 @@ fun ZoomableImage(
             )
         }
 
+        if(peekShown&&peekImage!=null&&peekIncludesArtisticBalance){
+            Text(stringResource(R.string.tool_viewer_adjusted_basis_tag),
+                color=SpektraBrand.onCanvas,style=MaterialTheme.typography.labelSmall,
+                modifier=Modifier.align(Alignment.TopStart).padding(12.dp).clearAndSetSemantics {}
+                    .background(SpektraBrand.scrim.copy(alpha=.76f),RoundedCornerShape(7.dp))
+                    .padding(horizontal=8.dp,vertical=4.dp))
+        }
         // Zoom is pinch and double-tap only: the "+", "−" and "Fit" buttons were removed
         // (they covered the photo and repeated the gestures). While zoomed, a small "%"
         // readout stays at the right edge so the zoom level is still visible.

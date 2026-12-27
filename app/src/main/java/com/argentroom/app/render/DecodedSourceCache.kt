@@ -84,10 +84,14 @@ internal class SingleFlight<T> {
     private var key: Any? = null
     private var inflight: Deferred<Result<T>>? = null
 
-    suspend fun run(key: Any, scope: CoroutineScope, block: suspend () -> T): T {
+    suspend fun run(key: Any, scope: CoroutineScope, authorized:()->Boolean={true},block: suspend () -> T): T {
         var superseded: Deferred<Result<T>>? = null
         var created: Deferred<Result<T>>? = null
         val deferred = synchronized(lock) {
+            // The snapshot authority is checked before cancelling/replacing
+            // any flight. A late coroutine from an old request cannot cancel
+            // work already admitted under the newer generation.
+            if(!authorized())throw CancellationException("single-flight authority superseded")
             val cur = inflight
             if (this.key == key && cur != null && cur.isActive) {
                 cur
@@ -212,8 +216,9 @@ internal class DecodedSourceCache(
         val whiteBalance: WhiteBalance,
         val temperature: Float,
         val tint: Float,
-        // Creative WB is baked into the decoded buffer by loadSource (a pre-engine CAT), so it is a
-        // decode-affecting input and belongs in the key — a change re-decodes, like raw temp/tint.
+        // Artistic WB still changes the active render input. The neutral
+        // fit proxy may be reused, but the active cache key must distinguish
+        // every Bradford transform and never hand a stale matrix to render.
         val creativeTemp: Float,
         val creativeTint: Float,
         // "Balance to film stock" (85-filter) is likewise baked into the decoded buffer and depends on
@@ -252,9 +257,20 @@ internal class DecodedSourceCache(
         val request: Request,
         val image: LinearImage,
         private val constructionHooks: DecodedSourceCacheConstructionHooks,
+        // When present, a separately-owned immutable neutral proxy. Held
+        // only by this entry; never by an already-published display Bitmap.
+        private val original:Lease? = null,
+        private val neutralDisplay:NeutralDisplayReference?=null,
     ) {
         private var leases = 0
         val identity = FrameIdentity()
+        private val originalImage get()=original?.image?:image
+        private val originalIdentity get()=original?.identity?:identity
+        private val creativeReference get()=original==null&&
+            (!CreativeWhiteBalance.isNeutral(request.creativeTemp,request.creativeTint)||request.filmBalance.isNotEmpty())
+        private fun closeResources(){
+            try{image.close()}finally{try{original?.close()}finally{neutralDisplay?.close()}}
+        }
 
         @Synchronized
         fun acquire(): Lease? {
@@ -262,7 +278,7 @@ internal class DecodedSourceCache(
             leases++
             return try {
                 constructionHooks.beforeLeaseConstruction()
-                Lease(image, identity, request.rawAreaPreview, ::release)
+                Lease(image, identity, request,request.rawAreaPreview, originalImage,originalIdentity,creativeReference,neutralDisplay,::release)
             } catch (failure: Throwable) {
                 // Lease construction owns the increment. Roll it back before the exception can
                 // escape, otherwise retirement permanently believes a phantom reader is active.
@@ -275,14 +291,14 @@ internal class DecodedSourceCache(
         fun retire() {
             if (identity.retired) return
             identity.retire()
-            if (leases == 0) image.close()
+            if (leases == 0) closeResources()
         }
 
         @Synchronized
         private fun release() {
             check(leases > 0) { "decoded-source lease underflow" }
             leases--
-            if (identity.retired && leases == 0) image.close()
+            if (identity.retired && leases == 0) closeResources()
         }
     }
 
@@ -290,7 +306,13 @@ internal class DecodedSourceCache(
     class Lease internal constructor(
         val image: LinearImage,
         internal val identity: FrameIdentity,
+        internal val request:Request,
         internal val rawAreaPreview: Boolean,
+        internal val originalImage:LinearImage,
+        internal val originalIdentity:FrameIdentity,
+        /** Honest fallback for large/denied optional neutral reference. */
+        internal val originalIncludesArtisticBalance:Boolean,
+        internal val neutralDisplay:NeutralDisplayReference?,
         private val release: () -> Unit,
     ) : AutoCloseable {
         private val closed = AtomicBoolean(false)
@@ -360,9 +382,18 @@ internal class DecodedSourceCache(
      * Consume [img], publishing it only while [ticket] remains current. Stale detached results are
      * closed here and can never evict a newer cache entry.
      */
-    fun publish(ticket: Ticket, img: LinearImage): Boolean {
+    fun publish(ticket: Ticket, img: LinearImage, original:Lease?=null,neutralDisplay:NeutralDisplayReference?=null): Boolean {
         var accepted = false
+        var transferredOriginal=false
         val previous = try {
+            require(original==null||neutralDisplay==null){"ambiguous neutral reference"}
+            if(neutralDisplay!=null)require(neutralDisplay.width==img.width&&neutralDisplay.height==img.height&&
+                neutralDisplay.colorSpace==img.colorSpace){"incompatible display reference"}
+            if(original!=null)require(original.request==ticket.request.copy(creativeTemp=0f,creativeTint=0f,filmBalance="")&&
+                !original.originalIncludesArtisticBalance&&
+                original.originalIdentity===original.identity&&original.image.width==img.width&&
+                original.image.height==img.height&&original.image.colorSpace==img.colorSpace&&
+                original.rawAreaPreview==ticket.request.rawAreaPreview){"incompatible neutral reference"}
             synchronized(this) {
                 if (ticket.generation != generation || ticket.request != requested) {
                     null
@@ -372,22 +403,34 @@ internal class DecodedSourceCache(
                         // Entry construction is the ownership-transfer point for img. If it fails,
                         // the catch below closes the still-unowned incoming image exactly once.
                         constructionHooks.beforeEntryConstruction()
-                        entry = Entry(ticket.request, img, constructionHooks)
+                        entry = Entry(ticket.request, img, constructionHooks,original,neutralDisplay)
+                        transferredOriginal=true
                     }
                     accepted = true
                     if (current?.image !== img) current else null
                 }
             }
         } catch (failure: Throwable) {
-            img.close()
+            try{img.close()}finally{try{original?.close()}finally{neutralDisplay?.close()}}
             throw failure
         }
         if (accepted) {
+            if(!transferredOriginal)try{original?.close()}finally{neutralDisplay?.close()}
             previous?.retire()
         } else {
-            img.close()
+            try{img.close()}finally{try{original?.close()}finally{neutralDisplay?.close()}}
         }
         return accepted
+    }
+
+    /** Clear only this still-current optional base; an old failed waiter may
+     * not invalidate a newer RAW calibration/source generation. */
+    fun invalidateIfCurrent(ticket:Ticket):Boolean{
+        val previous=synchronized(this){
+            if(ticket.generation!=generation||ticket.request!=requested)return false
+            generation++;requested=null;entry.also{entry=null}
+        }
+        previous?.retire();return true
     }
 
     /** Drop the cached entry (e.g. on teardown), releasing its buffer. */

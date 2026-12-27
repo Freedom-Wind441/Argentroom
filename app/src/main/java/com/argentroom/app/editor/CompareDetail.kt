@@ -103,6 +103,7 @@ internal fun CompareDetail(
     focus: ComparisonFocus,
     split: () -> Float,
     modifier: Modifier,
+    beforeIncludesArtisticBalance:Boolean=false,
 ) {
     SubcomposeLayout(modifier) { constraints ->
         val width = constraints.maxWidth
@@ -119,7 +120,7 @@ internal fun CompareDetail(
                     focus.available = true
                     onDispose { focus.available = false }
                 }
-                ComparisonStrip(before, after, focus, split, width)
+                ComparisonStrip(before, after, focus, split, width,beforeIncludesArtisticBalance)
             }.single().measure(Constraints.fixed(room.width, room.height))
             layout(width, height) { detail.place(room.left, room.top) }
         }
@@ -133,6 +134,7 @@ private fun ComparisonStrip(
     focus: ComparisonFocus,
     split: () -> Float,
     displayWidth: Int,
+    beforeIncludesArtisticBalance:Boolean,
 ) {
     val reduce = LocalSpReduceMotion.current
     val open = focus.expanded
@@ -193,7 +195,7 @@ private fun ComparisonStrip(
             for (index in 0..1) {
                 val original = (index == 0) != rtl
                 val image = if (original) before else after
-                val caption = if (original) R.string.tool_viewer_before_tag else R.string.tool_viewer_after_tag
+                val caption = if (original) {if(beforeIncludesArtisticBalance)R.string.tool_viewer_adjusted_basis_tag else R.string.tool_viewer_before_tag} else R.string.tool_viewer_after_tag
                 DetailPlate(image, caption, displayWidth, split, focus, cell) { zoom.value }
             }
         }

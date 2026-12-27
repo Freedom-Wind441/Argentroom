@@ -249,6 +249,7 @@ class SpEditorChromeUiTest {
         val after = Bitmap.createBitmap(160, 100, Bitmap.Config.ARGB_8888)
         val events = mutableListOf<String>()
         var held by mutableStateOf(false)
+        var adjusted by mutableStateOf(false)
         var locked by mutableStateOf(false)
         var shown by mutableStateOf(after)
         var rendering by mutableStateOf(false)
@@ -266,7 +267,7 @@ class SpEditorChromeUiTest {
                             onPointPicked = { _, _ -> events += "tap" },
                             onOpenMagnifier = { events += "magnifier" }, renderKey = revision,
                             roiOverlay = null, onRoiSettled = { events += "roi" }, onRoiCleared = {},
-                            peekOriginal = held, onPhonePeek = { held = it; events += if (it) "down" else "up" },
+                            peekOriginal = held,beforeIncludesArtisticBalance=adjusted, onPhonePeek = { held = it; events += if (it) "down" else "up" },
                         )
                     }
                 }
@@ -288,6 +289,11 @@ class SpEditorChromeUiTest {
             assertTrue(held)
         }
         compose.mainClock.advanceTimeBy(700)
+        action(R.string.tool_viewer_original_desc).assertIsDisplayed()
+        compose.runOnIdle { adjusted=true;revision++ }
+        action(R.string.tool_viewer_adjusted_basis_desc).assertIsDisplayed()
+        action(R.string.tool_viewer_original_desc).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(held);assertEquals(listOf("down"),events);adjusted=false }
         action(R.string.tool_viewer_original_desc).assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(listOf("down"), events)
