@@ -45,6 +45,8 @@ export interface RenderResult {
   linearizedMaximum:number;
   proxy: boolean;
   histogram?: DisplayHistogram;
+  outputExternal: boolean;
+  referenceExternal: boolean;
 }
 export const configure: (assetDir: string) => boolean;
 export const cancel: () => void;

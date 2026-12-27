@@ -9,6 +9,9 @@
 #include "ARBridge.h"
 #include <algorithm>
 #include <atomic>
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+#include <chrono>
+#endif
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -218,12 +221,65 @@ void setHistogram(napi_env e,napi_value o,const ARDisplayHistogram& h){
     setInt(e,out,"nearWhite",h.near_white);setInt(e,out,"anyHighChannel",h.any_high_channel);
     AR_NAPI(napi_set_named_property(e,o,"histogram",out));
 }
-void setBytes(napi_env e,napi_value o,const char*k,const ARImage& image){
-    napi_value b;void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,image.byte_count,&dst,&b));
+// The generated RGBA plane is already an independent malloc-owned ARImage.
+// Official HarmonyOS N-API supports external ArrayBuffer ownership, while
+// the subsequent createPixelMap API copies the data into its own storage.
+// Do not perform a second full image memcpy on the UI/event-loop thread.
+// A runtime that cannot create external buffers retains the old copy path.
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+std::atomic<uint64_t> liveExternalBytes{0},finalizedExternalBytes{0};
+#endif
+struct ExternalPlane{
+    size_t bytes;
+};
+void releaseExternalPlane(napi_env,void* data,void* hint){
+    auto owner=std::unique_ptr<ExternalPlane>(static_cast<ExternalPlane*>(hint));
+    std::free(data);
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+    liveExternalBytes.fetch_sub(owner->bytes);
+    finalizedExternalBytes.fetch_add(owner->bytes);
+#endif
+}
+bool setBytes(napi_env e,napi_value o,const char*k,ARImage& image){
+    napi_value b=nullptr;
+#ifndef AR_NAPI_FORCE_COPY_OUTPUT
+    if(image.byte_count && image.rgba){
+        auto owner=std::make_unique<ExternalPlane>();owner->bytes=image.byte_count;
+        const napi_status status=napi_create_external_arraybuffer(e,image.rgba,image.byte_count,
+                                      releaseExternalPlane,owner.get(),&b);
+        if(status==napi_ok){
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+            liveExternalBytes.fetch_add(owner->bytes);
+#endif
+            owner.release();
+            // Transfer only after a real successful creation. From now on
+            // Task cannot free the buffer, even if JS property publication
+            // throws. The ArrayBuffer finalizer owns it exactly once.
+            image.rgba=nullptr;image.byte_count=0;
+            AR_NAPI(napi_set_named_property(e,o,k,b));
+            return true;
+        }
+        bool pending=false;
+        AR_NAPI(napi_is_exception_pending(e,&pending));
+        if(pending)throw std::runtime_error("external ArrayBuffer allocation failed");
+        // No JavaScript owner was created and no pointer was transferred.
+    }
+#endif
+    void* dst=nullptr;AR_NAPI(napi_create_arraybuffer(e,image.byte_count,&dst,&b));
     if(image.byte_count)std::memcpy(dst,image.rgba,image.byte_count);
     AR_NAPI(napi_set_named_property(e,o,k,b));
+    return false;
 }
 void reject(napi_env e,napi_deferred d,const char* message){
+    // A failed N-API allocation may already have raised a JS exception.
+    // Deliver it to the awaiting promise instead of attempting further
+    // allocations with a pending exception that could leave it unresolved.
+    bool pending=false;
+    napi_value exception=nullptr;
+    if(napi_is_exception_pending(e,&pending)==napi_ok&&pending&&
+       napi_get_and_clear_last_exception(e,&exception)==napi_ok&&exception){
+        (void)napi_reject_deferred(e,d,exception);return;
+    }
     napi_value msg,error;
     if(napi_create_string_utf8(e,message,NAPI_AUTO_LENGTH,&msg)==napi_ok&&
        napi_create_error(e,nullptr,msg,&error)==napi_ok)(void)napi_reject_deferred(e,d,error);
@@ -238,7 +294,18 @@ void complete(napi_env e,napi_status status,void* data){
         if(status!=napi_ok||!t->success)reject(e,t->deferred,t->error.empty()?"render cancelled or failed":t->error.c_str());
         else{
             napi_value result;AR_NAPI(napi_create_object(e,&result));
-            setBytes(e,result,"rgba",t->output);setBytes(e,result,"reference",t->reference);
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+            const auto handoffStart=std::chrono::steady_clock::now();
+#endif
+            const bool outExternal=setBytes(e,result,"rgba",t->output);
+            const bool refExternal=setBytes(e,result,"reference",t->reference);
+            setBool(e,result,"outputExternal",outExternal);setBool(e,result,"referenceExternal",refExternal);
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+            napi_value us;
+            AR_NAPI(napi_create_double(e,std::chrono::duration<double,std::micro>(
+                std::chrono::steady_clock::now()-handoffStart).count(),&us));
+            AR_NAPI(napi_set_named_property(e,result,"handoffMicroseconds",us));
+#endif
             setInt(e,result,"width",t->output.width);setInt(e,result,"height",t->output.height);
             setInt(e,result,"refWidth",t->reference.width);setInt(e,result,"refHeight",t->reference.height);
             setInt(e,result,"referenceEncoding",t->raw?0:t->encoding);
@@ -409,6 +476,17 @@ napi_value cropRect(napi_env e,napi_callback_info call){
         setInt(e,o,"x",x);setInt(e,o,"y",y);setInt(e,o,"width",w);setInt(e,o,"height",h);return o;
     }catch(const std::exception& err){return error(e,err);}
 }
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+napi_value outputStorageStats(napi_env e,napi_callback_info){
+    try{
+        napi_value o,a,b;AR_NAPI(napi_create_object(e,&o));
+        AR_NAPI(napi_create_double(e,double(liveExternalBytes.load()),&a));
+        AR_NAPI(napi_create_double(e,double(finalizedExternalBytes.load()),&b));
+        AR_NAPI(napi_set_named_property(e,o,"liveBytes",a));
+        AR_NAPI(napi_set_named_property(e,o,"finalizedBytes",b));return o;
+    }catch(const std::exception& err){return error(e,err);}
+}
+#endif
 napi_value registerModule(napi_env e,napi_value exports){
     napi_property_descriptor desc[]={
         {"configure",nullptr,configure,nullptr,nullptr,nullptr,napi_default,nullptr},
@@ -418,7 +496,11 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cropRect",nullptr,cropRect,nullptr,nullptr,nullptr,napi_default,nullptr},
-        {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr}};
+        {"validateRecipe",nullptr,validateRecipe,nullptr,nullptr,nullptr,napi_default,nullptr}
+#ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
+        ,{"outputStorageStats",nullptr,outputStorageStats,nullptr,nullptr,nullptr,napi_default,nullptr}
+#endif
+    };
     napi_define_properties(e,exports,sizeof(desc)/sizeof(desc[0]),desc);return exports;
 }
 }
