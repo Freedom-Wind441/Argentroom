@@ -211,6 +211,9 @@ bool halation_scatter_to_float(const HalationScatterRequest& request, float*,
 #include "gpu/glare_spv.h"
 #include "gpu/grain_spv.h"
 #include "gpu/halation_scatter_spv.h"
+#include "gpu/halation_scatter_128_spv.h"
+#include "gpu/halation_workgroup.h"
+#include "gpu/heap_budget.h"
 #include "kernels/parallel.h"
 #include "gpu/printing_spv.h"
 #include "gpu/scan_spectral_chain_spv.h"
@@ -237,6 +240,13 @@ void publish_compute_writes(VkCommandBuffer cmd, VkPipelineStageFlags consumers)
                          1, &barrier, 0, nullptr, 0, nullptr);
 }
 
+// The memory type used for an actual driver allocation selects exactly one
+// physical heap, even when HOST_VISIBLE and DEVICE_LOCAL are both set.
+struct HeapCharge {
+    uint32_t index = UINT32_MAX;
+    VkDeviceSize bytes = 0;
+};
+
 // One host-visible storage buffer + its memory + its persistent mapping.
 struct Buf {
     VkBuffer buf = VK_NULL_HANDLE;
@@ -248,6 +258,7 @@ struct Buf {
     // holds ~571 MiB of device-local buffers, which is more than the whole
     // COMPACT tier, and it reported as zero.
     spk::memory::MemoryReservation reservation;
+    HeapCharge heap;
 };
 
 // SPDX-FileCopyrightText: 2026 Argentroom Android contributors
@@ -266,6 +277,7 @@ struct ResidentBuf {
     VkDeviceSize allocationSize = 0;
     VkMemoryPropertyFlags memoryFlags = 0;
     spk::memory::MemoryReservation reservation;
+    HeapCharge heap;
 };
 
 enum PointwiseTable : size_t {
@@ -296,6 +308,13 @@ struct Ctx {
     VkPipelineCache pipelineCache = VK_NULL_HANDLE;
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceMemoryProperties memoryProperties{};
+    PFN_vkGetPhysicalDeviceMemoryProperties2 queryMemoryBudget = nullptr;
+    std::array<uint64_t, VK_MAX_MEMORY_HEAPS> ownHeapBytes{};
+    uint64_t heapBudgetQueries = 0, heapBudgetDenials = 0;
+#if defined(SPK_TEST_DRIVER_HEAP_LIMIT) && !defined(__ANDROID__)
+    uint64_t testHeapLimit = 0;
+    bool testDisableHeapBudget = false;
+#endif
     bool ok = false;
 
     // Persistent per-kernel state (built lazily on the kernel's first call).
@@ -393,6 +412,7 @@ struct Ctx {
         Buf staging;                       // host-visible, mapped: upload + readback band
         Buf frame;                         // FrameFloats (binding 27)
         std::array<ResidentBuf, 4> work{}; // src, sum, x, xT (device-local preferred)
+        uint32_t groupY = 0; // exactly the embedded shader's local height
         bool pipelineReady = false;
     } halation;
 
@@ -435,6 +455,24 @@ struct Ctx {
         return nullptr;
     }
 
+    void initMemoryBudget() {
+        // This is physical-device-level functionality, not a new logical-
+        // device feature or permission. Both API versions must be >= 1.1,
+        // and the extension must be advertised by THIS physical device.
+        // Dynamically load to keep the existing Android loader ABI.
+        if (properties.apiVersion < VK_API_VERSION_1_1) return;
+        uint32_t count = 0;
+        if (vkEnumerateDeviceExtensionProperties(phys, nullptr, &count, nullptr) != VK_SUCCESS || !count) return;
+        std::vector<VkExtensionProperties> exts(count);
+        if (vkEnumerateDeviceExtensionProperties(phys, nullptr, &count, exts.data()) != VK_SUCCESS) return;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (std::strcmp(exts[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) != 0) continue;
+            queryMemoryBudget = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+                vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceMemoryProperties2"));
+            break;
+        }
+    }
+
     bool init() {
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "spektra";
@@ -451,6 +489,7 @@ struct Ctx {
         phys = devs[0];
         vkGetPhysicalDeviceProperties(phys, &properties);
         vkGetPhysicalDeviceMemoryProperties(phys, &memoryProperties);
+        initMemoryBudget();
 
         uint32_t nq = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, nullptr);
@@ -530,11 +569,67 @@ struct Ctx {
         return true;
     }
 
+    // All tracked allocations/frees and queries are under the GPU mutex.
+    // Record only a fully allocated/bound/mapped buffer. Never charge a failed
+    // temporary allocation or count one unified heap twice by property flags.
+    void chargeHeap(HeapCharge& charge, uint32_t index, VkDeviceSize bytes) {
+        ownHeapBytes[index] += bytes; // checked before vkAllocateMemory
+        charge = {index, bytes};
+    }
+    void unchargeHeap(HeapCharge& charge) {
+        if (charge.index < memoryProperties.memoryHeapCount) {
+            ownHeapBytes[charge.index] -= charge.bytes;
+        }
+        charge = {};
+    }
+
+    bool readMemoryBudget(VkPhysicalDeviceMemoryBudgetPropertiesEXT& budget) const {
+        if (!queryMemoryBudget) return false;
+#if defined(SPK_TEST_DRIVER_HEAP_LIMIT) && !defined(__ANDROID__)
+        if (testDisableHeapBudget) return false;
+#endif
+        budget = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &budget};
+        queryMemoryBudget(phys, &props2);
+        if (props2.memoryProperties.memoryHeapCount != memoryProperties.memoryHeapCount) return false;
+        // Never use a budget for a different/reordered heap layout, nor trust
+        // a malformed extension return enough to reject an otherwise legal path.
+        for (uint32_t i = 0; i < memoryProperties.memoryHeapCount; ++i) {
+            if (props2.memoryProperties.memoryHeaps[i].size != memoryProperties.memoryHeaps[i].size ||
+                props2.memoryProperties.memoryHeaps[i].flags != memoryProperties.memoryHeaps[i].flags) return false;
+        }
+        return true;
+    }
+
+    bool heapAllows(uint32_t index, VkDeviceSize bytes) {
+        if (index >= memoryProperties.memoryHeapCount || bytes == 0 ||
+            bytes > memoryProperties.memoryHeaps[index].size ||
+            bytes > UINT64_MAX - ownHeapBytes[index]) return false;
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+        if (!readMemoryBudget(budget)) return true;
+        ++heapBudgetQueries;
+        const uint64_t size = memoryProperties.memoryHeaps[index].size;
+        const auto decision = driver_heap_budget_decision(size, budget.heapBudget[index],
+            budget.heapUsage[index], ownHeapBytes[index], bytes);
+        bool allowed = decision != HeapBudgetDecision::deny;
+#if defined(SPK_TEST_DRIVER_HEAP_LIMIT) && !defined(__ANDROID__)
+        // Host-only test overlay can only LOWER the allowed new allocation.
+        // The real extension and a valid reported budget are still required.
+        if (decision != HeapBudgetDecision::unavailable && testHeapLimit) {
+            allowed = allowed && ownHeapBytes[index] <= testHeapLimit &&
+                bytes <= testHeapLimit - ownHeapBytes[index];
+        }
+#endif
+        if (!allowed) ++heapBudgetDenials;
+        return allowed;
+    }
+
     void destroyBuf(Buf& b) {
         if (b.mapped) { vkUnmapMemory(device, b.mem); b.mapped = nullptr; }
         if (b.buf) { vkDestroyBuffer(device, b.buf, nullptr); b.buf = VK_NULL_HANDLE; }
         if (b.mem) { vkFreeMemory(device, b.mem, nullptr); b.mem = VK_NULL_HANDLE; }
         b.cap = 0;
+        unchargeHeap(b.heap);
         b.reservation.reset();
     }
 
@@ -554,6 +649,7 @@ struct Ctx {
         b.cap = 0;
         b.allocationSize = 0;
         b.memoryFlags = 0;
+        unchargeHeap(b.heap);
         b.reservation.reset();
     }
 
@@ -692,7 +788,8 @@ struct Ctx {
                 deviceLocal ? spk::memory::MemoryDomain::GpuDevice
                             : spk::memory::MemoryDomain::GpuHost,
                 spk::memory::MemoryStage::Gpu);
-        if (!reservation && reclaimOthers(&b)) {
+        bool reclaimed = false;
+        if (!reservation && (reclaimed = reclaimOthers(&b))) {
             reservation = spk::memory::process_memory_budget().try_reserve(
                 static_cast<std::uint64_t>(req.size),
                 deviceLocal ? spk::memory::MemoryDomain::GpuDevice
@@ -700,6 +797,15 @@ struct Ctx {
                 spk::memory::MemoryStage::Gpu);
         }
         if (!reservation) {
+            vkDestroyBuffer(device, buffer, nullptr);
+            return false;
+        }
+        // The driver's currently usable budget is a second, independent
+        // guideline, not a replacement for the exact process reservation.
+        // Reclaim other idle groups at most once before the existing caller's
+        // band reduction / CPU fallback. Do not re-admit warm buffers.
+        if (!heapAllows(heapIndex, req.size) &&
+            (reclaimed || !reclaimOthers(&b) || !heapAllows(heapIndex, req.size))) {
             vkDestroyBuffer(device, buffer, nullptr);
             return false;
         }
@@ -730,6 +836,7 @@ struct Ctx {
         b.reservation = std::move(reservation);
         b.allocationSize = req.size;
         b.memoryFlags = memoryProperties.memoryTypes[memoryType].propertyFlags;
+        chargeHeap(b.heap, heapIndex, req.size);
         ++diagnostics.buffer_allocations;
         return true;
     }
@@ -950,6 +1057,7 @@ struct Ctx {
         destroyBuf(k.staging);
         destroyBuf(k.frame);
         for (ResidentBuf& b : k.work) destroyResidentBuf(b);
+        k.groupY = 0;
         k.pipelineReady = false;
     }
 
@@ -984,30 +1092,47 @@ struct Ctx {
         bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateBuffer(device, &bci, nullptr, &b.buf) != VK_SUCCESS) return false;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        if (vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) return false;
+        b.buf = buffer;
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(device, b.buf, &req);
         constexpr VkMemoryPropertyFlags kHostRequired =
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         int mt = findMemType(req.memoryTypeBits, kHostRequired | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         if (mt < 0) mt = findMemType(req.memoryTypeBits, kHostRequired);
-        if (mt < 0) return false;
+        if (mt < 0) { destroyBuf(b); return false; }
+        const uint32_t heapIndex = memoryProperties.memoryTypes[mt].heapIndex;
         b.reservation = spk::memory::process_memory_budget().try_reserve(
             static_cast<std::uint64_t>(req.size), spk::memory::MemoryDomain::GpuHost,
             spk::memory::MemoryStage::Gpu);
-        if (!b.reservation && reclaimOthers(&b)) {
+        bool reclaimed = false;
+        if (!b.reservation && (reclaimed = reclaimOthers(&b))) {
             b.reservation = spk::memory::process_memory_budget().try_reserve(
                 static_cast<std::uint64_t>(req.size), spk::memory::MemoryDomain::GpuHost,
                 spk::memory::MemoryStage::Gpu);
         }
-        if (!b.reservation) return false;
+        if (!b.reservation || (!heapAllows(heapIndex, req.size) &&
+            (reclaimed || !reclaimOthers(&b) || !heapAllows(heapIndex, req.size)))) {
+            destroyBuf(b);
+            return false;
+        }
         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         mai.allocationSize = req.size;
         mai.memoryTypeIndex = (uint32_t)mt;
-        if (vkAllocateMemory(device, &mai, nullptr, &b.mem) != VK_SUCCESS) return false;
-        if (vkBindBufferMemory(device, b.buf, b.mem, 0) != VK_SUCCESS) return false;
-        if (vkMapMemory(device, b.mem, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS) return false;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        if (vkAllocateMemory(device, &mai, nullptr, &memory) != VK_SUCCESS) {
+            destroyBuf(b); return false;
+        }
+        b.mem = memory;
+        void* mapped = nullptr;
+        if (vkBindBufferMemory(device, b.buf, b.mem, 0) != VK_SUCCESS ||
+            vkMapMemory(device, b.mem, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS) {
+            destroyBuf(b); return false;
+        }
+        b.mapped = mapped;
         b.cap = bytes;
+        chargeHeap(b.heap, heapIndex, req.size);
         return true;
     }
 };
@@ -1513,7 +1638,8 @@ bool render_pointwise_chain(const PointwiseChainRequest& request,
         staticCacheHit = s.tables[i].buf && s.tables[i].cap >= prepared.tableBytes[i];
     }
 
-    // Conservative heap preflight when VK_EXT_memory_budget is not enabled.
+    // Static heap preflight is useful even without advisory budget support.
+    // Actual new allocations then check their exact chosen heap, if advertised.
     // Driver allocation results remain authoritative, but impossible whole-frame
     // requests fail before tearing down a useful warm cache.
     const uint64_t deviceBytes = static_cast<uint64_t>(prepared.frameBytes) * 2u +
@@ -1779,11 +1905,48 @@ std::string device_info() {
                       VK_API_VERSION_PATCH(p.apiVersion), p.driverVersion,
                       p.limits.maxComputeWorkGroupInvocations, p.limits.maxStorageBufferRange,
                       static_cast<unsigned long long>(device_local >> 20));
-        return buf;
+        std::string info(buf);
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+        if (c.readMemoryBudget(budget)) {
+            info += "; driver heap usage/budget/Argentroom allocation (MiB):";
+            for (uint32_t i = 0; i < c.memoryProperties.memoryHeapCount; ++i) {
+                if (budget.heapBudget[i] == 0 || budget.heapBudget[i] > c.memoryProperties.memoryHeaps[i].size) continue;
+                char heap[128];
+                std::snprintf(heap, sizeof heap, " [%u %llu/%llu/%llu]", i,
+                    static_cast<unsigned long long>(budget.heapUsage[i] >> 20),
+                    static_cast<unsigned long long>(budget.heapBudget[i] >> 20),
+                    static_cast<unsigned long long>(c.ownHeapBytes[i] >> 20));
+                info += heap;
+            }
+        }
+        return info;
     } catch (...) {
         return "unavailable (error while querying)";
     }
 }
+
+#if defined(SPK_TEST_DRIVER_HEAP_LIMIT) && !defined(__ANDROID__)
+void set_test_driver_heap_limit(uint64_t bytes, bool disable) {
+    std::lock_guard<GpuMutex> lk(gpu_mutex());
+    Ctx& c = ctx();
+    c.testHeapLimit = bytes;
+    c.testDisableHeapBudget = disable;
+}
+DriverHeapTestState test_driver_heap_state() {
+    std::lock_guard<GpuMutex> lk(gpu_mutex());
+    Ctx& c = ctx();
+    DriverHeapTestState state{};
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+    state.queried = c.readMemoryBudget(budget);
+    for (uint32_t i = 0; i < c.memoryProperties.memoryHeapCount; ++i) {
+        state.own_bytes += c.ownHeapBytes[i];
+        if (state.queried && budget.heapBudget[i] && budget.heapBudget[i] <= c.memoryProperties.memoryHeaps[i].size) ++state.valid_heaps;
+    }
+    state.queries = c.heapBudgetQueries;
+    state.denials = c.heapBudgetDenials;
+    return state;
+}
+#endif
 
 namespace {
 bool release_resources_locked() {
@@ -4290,7 +4453,6 @@ constexpr uint32_t kHalOpLineYAccumulate = 13u;  // IIR channels, buf1 += w * bl
 constexpr uint32_t kHalOpFirX = 14u;             // FIR channels, per pixel
 constexpr uint32_t kHalOpFirYAccumulate = 16u;
 constexpr uint32_t kHalOpTranspose = 17u;        // tiled, component = channel mask
-constexpr uint32_t kHalLineThreads = 256u;       // kThreadsPerGroup in the shader
 constexpr uint32_t kHalTransposeTile = 32u;
 constexpr uint32_t kHalSigmaCore = 0u;
 constexpr uint32_t kHalSigmaTail = 1u;
@@ -4380,13 +4542,15 @@ constexpr uint64_t kHalSubmitPixels = 4ull << 20;
 // compares the two byte for byte. This is the device footprint: four work
 // buffers plus a two-image staging buffer, one band image each.
 constexpr VkDeviceSize kHalBandBytes = 128ull << 20;
-constexpr uint32_t kHalGroupX = 32u, kHalGroupY = 8u;
+constexpr uint32_t kHalGroupX = kHalationWorkgroupX;
 constexpr uint32_t kHalSrc = 0u, kHalSum = 1u, kHalX = 2u, kHalXT = 3u;
 
-bool build_halation_pipeline(Ctx& c, Ctx::HalationKernel& k) {
+bool build_halation_pipeline(Ctx& c, Ctx::HalationKernel& k, uint32_t groupY) {
+    if (groupY != 8u && groupY != 4u) return false;
     VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smci.codeSize = sizeof(kHalationScatterSpv);
-    smci.pCode = kHalationScatterSpv;
+    // Existing capable devices always keep the exact qualified 256 SPIR-V.
+    smci.codeSize = groupY == 8u ? sizeof(kHalationScatterSpv) : sizeof(kHalationScatter128Spv);
+    smci.pCode = groupY == 8u ? kHalationScatterSpv : kHalationScatter128Spv;
     if (vkCreateShaderModule(c.device, &smci, nullptr, &k.shader) != VK_SUCCESS) return false;
     const uint32_t bindingIds[5] = {0u, 1u, 2u, 3u, 27u};
     VkDescriptorSetLayoutBinding b[5]{};
@@ -4439,6 +4603,7 @@ bool build_halation_pipeline(Ctx& c, Ctx::HalationKernel& k) {
     if (vkAllocateCommandBuffers(c.device, &cbai, &k.cmd) != VK_SUCCESS) return false;
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (vkCreateFence(c.device, &fci, nullptr, &k.fence) != VK_SUCCESS) return false;
+    k.groupY = groupY;
     k.pipelineReady = true;
     return true;
 }
@@ -4683,16 +4848,28 @@ bool halation_scatter_locked(Ctx& c, const HalationScatterRequest& r, double* ou
         std::max(static_cast<VkDeviceSize>(Wp) * H, static_cast<VkDeviceSize>(Hp) * W) * kHalPixelBytes;
     const VkDeviceSize workBytes = frameBytes * kHalWorkBuffers;
     const VkPhysicalDeviceLimits& lim = c.properties.limits;
+    uint32_t invocations = lim.maxComputeWorkGroupInvocations;
+#if defined(SPK_TEST_HALATION_LIMIT_128) && !defined(__ANDROID__)
+    // The no-secret host parity build can deliberately reduce a real Mesa
+    // capability to the Vulkan minimum. No Android/runtime override, and
+    // never manufacture support missing from the physical device.
+    invocations = std::min(invocations, 128u);
+#endif
+    const uint32_t groupY = halation_workgroup_y(invocations, lim.maxComputeWorkGroupSize[0],
+        lim.maxComputeWorkGroupSize[1], lim.maxComputeWorkGroupSize[2], lim.maxComputeSharedMemorySize);
+    if (!groupY) { d.reason = "workgroup-unsupported"; return false; }
+    const uint32_t lineThreads = kHalGroupX * groupY;
+    d.workgroup_invocations = lineThreads;
     const uint32_t maxDim = std::max(W, H);
     // Every op on a w x h image (and its h x w transpose) within the device's
     // dispatch limits.
     auto groups_ok = [&](uint32_t w, uint32_t h) {
         const uint32_t m = std::max(w, h);
-        return (3ull * m + kHalLineThreads - 1u) / kHalLineThreads <= lim.maxComputeWorkGroupCount[0] &&
+        return (3ull * m + lineThreads - 1u) / lineThreads <= lim.maxComputeWorkGroupCount[0] &&
                (m + kHalTransposeTile - 1u) / kHalTransposeTile <=
                    std::min(lim.maxComputeWorkGroupCount[0], lim.maxComputeWorkGroupCount[1]) &&
                (w + kHalGroupX - 1u) / kHalGroupX <= lim.maxComputeWorkGroupCount[0] &&
-               (h + kHalGroupY - 1u) / kHalGroupY <= lim.maxComputeWorkGroupCount[1];
+               (h + groupY - 1u) / groupY <= lim.maxComputeWorkGroupCount[1];
     };
     const bool wholeFits = workBytes <= kHalWorkBudgetBytes && frameBytes <= lim.maxStorageBufferRange &&
                            workBytes <= c.largestHeapFor(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
@@ -4705,7 +4882,8 @@ bool halation_scatter_locked(Ctx& c, const HalationScatterRequest& r, double* ou
         return false;
     }
     Ctx::HalationKernel& k = c.halation;
-    if (!k.pipelineReady && !build_halation_pipeline(c, k)) { d.reason = "pipeline-failed"; return false; }
+    if (k.pipelineReady && k.groupY != groupY) c.destroyHalation();
+    if (!k.pipelineReady && !build_halation_pipeline(c, k, groupY)) { d.reason = "pipeline-failed"; return false; }
     if (!c.ensureBuf(k.frame, kHalFrameFloatCount * sizeof(float))) { d.reason = "allocation-failed"; return false; }
     PointwiseChainDiagnostics scratchDiagnostics{};
     // GPU-private if the device has such a type: these four are written and read
@@ -4967,12 +5145,12 @@ bool halation_scatter_locked(Ctx& c, const HalationScatterRequest& r, double* ou
         vkCmdPushConstants(k.cmd, k.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HalationPush), &push);
         if (op == kHalOpLineInPlace || op == kHalOpLineYAccumulate) {
             // One thread per (column, channel).
-            vkCmdDispatch(k.cmd, (width * 3u + kHalLineThreads - 1u) / kHalLineThreads, 1, 1);
+            vkCmdDispatch(k.cmd, (width * 3u + lineThreads - 1u) / lineThreads, 1, 1);
         } else if (op == kHalOpTranspose) {
             vkCmdDispatch(k.cmd, (width + kHalTransposeTile - 1u) / kHalTransposeTile,
                           (height + kHalTransposeTile - 1u) / kHalTransposeTile, 1);
         } else {
-            vkCmdDispatch(k.cmd, (width + kHalGroupX - 1u) / kHalGroupX, (height + kHalGroupY - 1u) / kHalGroupY, 1);
+            vkCmdDispatch(k.cmd, (width + kHalGroupX - 1u) / kHalGroupX, (height + groupY - 1u) / groupY, 1);
         }
         barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

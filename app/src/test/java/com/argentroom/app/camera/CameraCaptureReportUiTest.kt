@@ -7,6 +7,8 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import com.argentroom.app.camera.maxraw.NativeExposureIntent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -43,6 +45,38 @@ class CameraCaptureReportUiTest {
         CaptureDecodedGeometry(CaptureExtent(3060,4080),CaptureExtent(3060,4080)),
         CaptureRenderGeometry(CaptureExtent(3060,4080),CaptureExtent(3000,4000),CaptureExtent(3300,4300)),
         CaptureExtent(3300,4300))
+    @Test fun requestedAndSameFrameHardwareAeAreDistinctAtLargeText(){
+        RuntimeEnvironment.setFontScale(2f)
+        val requested=NativeExposureIntent(3,1,3)
+        val actual=NativeExposureIntent(2,1,2)
+        val native=CameraNativeEvidence(CaptureExtent(4080,3060),"0",null,100000L,6.75f,0,false,6,actual)
+        val real=report().copy(choice=report().choice!!.copy(plan=CapturePlanRoute.NATIVE_RAW,
+            requestedSensorExposure=requested,requestedMaximum=null), input=CaptureActualInput.DNG,fallback=CaptureFallback.NONE,
+            sourceHeader=CaptureSourceHeader(null,6.75f,24),nativeCapture=native)
+        val state=mutableStateOf(real)
+        compose.setContent {
+            SpektraTheme(dark=true,dynamicColor=false) {
+                CompositionLocalProvider(LocalSpReduceMotion provides true,LocalDensity provides Density(1f,2f)) {
+                    CameraCaptureReportDialog(state.value,onClose={})
+                }
+            }
+        }
+        val wantedLabel=res.getString(R.string.capture_evidence_requested_ev)
+        val actualLabel=res.getString(R.string.capture_evidence_native_ev)
+        text(R.string.capture_evidence_requested_ev).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(wantedLabel) and hasText("+1.0 EV")).assertIsDisplayed()
+        text(R.string.capture_evidence_native_ev).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(actualLabel) and hasText("+1.0 EV")).assertIsDisplayed()
+        if(System.getenv("ARGENTROOM_CAPTURE_EVIDENCE_PROOFS")=="1"){
+            val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+            File("build/reports/capture-evidence").also{it.mkdirs()}.resolve("native-ev-evidence.png").outputStream().use{
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+        }
+        compose.runOnIdle { state.value=real.copy(nativeCapture=native.copy(sensorExposure=null)) }
+        text(R.string.capture_evidence_native_ev).assertDoesNotExist()
+        text(R.string.capture_evidence_requested_ev).performScrollTo().assertIsDisplayed()
+    }
     @Test fun longPressReviewDetailsShowActualJpegAndRequestedMaximumAtLargeTextThenClose(){
         RuntimeEnvironment.setFontScale(2f)
         val sample=Bitmap.createBitmap(122,164,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.DKGRAY)}

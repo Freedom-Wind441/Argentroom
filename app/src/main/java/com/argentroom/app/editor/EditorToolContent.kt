@@ -48,6 +48,7 @@ internal fun ColumnScope.EditorToolContent(
     filmPreviewVm: StockPreviewViewModel,
     printPreviewVm: StockPreviewViewModel,
     isRawSource: Boolean,
+    jpegHdrEvidence:com.argentroom.app.render.JpegHdrInputEvidence,
     preview: Bitmap?,
     previewBusy: Boolean,
     interacting: State<Boolean>,
@@ -56,6 +57,7 @@ internal fun ColumnScope.EditorToolContent(
     printGroups: List<DropdownGroup>,
     onOpenFilmCurves: (id: String, name: String) -> Unit,
     onOpenPrintCurves: (id: String, name: String) -> Unit,
+    onMeteringMethod:(String?)->Unit,
     stockPreviewHost: (vm: StockPreviewViewModel, forFilm: Boolean) -> StockPreviewHost,
     presetPreviewHost: () -> StockPreviewHost?,
     checkpointEditorSession: () -> Boolean,
@@ -120,7 +122,8 @@ internal fun ColumnScope.EditorToolContent(
         else -> null
     }
     when (tool) {
-        Category.INPUT -> InputSection(state, onEditCrop = { toolVm.onAction(EditorToolAction.OpenCrop) })
+        Category.INPUT -> InputSection(state,onEditCrop={toolVm.onAction(EditorToolAction.OpenCrop)},
+            jpegHdrEvidence=jpegHdrEvidence)
         Category.RAW_WB -> ImportRawSection(state, isRaw = isRawSource,
             onPickNeutral = { toolVm.onAction(EditorToolAction.PickNeutral) })
         Category.RAW_CLEANUP -> RawCleanupSection(state)
@@ -141,6 +144,7 @@ internal fun ColumnScope.EditorToolContent(
             printGroups = printGroups,
             onOpenFilmCurves = onOpenFilmCurves,
             onOpenPrintCurves = onOpenPrintCurves,
+            onMeteringMethod=onMeteringMethod,
             stockPreviewHost = stockPreviewHost,
             checkpointEditorSession = checkpointEditorSession,
             sourceKey = sourceUri,

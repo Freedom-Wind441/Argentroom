@@ -12,6 +12,25 @@ import org.json.JSONObject
 
 /** Pixel-affecting app defaults and publication preferences evaluated at the shutter,
  * not when the background develop queue eventually acquires the export slot. */
+/** A finder-relative position and the actual gate aspect. The coordinates
+ * are transformed into the capture's upright orientation at shutter time,
+ * including the front camera's already-mirrored output. */
+internal data class CameraFilmSpot(val x:Float,val y:Float,val aspect:Float){
+    init{require(x.isFinite()&&y.isFinite()&&x in 0f..1f&&y in 0f..1f&&aspect.isFinite()&&aspect in .1f..10f)}
+    fun rotated(clockwise:Int):CameraFilmSpot=when(clockwise){
+        0->this
+        90->CameraFilmSpot(1f-y,x,1f/aspect)
+        180->CameraFilmSpot(1f-x,1f-y,aspect)
+        270->CameraFilmSpot(y,1f-x,1f/aspect)
+        else->throw IllegalArgumentException("not an orthogonal capture rotation")
+    }
+    fun json()=JSONObject().put("x",x.toDouble()).put("y",y.toDouble()).put("aspect",aspect.toDouble())
+    companion object{
+        fun read(j:JSONObject)=runCatching{CameraFilmSpot(j.getDouble("x").toFloat(),j.getDouble("y").toFloat(),
+            j.getDouble("aspect").toFloat())}.getOrNull()
+    }
+}
+
 internal data class CameraShotSettings(
     val defaultFilm: String,
     val defaultPrint: String,
@@ -26,6 +45,8 @@ internal data class CameraShotSettings(
     val pixelLimit: CameraPixelLimit = CameraPixelLimit.MAX,
     val rawFraming: CameraRawFraming = CameraRawFraming(),
     val shutterEvidence:CameraShutterEvidence?=null,
+    val nativeCapture:CameraNativeEvidence?=null,
+    val filmSpot:CameraFilmSpot?=null,
 ) {
     fun applyDefaults(state: ParamsState, availableProfiles: List<String>) {
         colourIntent.applyTo(state)
@@ -68,6 +89,8 @@ internal data class CameraShotSettings(
         if (rawFraming.strictFocalMatch) put("rawStrictFocal", true)
         rawFraming.expectedOrientation?.let { put("rawExpectedOrientation", it) }
         shutterEvidence?.let{put("shutterEvidence",it.json())}
+        nativeCapture?.let{put("nativeCapture",it.json())}
+        filmSpot?.let{put("filmSpot",it.json())}
     }.toString()
 
     companion object {
@@ -87,6 +110,13 @@ internal data class CameraShotSettings(
             require(quality in 1..100)
             val intent = ColourIntent.valueOf(json.getString("intent"))
             require(intent in ColourIntent.defaults)
+            val shutterJson = json.optJSONObject("shutterEvidence")
+            val shutterEvidence = shutterJson?.let(CameraShutterEvidence::read)
+            // A damaged explicit hardware target must not quietly become a
+            // neutral dedicated RAW for a recovered publication queue. Old
+            // records without that optional field retain their old meaning.
+            if(shutterJson?.has("requestedSensorExposure") == true)
+                require(shutterEvidence?.requestedSensorExposure != null)
             CameraShotSettings(
                 json.getString("film"), json.getString("print"), intent,
                 ColorSpace.valueOf(json.getString("space")), quality,
@@ -104,7 +134,9 @@ internal data class CameraShotSettings(
                     json.optBoolean("rawStrictFocal", false),
                     if (json.isNull("rawExpectedOrientation")) null else json.getInt("rawExpectedOrientation"),
                 ) else CameraRawFraming(),
-                json.optJSONObject("shutterEvidence")?.let(CameraShutterEvidence::read),
+                shutterEvidence,
+                json.optJSONObject("nativeCapture")?.let(CameraNativeEvidence::read),
+                json.optJSONObject("filmSpot")?.let(CameraFilmSpot::read),
             ).also { require(outputPreset == null || outputPreset.outputFrame() == it.frame) }
         }.getOrNull()
     }

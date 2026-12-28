@@ -117,7 +117,8 @@ typedef struct {
      * "center_weighted". Allowed: "center_weighted" (default), "average",
      * "median", "partial", "matrix", "multi_zone", "highlight_weighted", plus
      * Silverphase's RFC-015 intents "balanced", "center", "protect_highlights",
-     * "protect_shadows" (metered on a 1600 px preview, as Silverphase's session
+     * "protect_shadows", plus the opt-in adaptive_matrix (metered on the original
+     * scene before preview downsampling). Silverphase's intents use a 1600 px preview, as its session
      * meter is). An unrecognised string reproduces the oracle's else-branch
      * (EV = 0). */
     const char* auto_exposure_method;
@@ -533,6 +534,11 @@ typedef struct {
      * Nonzero fits an upright single exposure into the selected film's gate
      * dimensions without trimming the source composition. */
     int32_t overscan_preserve_composition;
+    /* Additive tail, rebuilt with every native client. A source-local EV
+     * anchor, applied at the existing AE stage (before crop and film).
+     * Zero preserves all historic meter behavior. */
+    int32_t auto_exposure_locked;
+    float auto_exposure_lock_ev;
 } spk_params;
 
 /* Initialise `p` to the physical defaults that mirror a default-constructed
@@ -723,8 +729,11 @@ int spk_gpu_trim_idle_buffers(void);
 
 /* Raw CPU topology for device-capability heuristics (issue #299), independent
  * of the pinning policy and with no side effects on rendering. Writes up to
- * `n` values into `out`: [0] cores, [1] big cores (max freq >= 0.72 * fastest),
- * [2] fastest core max kHz, [3] sum of all cores' max kHz. 0 = unknown.
+ * `n` values into `out`: [0] online cores, [1] big cores (complete EAS capacity
+ * >= 0.72 * maximum, frequency fallback), [2] fastest core max kHz,
+ * [3] sum of all cores' max kHz, [4] allowed cores of caller, [5] classification
+ * (unknown=0, frequency=1, EAS=2). Existing 4-value callers remain valid.
+ * 0 = unknown where appropriate.
  * Returns the number of values written. */
 int spk_cpu_topology(long long* out, int n);
 

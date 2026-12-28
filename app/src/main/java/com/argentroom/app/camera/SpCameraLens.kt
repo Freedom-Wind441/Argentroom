@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.core.content.ContextCompat
 import com.argentroom.app.R
+import com.argentroom.app.camera.maxraw.NativeExposureIntent
+import com.argentroom.app.camera.maxraw.freezeNativeExposure
 import java.util.concurrent.TimeUnit
 
 /** This is the sensor's AE compensation index. It is not film EV. Keep
@@ -146,6 +148,13 @@ internal class CameraLens(private val device: Camera, private val finder: Previe
     private val zoomTracker = ZoomCommandTracker(device.cameraInfo.zoomState.value?.zoomRatio)
     var point by mutableStateOf<Offset?>(null)
         private set
+    private data class FilmPoint(val point:CameraFilmSpot,val zoom:Float,val width:Int,val height:Int)
+    private var filmPoint by mutableStateOf<FilmPoint?>(null)
+    fun clearFilmSpot(){filmPoint=null}
+    fun currentFilmSpot():CameraFilmSpot?=filmPoint?.takeIf{
+        finder.width==it.width&&finder.height==it.height&&confirmedRatio()==it.zoom
+    }?.point
+    fun filmSpotOffset():Offset?=currentFilmSpot()?.let{Offset(it.x*finder.width,it.y*finder.height)}
     var reading by mutableStateOf(FocusReading.METERED)
         private set
     var focusSequence by mutableIntStateOf(0)
@@ -205,6 +214,16 @@ internal class CameraLens(private val device: Camera, private val finder: Previe
             it.isFinite() && it > 0f && kotlin.math.abs(it - zoomTracker.desiredRatio) <= .0001f
     }
 
+    /** Freeze the actual acknowledged CameraX control AND a real preview
+     * result. Nonzero exposure never transfers from a stale UI value alone. */
+    fun confirmedNativeExposure(previewIndex: Int?): NativeExposureIntent? = runCatching {
+        if (adjusting) return null
+        val e = device.cameraInfo.exposureState
+        if (!e.isExposureCompensationSupported) return freezeNativeExposure(exposure?.index,null,null,null,null)
+        val step = e.exposureCompensationStep
+        freezeNativeExposure(exposure?.index,e.exposureCompensationIndex,previewIndex,step.numerator,step.denominator)
+    }.getOrNull()
+
     var desiredZoom by mutableFloatStateOf(zoomTracker.desiredRatio)
         private set
     var zoomConfirmed by mutableStateOf(zoomTracker.confirmed)
@@ -254,6 +273,7 @@ internal class CameraLens(private val device: Camera, private val finder: Previe
 
     fun zoom(ratio: Float) {
         if (!ratio.isFinite() || ratio <= 0f) return
+        if(ratio!=desiredZoom)clearFilmSpot()
         val token = zoomTracker.enqueue(ratio)
         syncZoomState()
         if (token == null) return
@@ -290,6 +310,10 @@ internal class CameraLens(private val device: Camera, private val finder: Previe
         if (!at.x.isFinite() || !at.y.isFinite()) return
         val token = focusToken.next()
         point = at
+        val w=finder.width;val h=finder.height
+        val z=confirmedRatio()
+        filmPoint=if(w>0&&h>0&&z!=null&&at.x in 0f..w.toFloat()&&at.y in 0f..h.toFloat())
+            FilmPoint(CameraFilmSpot(at.x/w,at.y/h,w.toFloat()/h),z,w,h) else null
         reading = FocusReading.SEARCHING
         focusSequence++
         fun result(ok: Boolean) {
@@ -336,6 +360,7 @@ internal class CameraLens(private val device: Camera, private val finder: Previe
     fun close() {
         timer.removeCallbacks(expireExposure)
         timer.removeCallbacks(expireZoom)
+        clearFilmSpot()
         release()
         focusToken.close()
         zoomTracker.close()

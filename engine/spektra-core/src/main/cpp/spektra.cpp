@@ -1249,7 +1249,16 @@ void apply_user_halation(spk::HalationParams& h, const spk_params* p) {
     // Silverphase defaults 1.5 / 2.5 EV over mid-grey. back_reflection is set
     // by digest_halation_params from the profile.
     const float hev = p->halation_headroom_ev;
-    h.headroom_ev = std::isfinite(hev) ? std::clamp(static_cast<double>(hev), 0.0, 8.0) : 0.0;
+    const double requested_headroom_ev = std::isfinite(hev)
+        ? std::clamp(static_cast<double>(hev), 0.0, 8.0) : 0.0;
+    // Previously any nonzero amount (even 0.000001) enabled the full
+    // *direct* highlight headroom, abruptly exposing the core before the
+    // reflected-light contribution appeared. Zero spatial radius also used
+    // to retain this boost. Use the existing scanned reflection's C1
+    // turn-on, on the exponent, so disabling either control is continuous.
+    // At normal amount/radius >= 0.25, the weight is exactly one: every
+    // historical normal/default headroom exposure is bit-for-bit unchanged.
+    h.headroom_ev = requested_headroom_ev * scanned_reflection_weight(h);
 }
 
 void apply_fast_route_flags(spk::FilmingParams& fp, const spk_params* p,
@@ -1504,6 +1513,21 @@ std::atomic<int> g_print_raw_fault_band{0};
 // so a step of 1000 never lands on another channel's or sublayer's seed.
 constexpr int kBandGrainSeedStep = 1000;
 
+// Fixed gain is consumed exactly at the existing auto-exposure stage. No
+// creative/manual exposure field is changed or reordered.
+bool valid_auto_meter_lock(const spk_params* p) {
+    if(p->auto_exposure==0)return true;
+    if(p->auto_exposure_locked==0)
+        return !p->auto_exposure_method||std::strcmp(p->auto_exposure_method,"spot_point")!=0;
+    return p->auto_exposure_locked == 1 && p->auto_exposure_method &&
+        (std::strcmp(p->auto_exposure_method,"adaptive_matrix")==0||
+         std::strcmp(p->auto_exposure_method,"spot_point")==0) &&
+        std::isfinite(p->auto_exposure_lock_ev) && std::abs(p->auto_exposure_lock_ev) <= 6.0f;
+}
+bool meter_is_locked(const spk_params* p) {
+    return p->auto_exposure != 0 && p->auto_exposure_locked == 1;
+}
+
 void preprocess_geometry(const spk_image* in, const spk_params* p,
                          PreprocessedInput* out, int* width, int* height,
                          double* pixel_size_um,
@@ -1542,7 +1566,7 @@ void preprocess_geometry(const spk_image* in, const spk_params* p,
         out->direct = true;
         out->gain = 1.0;
         if (p->auto_exposure != 0) {
-            const double ev = spk::measure_auto_exposure_ev_f32(
+            const double ev = meter_is_locked(p) ? p->auto_exposure_lock_ev : spk::measure_auto_exposure_ev_f32(
                 in->data, w, h, spk::AeColorSpace::kProPhotoRGB,
                 /*apply_cctf_decoding=*/p->input_cctf_decoding != 0, method,
                 known);
@@ -1567,7 +1591,12 @@ void preprocess_geometry(const spk_image* in, const spk_params* p,
 
     // Auto-exposure (pipeline._preprocess -> FilmingStage.auto_exposure). Runs on
     // the original geometry, BEFORE crop_and_rescale. No-op when off.
-    if (p->auto_exposure != 0) {
+    if (p->auto_exposure != 0 && meter_is_locked(p)) {
+        const double gain=std::pow(2.0,double(p->auto_exposure_lock_ev));
+        spk::parallel_for(0,static_cast<int>(src.size()),[&](int lo,int hi){
+            for(int i=lo;i<hi;++i)src[i]*=gain;
+        });
+    } else if (p->auto_exposure != 0) {
         spk::apply_auto_exposure(src.data(), w, h,
                                  spk::AeColorSpace::kProPhotoRGB,
                                  /*apply_cctf_decoding=*/p->input_cctf_decoding != 0,
@@ -4619,6 +4648,7 @@ BandPlan plan_band_render(spk_engine* eng, const spk_image* in, const spk_params
 // direct form meters it.
 double band_auto_exposure_gain(const spk_image* in, const spk_params* p) {
     if (p->auto_exposure == 0) return 1.0;
+    if (meter_is_locked(p)) return std::pow(2.0,double(p->auto_exposure_lock_ev));
     spk::AeMethod method = spk::AeMethod::kCenterWeighted;
     bool known = true;
     if (p->auto_exposure_method != nullptr) {
@@ -4741,8 +4771,11 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             const spk::Profile& film = *lease;
             spk::FilmingParams probe = spk::digest_filming_params(film.is_negative(), true);
             digest_user_halation_preset(probe, film, p);
+            apply_user_halation(probe.halation, p);
             const bool reflected = probe.halation.active && probe.halation.back_reflection;
-            headroom_banded = reflected && p->halation_headroom_ev > 0.0f;
+            // The same actual exponent is used by full/fast/resident GPU
+            // and banded filming. No redundant pre-pass for disabled radius.
+            headroom_banded = reflected && probe.halation.headroom_ev > 0.0;
             signed_gate = reflected && plan.edge.layout.valid;
             if (reflected && p->fast_render && p->grain_active) {
                 // Keep the old layout/lifetime on the nine-plane particle
@@ -5233,10 +5266,11 @@ int spk_gpu_trim_idle_buffers(void) { return spk::gpu::trim_idle_buffers() ? 1 :
 int spk_cpu_topology(long long* out, int n) {
     if (!out || n <= 0) return 0;
     const spk::CpuTopology t = spk::parallel_cpu_topology();
-    const long long v[4] = {
+    const long long v[6] = {
         static_cast<long long>(t.cores), static_cast<long long>(t.big_cores),
-        static_cast<long long>(t.max_khz), static_cast<long long>(t.sum_max_khz)};
-    const int m = n < 4 ? n : 4;
+        static_cast<long long>(t.max_khz), static_cast<long long>(t.sum_max_khz),
+        static_cast<long long>(t.allowed_cores),static_cast<long long>(t.capacity_method)};
+    const int m=std::min(n,6);
     for (int i = 0; i < m; ++i) out[i] = v[i];
     return m;
 }
@@ -5733,7 +5767,7 @@ spk_status spk_simulate_cancellable(spk_engine* eng, const spk_image* in,
     // spk_simulate_tap. `in` is read for width/height just below, so guard it
     // (and its data) here rather than relying on the run_* callees.
     if (out) *out = {};
-    if (!eng || !p || !out || !valid_rgb_shape(in)) {
+    if (!eng || !p || !out || !valid_rgb_shape(in) || !valid_auto_meter_lock(p)) {
         return timing.finish(SPK_ERR_BAD_ARGS);
     }
     if (cancellation_requested(cancel, cancel_user_data)) {
@@ -5827,7 +5861,7 @@ spk_status spk_simulate_preview_cancellable(spk_engine* eng, const spk_image* in
     clear_last_error_message();
     spk::ScopedRenderTiming timing(spk::RTK_PREVIEW);
     if (out) *out = {};
-    if (!eng || !p || !out || !valid_rgb_shape(in)) {
+    if (!eng || !p || !out || !valid_rgb_shape(in) || !valid_auto_meter_lock(p)) {
         return timing.finish(SPK_ERR_BAD_ARGS);
     }
     if (cancellation_requested(cancel, cancel_user_data)) {
@@ -5864,6 +5898,14 @@ spk_status spk_simulate_preview_cancellable(spk_engine* eng, const spk_image* in
     // fire here — preview GPU use is governed solely by gpu_preview above. Clear
     // gpu_export on the preview copy so the two toggles stay independent.
     pp.gpu_export = 0;
+    if (pp.auto_exposure && !pp.auto_exposure_locked && pp.auto_exposure_method &&
+        std::strcmp(pp.auto_exposure_method,"adaptive_matrix")==0) {
+        double ev=0.0;
+        const spk_status st=spk_meter_exposure_ev_cancellable(eng,in,&pp,&ev,cancel,cancel_user_data);
+        if(st!=SPK_OK)return timing.finish(st);
+        pp.auto_exposure_locked=1;
+        pp.auto_exposure_lock_ev=static_cast<float>(ev);
+    }
     p = &pp;
     int max_size = p->preview_max_size > 0 ? p->preview_max_size : 640;
     int longest = in->width > in->height ? in->width : in->height;
@@ -5906,7 +5948,7 @@ spk_status spk_simulate_tap(spk_engine* eng, const spk_image* in,
                             spk_image* out) {
     clear_last_error_message();
     spk::ScopedRenderTiming timing(spk::RTK_TAP);
-    if (!out || !p || !tap_name || !in) {
+    if (!out || !p || !tap_name || !in || !valid_auto_meter_lock(p)) {
         return timing.finish(SPK_ERR_BAD_ARGS);
     }
 
@@ -5995,13 +6037,17 @@ spk_status spk_meter_exposure_ev_cancellable(spk_engine* eng,
                                              spk_cancel_check cancel,
                                              void* cancel_user_data) {
     clear_last_error_message();
-    if (!eng || !p || !out_ev || !valid_rgb_shape(in)) return SPK_ERR_BAD_ARGS;
+    if (!eng || !p || !out_ev || !valid_rgb_shape(in) || !valid_auto_meter_lock(p)) return SPK_ERR_BAD_ARGS;
     if (!supported_input_color_space(p->input_color_space)) return SPK_ERR_BAD_ARGS;
     if (cancellation_requested(cancel, cancel_user_data)) return SPK_ERR_CANCELLED;
 
     // AE off => the render applies no gain, so the caller's gain is unity (0 EV).
     *out_ev = 0.0;
     if (p->auto_exposure == 0) return SPK_OK;
+    if (meter_is_locked(p)) {
+        *out_ev=p->auto_exposure_lock_ev;
+        return SPK_OK;
+    }
 
     const int w = in->width, h = in->height;
 

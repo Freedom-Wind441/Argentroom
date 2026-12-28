@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
@@ -102,6 +104,30 @@ class CameraOutputRecipesUiTest {
         proof("camera-raw-indoor-profile")
         compose.onNodeWithText(app.getString(R.string.camera_output_apply)).performClick()
         compose.runOnIdle { assertEquals(WhiteBalance.CALIBRATED_AS_SHOT, applied?.rawWhiteBalance) }
+    }
+
+    @Test fun nativeFullRawIsExplicitNextShutterOptInAndCancelDoesNotApply() {
+        val app=RuntimeEnvironment.getApplication()
+        var open by mutableStateOf(true)
+        var native by mutableStateOf(false)
+        val applied=mutableListOf<Boolean>()
+        compose.setContent {
+            SpektraTheme(dark=true,dynamicColor=false){
+                if(open)CameraOutputDialog(null,CameraPixelLimit.MP12,12_000_000,
+                    nativeRawMode=native,onNativeRawModeChange={native=it;applied.add(it)},
+                    onDismiss={open=false}) { _,_->open=false }
+            }
+        }
+        val title=app.getString(R.string.camera_native_raw_title)
+        compose.onNodeWithText(title).performScrollTo().assertIsOff().performClick().assertIsOn()
+        compose.runOnIdle{assertFalse(native);assertTrue(applied.isEmpty())}
+        compose.onNodeWithText(app.getString(R.string.editor_cancel)).performClick()
+        compose.runOnIdle{assertFalse(native);assertTrue(applied.isEmpty());open=true}
+        compose.onNodeWithText(title).performScrollTo().assertIsOff().performClick()
+        compose.onNodeWithText(app.getString(R.string.camera_native_raw_note)).performScrollTo().assertIsDisplayed()
+        proof("camera-native-raw-opt-in")
+        compose.onNodeWithText(app.getString(R.string.camera_output_apply)).performClick()
+        compose.runOnIdle{assertTrue(native);assertEquals(listOf(true),applied)}
     }
 
 }

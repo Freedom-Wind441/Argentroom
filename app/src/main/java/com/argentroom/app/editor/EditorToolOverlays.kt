@@ -88,8 +88,8 @@ internal fun EditorToolOverlays(
         }
         AlertDialog(
             onDismissRequest=close,
-            title={Text(stringResource(R.string.editor_sample_title_wb))},
-            text={Text(stringResource(R.string.editor_sample_wait_reference))},
+            title={Text(stringResource(if(toolUi.sampleExposure)R.string.editor_sample_title_exposure else R.string.editor_sample_title_wb))},
+            text={Text(stringResource(if(toolUi.sampleExposure)R.string.meter_wait_reference else R.string.editor_sample_wait_reference))},
             confirmButton={TextButton(onClick=close){Text(stringResource(R.string.tool_cancel))}},
         )
     }
@@ -99,20 +99,64 @@ internal fun EditorToolOverlays(
         PixelSampleOverlay(
             // The WB tap must be registered to the true before ROI, not
             // a cropped/letterboxed developed film or its physical edge.
-            bitmap = if(toolUi.sampleWb)requireNotNull(grayBitmap)else requireNotNull(cropBmp),
+            bitmap = if(toolUi.sampleWb||toolUi.sampleExposure)requireNotNull(grayBitmap)else requireNotNull(cropBmp),
             title = when {
+                toolUi.sampleExposure -> stringResource(R.string.editor_sample_title_exposure)
                 toolUi.sampleWb -> stringResource(R.string.editor_sample_title_wb)
                 toolUi.sampleLuminance -> stringResource(R.string.editor_sample_title_tone)
                 else -> stringResource(R.string.editor_sample_title_color)
             },
             hint = when {
+                toolUi.sampleExposure -> stringResource(R.string.editor_sample_hint_exposure)
                 toolUi.sampleWb -> stringResource(if(grayDisplayAdjusted)R.string.editor_sample_hint_wb_adjusted else R.string.editor_sample_hint_wb_registered)
                 toolUi.sampleLuminance -> stringResource(R.string.editor_sample_hint_tone)
                 else -> stringResource(R.string.editor_sample_hint_color)
             },
             onPick = { r, g, b, nx, ny ->
                 val tool = toolVm.current
-                if (tool.sampleWb) {
+                if(tool.sampleExposure){
+                    val anchor=grayAnchor
+                    val frozen=runCatching{session.snapshot()}.getOrNull()
+                    val source=session.source.value
+                    if(anchor==null||frozen==null||!anchor.matchesCurrent(session,ctx,tool.cropOpen)){
+                        toolVm.onAction(EditorToolAction.CloseSample)
+                        scope.launch{scope.showEditorMessage(snackbarHost,ctx.getString(R.string.camera_spot_unreliable))}
+                        return@PixelSampleOverlay
+                    }
+                    val ticket=screen.grayPointGate.begin(screen.metadataEpoch.longValue,source,frozen)
+                    toolVm.onAction(EditorToolAction.CloseSample)
+                    scope.launch{
+                        fun current()=runCatching{
+                            !anchor.frame.retired&&screen.grayPointGate.accepts(ticket,screen.metadataEpoch.longValue,
+                                session.source.value,session.snapshot())&&anchor.matchesCurrent(session,ctx,toolVm.current.cropOpen)
+                        }.getOrDefault(false)
+                        try{
+                            if(!current())return@launch
+                            val lease=screen.sourceCache.acquire(anchor.frame)?:return@launch
+                            val result=lease.use{withContext(dispatchers.default){
+                                val cc=currentCoroutineContext()
+                                solveRegisteredExposurePoint(it,anchor,nx,ny){cc.ensureActive()}
+                            }}
+                            currentCoroutineContext().ensureActive()
+                            if(!current())return@launch
+                            if(result==null){
+                                scope.showEditorMessage(snackbarHost,ctx.getString(R.string.camera_spot_unreliable))
+                            }else{
+                                Snapshot.withMutableSnapshot{
+                                    state.meteringAnchor=result
+                                    state.autoExposureMethod="spot_point"
+                                    state.autoExposure=true
+                                }
+                                status=ctx.getString(R.string.meter_locked_ev,result.ev)
+                                previewTick++
+                            }
+                        }catch(cancelled:CancellationException){throw cancelled}
+                        catch(failure:Throwable){
+                            Diag.w("point exposure measurement failed: ${failure.javaClass.simpleName}")
+                            if(current())scope.showEditorMessage(snackbarHost,ctx.getString(R.string.camera_spot_unreliable))
+                        }
+                    }
+                }else if (tool.sampleWb) {
                     val anchor=grayAnchor
                     // Freeze the full edit *at confirmation*, not after a
                     // potentially slow worker. No result may overwrite a
@@ -181,7 +225,7 @@ internal fun EditorToolOverlays(
                 }
             },
             onCancel = {
-                if(toolVm.current.sampleWb)screen.grayPointGate.invalidate()
+                if(toolVm.current.sampleWb||toolVm.current.sampleExposure)screen.grayPointGate.invalidate()
                 toolVm.onAction(EditorToolAction.CloseSample)
             },
         )

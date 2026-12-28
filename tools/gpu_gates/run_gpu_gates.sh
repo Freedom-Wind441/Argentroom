@@ -136,6 +136,8 @@ for leg in "${legs[@]}"; do
     fi
     gate "$leg" gpu/tests/test_pointwise_chain.cpp test_pointwise_chain "vulkan_available=1"
     gate "$leg" gpu/tests/test_halation_gpu.cpp test_halation_gpu "engaged=1"
+    mkdir -p "$OUT/$leg/workgroup-proof"
+    gate "$leg" gpu/tests/test_halation_workgroup.cpp test_halation_workgroup "actual_group=(128|256)" "$OUT/$leg/workgroup-proof" "$ASSET" 0
     gate "$leg" gpu/tests/test_grain_gpu.cpp test_grain_gpu "engaged=1"
     gate "$leg" gpu/tests/test_fft_convolve_gpu.cpp test_fft_convolve_gpu "engaged=1"
     gate "$leg" gpu/tests/test_filming_stage_gpu.cpp test_filming_stage_gpu "engaged=1"

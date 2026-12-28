@@ -724,6 +724,8 @@ class EngineBoundaryInstrumentation : Instrumentation() {
         putI32("digital_intermediate_route", 0)
         putBool("digital_intermediate_blue_compensation", io.digitalIntermediateBlueCompensation)
         putBool("overscan_preserve_composition", filmEdge.preserveComposition)
+        putBool("auto_exposure_locked",camera.autoExposureLocked)
+        putF32("auto_exposure_lock_ev",camera.autoExposureLockEv)
     }
 
     /**

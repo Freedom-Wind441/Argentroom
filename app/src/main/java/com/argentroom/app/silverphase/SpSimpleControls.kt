@@ -46,6 +46,7 @@ internal fun SpSimpleLight(
     proof: (@Composable (SpPhotoProof) -> LiveContact?)? = null,
 ) {
     val s = host.state
+    SpJpegInputChoice(host)
     val print = !host.scanFilm && !host.digitalIntermediate
     if (print) {
         // The linked print intentionally holds a neutral card near its old value.

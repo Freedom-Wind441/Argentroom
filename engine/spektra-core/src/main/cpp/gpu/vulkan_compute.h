@@ -149,6 +149,17 @@ bool available();
 // context like available() does. Never throws.
 std::string device_info();
 
+#if defined(SPK_TEST_DRIVER_HEAP_LIMIT) && !defined(__ANDROID__)
+// Isolated host test hook: never present in Android products.
+struct DriverHeapTestState {
+    uint64_t own_bytes = 0, queries = 0, denials = 0;
+    uint32_t valid_heaps = 0;
+    bool queried = false;
+};
+void set_test_driver_heap_limit(uint64_t bytes, bool disable = false);
+DriverHeapTestState test_driver_heap_state();
+#endif
+
 // Release every persistent GPU buffer and pipeline the context has grown (#269).
 // The kernels' staging/work buffers are grow-only for speed, so one full-res
 // export leaves them sized for that export -- measured on SM-S948W as ~1.1 GiB of
@@ -831,6 +842,7 @@ struct HalationScatterDiagnostics {
     // Whole-frame route: staging bands uploaded (transfer granularity only).
     // Banded route (#281, reason "banded"): row bands + column bands of one blur.
     uint32_t bands = 0;
+    uint32_t workgroup_invocations = 0; // actual selected shader geometry, no inferred device name
     uint32_t dispatches = 0;
     uint32_t pass_submits = 0;  // queue submissions the compute pass was split into (#270)
     // Host-side wall clock: f64 -> f32 staging + upload copies, the pass's

@@ -149,6 +149,7 @@ data class CameraUiParams(
     val cameraToneWhites: Float = 0f,
     val cameraToneBlacks: Float = 0f,
     val cameraFilter: String = "",
+    val meteringAnchor:ExposureMeterAnchor?=null,
 )
 
 @Immutable

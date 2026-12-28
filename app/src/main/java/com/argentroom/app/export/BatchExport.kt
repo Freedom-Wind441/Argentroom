@@ -67,6 +67,8 @@ internal data class BatchExportSource(
     val onPublished: (Uri?) -> Unit = {},
     /** Shot-local metering, before render. The borrowed frame must not escape this call. */
     val onRawDecoded: ((ParamsState, LinearImage) -> Unit)? = null,
+    /** Shutter-local exposure anchor, after any required RAW framing proof. */
+    val onSourceDecoded:((ParamsState,LinearImage)->Unit)?=null,
     /** A camera print-only pixel ceiling. The retained original and editor are uncapped. */
     val cameraPixelLimit: Long? = null,
     /** Camera-only passive observations, never passed a writable pixel buffer. */
@@ -457,6 +459,7 @@ private suspend fun exportBatchPhoto(
             onDecodeFailure?.invoke(mismatch)
             throw mismatch
         }
+        source.onSourceDecoded?.invoke(state,image)
         val renderParams = state.toParams().forAppExport(fastNoise, fastRender)
         val params = if (descriptor.engineColorSpace == null) renderParams
             else descriptor.applyTo(renderParams)

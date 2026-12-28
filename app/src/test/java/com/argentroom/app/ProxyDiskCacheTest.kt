@@ -102,6 +102,17 @@ class ProxyDiskCacheTest {
     }
 
     @Test
+    fun hdrEvidenceRoundTripsWithoutUnknownFlagAcceptance() {
+        for(e in com.argentroom.app.render.JpegHdrInputEvidence.entries){
+            val header=ProxyHeader(512,384,"ProPhoto RGB",false,e)
+            assertEquals(header,ProxyHeader.decode(header.encode()))
+        }
+        val corrupted=ProxyHeader(4,4,"ProPhoto RGB",false).encode().order(ByteOrder.LITTLE_ENDIAN)
+        corrupted.putInt(20,0x400)
+        assertNull(ProxyHeader.decode(corrupted))
+    }
+
+    @Test
     fun foreignOrDamagedHeadersAreRejected() {
         fun good() = ProxyHeader(4, 4, "ProPhoto RGB", false).encode()
         // Wrong magic.

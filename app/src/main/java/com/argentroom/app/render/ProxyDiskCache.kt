@@ -36,12 +36,14 @@ import java.security.MessageDigest
  * a miss: a corrupt, truncated or foreign file is deleted and the source decoded normally.
  */
 internal object ProxyDiskCache {
-    internal const val FORMAT_VERSION = 1
-    private const val DIR_NAME = "proxy-cache-v$FORMAT_VERSION"
+    internal const val FORMAT_VERSION = 3
+    // Keep one bounded LRU storage bucket across header revisions. Old
+    // format keys cannot alias new ones and their bytes remain trim-able.
+    private const val DIR_NAME = "proxy-cache-v1"
     internal const val MAX_TOTAL_BYTES = 256L * 1024 * 1024
     private const val IDENTITY_SAMPLE_BYTES = 64 * 1024
 
-    class Hit(val image: LinearImage, val usedPlatformFallback: Boolean)
+    class Hit(val image: LinearImage, val usedPlatformFallback: Boolean,val jpegHdrEvidence:JpegHdrInputEvidence)
 
     /** Cache key for [request] on [uri], or null when this decode must not be cached. */
     fun keyFor(ctx: Context, uri: Uri, request: DecodedSourceCache.Request): String? {
@@ -64,7 +66,8 @@ internal object ProxyDiskCache {
     }
 
     /** Store [image] under [key]. Never throws; a failed write leaves no partial file behind. */
-    fun write(ctx: Context, key: String, image: LinearImage, usedPlatformFallback: Boolean) {
+    fun write(ctx: Context, key: String, image: LinearImage, usedPlatformFallback: Boolean,
+              jpegHdrEvidence:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN) {
         val dir = dir(ctx)
         if (!dir.isDirectory && !dir.mkdirs()) return
         val target = File(dir, "$key.bin")
@@ -72,7 +75,7 @@ internal object ProxyDiskCache {
         try {
             image.acquireDataLease().use { lease ->
                 val header = encodeHeader(
-                    ProxyHeader(image.width, image.height, image.colorSpace, usedPlatformFallback),
+                    ProxyHeader(image.width, image.height, image.colorSpace, usedPlatformFallback,jpegHdrEvidence),
                 )
                 val payload = lease.data.duplicate().order(ByteOrder.nativeOrder())
                 RandomAccessFile(temp, "rw").use { raf ->
@@ -109,7 +112,8 @@ internal object ProxyDiskCache {
         val data = ByteBuffer.allocateDirect(payloadBytes.toInt()).order(ByteOrder.nativeOrder())
         while (data.hasRemaining()) if (channel.read(data) < 0) return null
         data.flip()
-        Hit(LinearImage(data, header.width, header.height, colorSpace = header.colorSpace), header.usedPlatformFallback)
+        Hit(LinearImage(data, header.width, header.height, colorSpace = header.colorSpace),header.usedPlatformFallback,
+            header.jpegHdrEvidence)
     }
 
     /** Delete least-recently-used entries (by mtime) until the directory fits [maxBytes]. */
@@ -229,6 +233,7 @@ internal data class ProxyHeader(
     val height: Int,
     val colorSpace: String,
     val usedPlatformFallback: Boolean,
+    val jpegHdrEvidence:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN,
 ) {
     fun payloadBytes(): Long = width.toLong() * height.toLong() * 3L * Float.SIZE_BYTES
 
@@ -239,7 +244,7 @@ internal data class ProxyHeader(
         buffer.putInt(ProxyDiskCache.FORMAT_VERSION)
         buffer.putInt(width)
         buffer.putInt(height)
-        buffer.putInt(if (usedPlatformFallback) 1 else 0)
+        buffer.putInt((if (usedPlatformFallback) 1 else 0) or (jpegHdrEvidence.cacheCode shl 1))
         buffer.putInt(if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) LITTLE else BIG)
         buffer.putInt(cs.size)
         buffer.put(cs)
@@ -278,12 +283,13 @@ internal data class ProxyHeader(
             val order = b.int
             val csLen = b.int
             if (width !in 1..MAX_EDGE || height !in 1..MAX_EDGE) return null
-            if (flags !in 0..1) return null
+            if(flags<0)return null
+            val hdr=JpegHdrInputEvidence.fromCacheCode(flags ushr 1)?:return null
             val native = if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) LITTLE else BIG
             if (order != native) return null
             if (csLen !in 0..MAX_COLOR_SPACE_BYTES || b.remaining() != csLen) return null
             val cs = ByteArray(csLen).also { b.get(it) }
-            return ProxyHeader(width, height, String(cs, StandardCharsets.UTF_8), flags == 1)
+            return ProxyHeader(width,height,String(cs,StandardCharsets.UTF_8),(flags and 1)==1,hdr)
         }
     }
 }

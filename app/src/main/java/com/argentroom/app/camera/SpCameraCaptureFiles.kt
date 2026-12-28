@@ -3,6 +3,7 @@ package com.argentroom.app.camera
 
 import com.argentroom.app.camera.maxraw.MaxRawStaging
 import com.argentroom.app.camera.maxraw.RawSize
+import com.argentroom.app.camera.maxraw.nativeExposureAllowsDevelop
 import java.io.File
 import java.io.IOException
 import java.util.Properties
@@ -90,7 +91,19 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
             !original(false).exists() && !original(true).exists()) shutter.delete()
     }
 
-    fun enqueue(request: Request) = writeRequest(request, temporary, pending)
+    private fun Request.dedicatedExposureProven(): Boolean {
+        if (!dedicatedRawOnly) return true
+        val snapshot = shotSettings ?: return false
+        val requested = snapshot.shutterEvidence?.requestedSensorExposure ?: return true
+        return nativeExposureAllowsDevelop(requested,snapshot.nativeCapture?.sensorExposure,null)
+    }
+
+    fun enqueue(request: Request) {
+        // Private shutter admission and a sealed RAW source are not permission
+        // to publish a print at an unverified explicit hardware AE target.
+        if (!request.dedicatedExposureProven()) throw IOException("native RAW exposure unconfirmed")
+        writeRequest(request, temporary, pending)
+    }
 
     private fun writeRequest(request: Request, temp: File, destination: File) {
         val properties = Properties().apply {
@@ -120,7 +133,7 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
 
     fun start() = move(pending, running)
 
-    fun readQueued(): Request? = if (running.exists()) null else read(pending)
+    fun readQueued(): Request? = if (running.exists()) null else read(pending)?.takeIf { it.dedicatedExposureProven() }
 
     fun readInterrupted(): Request? = read(running)
 

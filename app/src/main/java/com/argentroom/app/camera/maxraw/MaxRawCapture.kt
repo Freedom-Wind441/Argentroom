@@ -28,8 +28,8 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
-/** Public back camera at its native 1x only. No physical streams or CameraX ownership here. */
-@TargetApi(31)
+/** Shared ownership lane. MAX retains its API 31+ admission; normal uses API 28+ sessions. */
+@TargetApi(28)
 internal object MaxRawCapture {
     data class Catalog(
         val ordinary: List<RawSize>,
@@ -50,8 +50,11 @@ internal object MaxRawCapture {
         val confirmedZoom: Float,
         val expectedFocalMm: Float,
         val expectedActiveId: String? = null, // required for a logical camera
+        val mode: NativeRawMode = NativeRawMode.Maximum,
+        val exposureIntent: NativeExposureIntent = NativeExposureIntent.Neutral,
     )
-    data class Outcome(val saved: File?, val reason: String?, val size: RawSize)
+    data class Outcome(val saved: File?, val reason: String?, val size: RawSize,
+        val receipt: NativeRawReceipt? = null)
     fun interface Handle { fun cancel() }
 
     private val occupied = AtomicBoolean()
@@ -59,13 +62,13 @@ internal object MaxRawCapture {
     private const val MAX = M.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
     private const val DEFAULT = M.SENSOR_PIXEL_MODE_DEFAULT
 
-    private fun sizes(map: StreamConfigurationMap?): List<RawSize> = buildList {
+    internal fun sizes(map: StreamConfigurationMap?): List<RawSize> = buildList {
         map?.getOutputSizes(RAW)?.forEach { add(RawSize(it.width, it.height)) }
         runCatching { map?.getHighResolutionOutputSizes(RAW) }.getOrNull()
             ?.forEach { add(RawSize(it.width, it.height)) }
     }.distinct()
 
-    private fun meterSize(map: StreamConfigurationMap?) =
+    internal fun meterSize(map: StreamConfigurationMap?) =
         map?.getOutputSizes(ImageFormat.YUV_420_888)?.filter {
             it.width in 320..1280 && it.height in 240..720
         }?.minByOrNull { abs(it.width * it.height - 640 * 480) }
@@ -74,6 +77,7 @@ internal object MaxRawCapture {
      * than advertised independent sizes. A regular Bayer remosaic candidate
      * must have a RAW + non-RAW pair in the SAME maximum-mode combination.
      * Do not confuse normal preview stream sizes with maximum-mode sizes. */
+    @TargetApi(31)
     private fun mixedOptions(c: C, mode: StreamConfigurationMap?, raws: List<RawSize>): Map<RawSize, MaxRawAuxiliary> {
         val supported = setOf(ImageFormat.YUV_420_888, ImageFormat.JPEG)
         val available = supported.associateWith { format ->
@@ -98,6 +102,7 @@ internal object MaxRawCapture {
         }.toMap()
     }
 
+    @TargetApi(31)
     private fun inspect(c: C): Catalog {
         val normal = c.get(C.SCALER_STREAM_CONFIGURATION_MAP)
         val ordinary = sizes(normal)
@@ -139,6 +144,34 @@ internal object MaxRawCapture {
         } catch (e: Exception) { unavailable("probe_" + e.javaClass.simpleName) }
     }
 
+    /** Actual target capability, deliberately independent of the old app's
+     * software film-EV slider. Never clamp an unsupported value. */
+    fun exposurePlan(manager: CameraManager, id: String, physicalId: String?,
+        mode: NativeRawMode, intent: NativeExposureIntent): NativeExposurePlan? = runCatching {
+        if (intent.index == 0) return NativeExposurePlan.Neutral
+        if (id !in manager.cameraIdList) return null
+        exposurePlan(manager,manager.getCameraCharacteristics(id),physicalId,mode,intent)
+    }.getOrNull()
+
+    private fun exposurePlan(manager: CameraManager, c: C, physicalId: String?,
+        mode: NativeRawMode, intent: NativeExposureIntent): NativeExposurePlan? {
+        if (intent.index == 0) return NativeExposurePlan.Neutral
+        if (mode is NativeRawMode.Normal && physicalId != null) return null
+        fun range(source: C, requireRequest: Boolean): NativeExposureRange? {
+            if (requireRequest && Q.CONTROL_AE_EXPOSURE_COMPENSATION !in source.availableCaptureRequestKeys) return null
+            if (R.CONTROL_AE_EXPOSURE_COMPENSATION !in source.availableCaptureResultKeys ||
+                R.CONTROL_AE_MODE !in source.availableCaptureResultKeys ||
+                R.CONTROL_AE_STATE !in source.availableCaptureResultKeys) return null
+            val limits = source.get(C.CONTROL_AE_COMPENSATION_RANGE) ?: return null
+            val step = source.get(C.CONTROL_AE_COMPENSATION_STEP) ?: return null
+            return NativeExposureRange(limits.lower,limits.upper,step.numerator,step.denominator)
+        }
+        if (physicalId != null && physicalId !in c.physicalCameraIds) return null
+        val physical = physicalId?.let { range(manager.getCameraCharacteristics(it),false) }
+        return planNativeExposure(intent,range(c,true),physical,physicalId != null,
+            mode is NativeRawMode.Normal && physicalId != null)
+    }
+
     /** Call after CLOSED, in foreground with CAMERA permission and a memory lease.
      * Null means rejected synchronously. Otherwise onFinished is the only rebind fence.
      * onStalled is diagnostic only, never rebind from it. Both callbacks on main. */
@@ -147,7 +180,8 @@ internal object MaxRawCapture {
         onStalled: (String) -> Unit,
         onFinished: (Outcome) -> Unit,
     ): Handle? {
-        if (Build.VERSION.SDK_INT < 31 || !occupied.compareAndSet(false, true)) return null
+        val minApi = if (request.mode is NativeRawMode.Normal) 28 else 31
+        if (Build.VERSION.SDK_INT < minApi || !occupied.compareAndSet(false, true)) return null
         return try {
             Run(manager, request, onStalled, onFinished).also { it.launch() }
         } catch (e: Exception) { occupied.set(false); null }
@@ -157,8 +191,9 @@ internal object MaxRawCapture {
         val manager: CameraManager, val spec: Request,
         val stalled: (String) -> Unit, val finished: (Outcome) -> Unit,
     ) : Handle {
+        val normal = spec.mode as? NativeRawMode.Normal
         val main = Handler(Looper.getMainLooper())
-        val thread = HandlerThread("ArgentMaxRaw")
+        val thread = HandlerThread("ArgentNativeRaw")
         lateinit var lane: Handler
         val executor = Executor { task -> lane.post(task) }
         val gate = RawBarrier()
@@ -176,6 +211,9 @@ internal object MaxRawCapture {
         var result: TotalCaptureResult? = null
         var shooting = false
         var saved: File? = null
+        var receipt: NativeRawReceipt? = null
+        var exposurePlan = NativeExposurePlan.Neutral
+        var retainReason: String? = null
         var failure: String? = null
         var deadline = 0
         val tag = Any()
@@ -194,7 +232,9 @@ internal object MaxRawCapture {
         private inline fun guarded(block: () -> Unit) {
             if (gate.stopping) return
             if (cancelled.get()) return stop("cancelled")
-            try { block() } catch (e: Exception) { stop(e.javaClass.simpleName) }
+            try { block() }
+            catch (e: NormalRawRejected) { stop(e.reason) }
+            catch (e: Exception) { stop(e.javaClass.simpleName) }
             catch (_: OutOfMemoryError) { stop("memory") }
         }
         private fun watch(name: String, ms: Long) {
@@ -212,6 +252,43 @@ internal object MaxRawCapture {
             if (!rawFramingAllowed(spec.confirmedZoom, spec.expectedFocalMm, spec.exifOrientation)) return stop("framing")
             if (spec.cameraId !in manager.cameraIdList) return stop("not_public")
             chars = manager.getCameraCharacteristics(spec.cameraId)
+            // Revalidate after CameraX has actually closed and before creating
+            // any independent session. The earlier preflight is not a HAL proof.
+            exposurePlan = MaxRawCapture.exposurePlan(manager,chars,spec.expectedActiveId,spec.mode,spec.exposureIntent)
+                ?: return stop("exposure_unavailable")
+            if (normal != null) {
+                val id = spec.expectedActiveId
+                val source = NormalRawCamera.source(manager, chars, id) ?: return stop("physical_metadata")
+                if (normal.lens !in NormalRawCamera.inspect(spec.cameraId, id, chars, source) ||
+                    normal.lens.size != spec.size || normal.lens.focalMm != spec.expectedFocalMm ||
+                    normal.exif != spec.exifOrientation) return stop("normal_lens")
+                physicalChars = source
+                if (spec.reservedBytes < spec.size.reserveBytes) return stop("budget")
+            } else {
+                admitMaximum()
+                if (gate.stopping) return
+            }
+            if (!spec.destination.isAbsolute || !spec.destination.name.endsWith(".dng", true)) return stop("path")
+            val dir = spec.destination.parentFile
+            if (dir == null || !dir.isDirectory || dir.usableSpace < spec.size.diskBytes ||
+                spec.destination.exists()) return stop("storage")
+            val focusCamera = if (normal != null) requireNotNull(physicalChars) else chars
+            val af = focusCamera.get(C.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+            afMode = when {
+                M.CONTROL_AF_MODE_AUTO in af -> M.CONTROL_AF_MODE_AUTO
+                M.CONTROL_AF_MODE_CONTINUOUS_PICTURE in af -> M.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                focusCamera.get(C.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f -> M.CONTROL_AF_MODE_OFF
+                else -> return stop("af")
+            }
+            watch("open", 4000)
+            gate.beginOpen()
+            try { manager.openCamera(spec.cameraId, executor, deviceEvents) }
+            catch (e: Exception) { gate.rejected(); stop(e.javaClass.simpleName) }
+            catch (_: OutOfMemoryError) { gate.rejected(); stop("open_memory") }
+        }
+
+        @TargetApi(31)
+        private fun admitMaximum() {
             val catalog = inspect(chars)
             if (spec.size !in catalog.choices) return stop(catalog.reason ?: "size")
             mixed = catalog.mixed[spec.size]
@@ -228,22 +305,6 @@ internal object MaxRawCapture {
                 physicalChars = pc
             }
             if (spec.reservedBytes < catalog.reserveBytes(spec.size)) return stop("budget")
-            if (!spec.destination.isAbsolute || !spec.destination.name.endsWith(".dng", true)) return stop("path")
-            val dir = spec.destination.parentFile
-            if (dir == null || !dir.isDirectory || dir.usableSpace < spec.size.diskBytes ||
-                spec.destination.exists()) return stop("storage")
-            val af = chars.get(C.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
-            afMode = when {
-                M.CONTROL_AF_MODE_AUTO in af -> M.CONTROL_AF_MODE_AUTO
-                M.CONTROL_AF_MODE_CONTINUOUS_PICTURE in af -> M.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                chars.get(C.LENS_INFO_MINIMUM_FOCUS_DISTANCE) == 0f -> M.CONTROL_AF_MODE_OFF
-                else -> return stop("af")
-            }
-            watch("open", 4000)
-            gate.beginOpen()
-            try { manager.openCamera(spec.cameraId, executor, deviceEvents) }
-            catch (e: Exception) { gate.rejected(); stop(e.javaClass.simpleName) }
-            catch (_: OutOfMemoryError) { gate.rejected(); stop("open_memory") }
         }
 
         private val deviceEvents = object : CameraDevice.StateCallback() {
@@ -267,7 +328,8 @@ internal object MaxRawCapture {
         }
         private fun configure(d: CameraDevice) {
             watch("configure", 4000)
-            val y = requireNotNull(meterSize(chars.get(C.SCALER_STREAM_CONFIGURATION_MAP)))
+            val source = if (normal == null) chars else requireNotNull(physicalChars)
+            val y = requireNotNull(meterSize(source.get(C.SCALER_STREAM_CONFIGURATION_MAP)))
             val a = ImageReader.newInstance(y.width, y.height, ImageFormat.YUV_420_888, 2)
             meter = a
             a.setOnImageAvailableListener({ r -> guarded { r.acquireLatestImage()?.close() } }, lane)
@@ -279,17 +341,19 @@ internal object MaxRawCapture {
                     pair()
                 }
             } }, lane)
-            val outputs = mutableListOf(
-                OutputConfiguration(a.surface).apply { addSensorPixelModeUsed(DEFAULT) },
-                OutputConfiguration(b.surface).apply { addSensorPixelModeUsed(MAX) },
-            )
+            fun output(reader: ImageReader, mode: Int) = OutputConfiguration(reader.surface).apply {
+                normal?.lens?.physicalId?.let { setPhysicalCameraId(it) }
+                if (Build.VERSION.SDK_INT >= 31 && (normal == null ||
+                        Q.SENSOR_PIXEL_MODE in chars.availableCaptureRequestKeys)) addSensorPixelModeUsed(mode)
+            }
+            val outputs = mutableListOf(output(a, DEFAULT), output(b, if (normal == null) MAX else DEFAULT))
             mixed?.let { companion ->
                 val reader = ImageReader.newInstance(companion.size.width,companion.size.height,companion.format,1)
                 auxiliary = reader
                 // No extra shutter, decoding, image storage, or advertising
                 // the auxiliary image as a RAW. Consume immediately to keep HAL free.
                 reader.setOnImageAvailableListener({ r -> guarded { r.acquireNextImage()?.close() } },lane)
-                outputs += OutputConfiguration(reader.surface).apply { addSensorPixelModeUsed(MAX) }
+                outputs += output(reader, MAX)
             }
             val config = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, executor,
                 object : CameraCaptureSession.StateCallback() {
@@ -308,15 +372,38 @@ internal object MaxRawCapture {
 
         private fun request(still: Boolean, trigger: Boolean = false): Q {
             val d = requireNotNull(camera)
-            return d.createCaptureRequest(if (still) CameraDevice.TEMPLATE_STILL_CAPTURE
-                else CameraDevice.TEMPLATE_PREVIEW).apply {
+            val template = if (still) CameraDevice.TEMPLATE_STILL_CAPTURE else CameraDevice.TEMPLATE_PREVIEW
+            val physical = normal?.lens?.physicalId
+            val source = if (normal == null) chars else requireNotNull(physicalChars)
+            val variable = normal != null && (source.get(C.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.size ?: 0) > 1
+            val builder = if (physical != null && variable) d.createCaptureRequest(template, setOf(physical))
+                else d.createCaptureRequest(template)
+            return builder.apply {
                 addTarget(requireNotNull(if (still) raw else meter).surface)
-                set(Q.SENSOR_PIXEL_MODE, if (still) MAX else DEFAULT)
+                val keys = chars.availableCaptureRequestKeys
+                if (Build.VERSION.SDK_INT >= 31 && (normal == null || Q.SENSOR_PIXEL_MODE in keys))
+                    set(Q.SENSOR_PIXEL_MODE, if (still && normal == null) MAX else DEFAULT)
+                if (normal != null) {
+                    set(Q.CONTROL_AWB_MODE, M.CONTROL_AWB_MODE_AUTO)
+                    if (Q.DISTORTION_CORRECTION_MODE in keys &&
+                        M.DISTORTION_CORRECTION_MODE_OFF in
+                            (chars.get(C.DISTORTION_CORRECTION_AVAILABLE_MODES) ?: intArrayOf()))
+                        set(Q.DISTORTION_CORRECTION_MODE, M.DISTORTION_CORRECTION_MODE_OFF)
+                    if (variable) {
+                        if (physical == null) set(Q.LENS_FOCAL_LENGTH, spec.expectedFocalMm)
+                        else setPhysicalCameraKey(Q.LENS_FOCAL_LENGTH, spec.expectedFocalMm, physical)
+                    }
+                    if (Q.CONTROL_VIDEO_STABILIZATION_MODE in keys)
+                        set(Q.CONTROL_VIDEO_STABILIZATION_MODE, M.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                    if (Build.VERSION.SDK_INT >= 31 && Q.SCALER_ROTATE_AND_CROP in keys)
+                        set(Q.SCALER_ROTATE_AND_CROP, M.SCALER_ROTATE_AND_CROP_NONE)
+                }
                 set(Q.CONTROL_MODE, M.CONTROL_MODE_AUTO)
                 set(Q.CONTROL_AE_MODE, M.CONTROL_AE_MODE_ON)
+                exposurePlan.logical?.let { set(Q.CONTROL_AE_EXPOSURE_COMPENSATION,it.index) }
                 set(Q.CONTROL_AF_MODE, afMode)
                 if (trigger) set(Q.CONTROL_AF_TRIGGER, M.CONTROL_AF_TRIGGER_START)
-                if (Q.CONTROL_ZOOM_RATIO in chars.availableCaptureRequestKeys) set(Q.CONTROL_ZOOM_RATIO, 1f)
+                if (Build.VERSION.SDK_INT >= 30 && Q.CONTROL_ZOOM_RATIO in keys) set(Q.CONTROL_ZOOM_RATIO, 1f)
                 if (still) {
                     auxiliary?.let { addTarget(it.surface) }
                     // DngCreator uses the reported lens shading map for accurate
@@ -334,6 +421,7 @@ internal object MaxRawCapture {
             s.setRepeatingRequest(request(false), captures, lane)
             if (afMode != M.CONTROL_AF_MODE_OFF) s.capture(request(false, true), captures, lane)
         }
+        @TargetApi(31)
         private fun optics(r: TotalCaptureResult): Boolean {
             if (logical && r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) != spec.expectedActiveId) return false
             val physical = spec.expectedActiveId?.let { r.physicalCameraTotalResults[it] }
@@ -345,6 +433,7 @@ internal object MaxRawCapture {
          * another camera. Prefer its same-frame result if available; otherwise
          * permit the logical active-camera metadata only when the static raw
          * calibration/geometry agree exactly. No guessing a colour matrix. */
+        @TargetApi(31)
         private fun rawMetadata(r: TotalCaptureResult, timestamp:Long): Pair<C,R>? {
             val pc=physicalChars ?: return chars to r
             val pr=spec.expectedActiveId?.let { r.physicalCameraTotalResults[it] }
@@ -367,17 +456,33 @@ internal object MaxRawCapture {
                 chars.get(C.SENSOR_COLOR_TRANSFORM1)!=null && chars.get(C.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)!=null
             return if(same) chars to r else null
         }
+        private fun confirmedAutoExposure(r: R): Boolean =
+            r.get(R.CONTROL_AE_MODE) == M.CONTROL_AE_MODE_ON &&
+                r.get(R.CONTROL_AE_STATE) in setOf(M.CONTROL_AE_STATE_CONVERGED,M.CONTROL_AE_STATE_LOCKED)
+
         private val captures = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: Q, r: TotalCaptureResult) = guarded {
                 if (q.tag === tag) {
                     result = r
                     pair()
                 } else if (!shooting) {
-                    val af = r.get(R.CONTROL_AF_STATE)
-                    val ae = r.get(R.CONTROL_AE_STATE)
+                    val meterResult = if (normal == null) r else
+                        NormalRawCamera.result(r,spec.expectedActiveId) ?: return@guarded stop("physical_meter")
+                    if (normal != null) {
+                        val awb = meterResult.get(R.CONTROL_AWB_STATE)
+                        if (awb != M.CONTROL_AWB_STATE_CONVERGED && awb != M.CONTROL_AWB_STATE_LOCKED)
+                            return@guarded
+                        if (meterResult.get(R.LENS_STATE) == M.LENS_STATE_MOVING ||
+                            meterResult.get(R.LENS_FOCAL_LENGTH)?.let { abs(it-spec.expectedFocalMm) < .05f } != true)
+                            return@guarded
+                    }
+                    if (exposurePlan.logical != null && !exposurePlan.metered(r.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                            confirmedAutoExposure(r))) return@guarded
+                    val af = meterResult.get(R.CONTROL_AF_STATE)
+                    val ae = meterResult.get(R.CONTROL_AE_STATE)
                     if ((afMode == M.CONTROL_AF_MODE_OFF || af == M.CONTROL_AF_STATE_FOCUSED_LOCKED) &&
                         (ae == M.CONTROL_AE_STATE_CONVERGED || ae == M.CONTROL_AE_STATE_LOCKED)) {
-                        if (!optics(r)) return@guarded stop("meter_optics")
+                        if (normal == null && !optics(r)) return@guarded stop("meter_optics")
                         shooting = true
                         watch("pair", 12000)
                         s.stopRepeating()
@@ -396,18 +501,42 @@ internal object MaxRawCapture {
         private fun pair() {
             val i = image ?: return
             val r = result ?: return
-            val used = runCatching { r.get(R.SENSOR_RAW_BINNING_FACTOR_USED) }.getOrNull()
-            if (!regularMaximumBayer(grouped,mixed != null,used)) return stop("grouped_raw_result")
-            if (i.format != RAW || i.width != spec.size.width || i.height != spec.size.height ||
-                !rawMatches(i.timestamp, r.get(R.SENSOR_TIMESTAMP), r.get(R.SENSOR_PIXEL_MODE) == MAX, optics(r)))
-                return stop("frame_mismatch")
-            val metadata = rawMetadata(r,i.timestamp) ?: return stop("physical_calibration")
+            val metadata = if (normal != null) {
+                val source = requireNotNull(physicalChars)
+                val still = NormalRawCamera.checkStill(normal, source, r, i)
+                source to still
+            } else {
+                val used = runCatching { r.get(R.SENSOR_RAW_BINNING_FACTOR_USED) }.getOrNull()
+                if (!regularMaximumBayer(grouped,mixed != null,used)) return stop("grouped_raw_result")
+                if (i.format != RAW || i.width != spec.size.width || i.height != spec.size.height ||
+                    !rawMatches(i.timestamp, r.get(R.SENSOR_TIMESTAMP), r.get(R.SENSOR_PIXEL_MODE) == MAX, optics(r)))
+                    return stop("frame_mismatch")
+                rawMetadata(r,i.timestamp) ?: return stop("physical_calibration")
+            }
+            if (cancelled.get()) return stop("cancelled")
+            val reported = metadata.second
+            val actualExposure = if (exposurePlan.logical == null) null else exposurePlan.verified(r.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                confirmedAutoExposure(r),reported !== r,reported.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                confirmedAutoExposure(reported))
+            // A genuine captured RAW still belongs to its photographer. A
+            // missing/mismatched nonzero AE result blocks automatic develop,
+            // not the lossless private DNG write. Its admission journal is
+            // never a publication queue, including after process death.
+            if (exposurePlan.logical != null && actualExposure == null) retainReason = "exposure_unconfirmed_retained"
+            // Diagnostic fields cannot invalidate a verified maximum capture.
+            runCatching { reported.get(R.LENS_FOCAL_LENGTH) }.getOrNull()?.let { focal ->
+                receipt = NativeRawReceipt(RawSize(i.width,i.height), spec.cameraId,
+                    if (normal != null) spec.expectedActiveId else if (logical) r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
+                    i.timestamp, focal, if (Build.VERSION.SDK_INT >= 31) reported.get(R.SENSOR_PIXEL_MODE) else null,
+                    maximum = normal == null, orientation = spec.exifOrientation, sensorExposure = actualExposure)
+            }
             val writer = Thread({
                 var out: File? = null
                 var error: String? = null
                 try { out = writeDng(i, metadata.first, metadata.second) }
                 catch (e: Exception) { error = "write_" + e.javaClass.simpleName }
                 catch (_: OutOfMemoryError) { error = "write_memory" }
+                catch (_: AssertionError) { error = "dng_metadata" }
                 finally {
                     runCatching { i.close() }
                     lane.post {
@@ -447,7 +576,7 @@ internal object MaxRawCapture {
                     stream.fd.sync()
                 }
                 check(tmp.length() >= spec.size.pixels * 2)
-                if (grouped) {
+                if (grouped || normal != null) {
                     // Never seal or retain an invalid 2x2 CFA masquerade. The
                     // real result already proved regular Bayer; independently
                     // inspect the DNG writer's actual raw IFD, dimensions, pattern.
@@ -458,7 +587,7 @@ internal object MaxRawCapture {
                         M.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_BGGR -> listOf(2,1,1,0)
                         else -> error("CFA")
                     }
-                    check(verifyMaximumBayerDng(tmp,spec.size,pattern)) { "max DNG CFA mismatch" }
+                    check(verifyMaximumBayerDng(tmp,spec.size,pattern,normal)) { "DNG metadata mismatch" }
                 }
                 completeFile = true
                 staging.sealVerified(spec.size, digest.digest().rawDigestHex())
@@ -492,7 +621,8 @@ internal object MaxRawCapture {
             ++deadline
             runCatching { raw?.close() }
             raw = null
-            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else null, spec.size)
+            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else retainReason, spec.size,
+                receipt.takeIf { saved != null })
             thread.quitSafely()
             main.post {
                 occupied.set(false)

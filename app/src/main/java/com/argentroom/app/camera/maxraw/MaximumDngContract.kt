@@ -9,7 +9,8 @@ import java.io.RandomAccessFile
  * DNG whose actual raw IFD has the expected full-size, uncompressed 16-bit
  * 2×2 Bayer CFA and in-range strip/tile payload. Missing/ambiguous metadata is
  * a capture failure, never repaired by guessing or writing different tags. */
-internal fun verifyMaximumBayerDng(file: File, size: RawSize, expectedPattern: List<Int>): Boolean = runCatching {
+internal fun verifyMaximumBayerDng(file: File, size: RawSize, expectedPattern: List<Int>,
+    normal: NativeRawMode.Normal? = null): Boolean = runCatching {
     require(size.valid && expectedPattern.size == 4 && expectedPattern.sorted() == listOf(0,1,1,2))
     RandomAccessFile(file,"r").use { f ->
         val length = f.length()
@@ -39,7 +40,8 @@ internal fun verifyMaximumBayerDng(file: File, size: RawSize, expectedPattern: L
         val visited=mutableSetOf<Long>()
         var dngVersion=false
         var matches=0
-        val keys=setOf(256,257,258,259,262,273,279,324,325,330,33421,33422,50706)
+        val keys=setOf(256,257,258,259,262,273,279,324,325,330,33421,33422,50706) +
+            if (normal == null) emptySet() else setOf(274,37386,50719,50720,50829)
         while(pending.isNotEmpty()) {
             val offset=pending.removeFirst()
             if(offset==0L || !visited.add(offset)) continue
@@ -62,9 +64,31 @@ internal fun verifyMaximumBayerDng(file: File, size: RawSize, expectedPattern: L
             if(one(262)!=32803L || one(256)!=size.width.toLong() || one(257)!=size.height.toLong()) continue
             if(one(258)!=16L || (one(259) ?: 1L)!=1L ||
                 values(tags[33421],2)!=listOf(2L,2L) || values(tags[33422],4)!=expectedPattern.map(Int::toLong)) continue
+            if (normal != null) {
+                // Our unthumbnailed DngCreator writes Orientation and the focal
+                // RATIONAL in IFD0. Reject ambiguous or already cropped output.
+                check(visited.size == 1 && one(274) == normal.exif.toLong())
+                val focal = requireNotNull(tags[37386])
+                check(focal.type == 5 && focal.count == 1L)
+                seek(focal.data,4)
+                seek(long(),8)
+                val numerator = long()
+                val denominator = long()
+                check(denominator > 0 && kotlin.math.abs(numerator.toDouble()/denominator-normal.lens.focalMm) < .061)
+                val pre = normal.lens.pre
+                val active = values(tags[50829],4)
+                check(active.size == 4 && active[2] <= size.height && active[3] <= size.width &&
+                    active[2]-active[0] == pre.height.toLong() && active[3]-active[1] == pre.width.toLong())
+                val origin = values(tags[50719],2)
+                val crop = values(tags[50720],2)
+                check(origin.size == 2 && crop.size == 2)
+                // Android's standard interpolation border is 8 pixels per edge.
+                check(origin.all { it <= 8 } && crop[0]+2*origin[0] == pre.width.toLong() &&
+                    crop[1]+2*origin[1] == pre.height.toLong())
+            }
             val tile=tags.containsKey(324)
-            val starts=values(tags[if(tile)324 else 273],4096)
-            val counts=values(tags[if(tile)325 else 279],4096)
+            val starts=values(tags[if(tile)324 else 273],if (normal == null) 4096 else 32768)
+            val counts=values(tags[if(tile)325 else 279],if (normal == null) 4096 else 32768)
             if(starts.isEmpty() || starts.size!=counts.size || counts.sum()<size.pixels*2L ||
                 starts.zip(counts).any { (start,n) -> start !in 8L..length || n !in 1L..(length-start) }) continue
             matches++

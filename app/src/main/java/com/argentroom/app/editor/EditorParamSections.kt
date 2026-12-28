@@ -58,9 +58,15 @@ internal fun ButtonIcon(icon: androidx.compose.ui.graphics.vector.ImageVector) {
 }
 
 @Composable
-internal fun InputSection(s: ParamsState, onEditCrop: () -> Unit) {
+internal fun InputSection(s: ParamsState,onEditCrop:()->Unit,
+    jpegHdrEvidence:com.argentroom.app.render.JpegHdrInputEvidence=com.argentroom.app.render.JpegHdrInputEvidence.UNKNOWN) {
     var expanded by remember { mutableStateOf(true) }
     SectionCard(stringResource(R.string.editor_input_title), expanded, { expanded = it }) {
+        if(jpegHdrEvidence.canChoose){
+            SwitchRow(stringResource(R.string.photo_input_sdr_base),s.cameraJpegBaseOnly,
+                {s.cameraJpegBaseOnly=it},stringResource(R.string.photo_input_hdr_help))
+        }else if(jpegHdrEvidence==com.argentroom.app.render.JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP)
+            InstrumentTooltip(stringResource(R.string.photo_input_hdr_unavailable))
         // Honesty: the engine's input space is fixed to linear ProPhoto RGB (the
         // runtime InputColorSpace enum has a single value). RAW imports are decoded
         // ACES2065-1 -> ProPhoto and photos are converted sRGB -> ProPhoto before the
@@ -309,6 +315,7 @@ internal fun SimulationSection(
     onOpenPrintCurves: () -> Unit,
     onFilmProfileChange: (String) -> Unit,
     onPrintProfileChange: (String) -> Unit,
+    onMeteringMethod:(String?)->Unit,
     photoDateStamp: String? = null,
     filmPreviewHost: StockPreviewHost? = null,
     printPreviewHost: StockPreviewHost? = null,
@@ -369,9 +376,14 @@ internal fun SimulationSection(
                     autoExposure = s.autoExposure,
                     autoExposureMethod = s.autoExposureMethod,
                     methods = com.argentroom.app.look.editorMeters,
-                    onAutoExposureChange = { s.autoExposure = it },
-                    onMethodChange = { s.autoExposureMethod = it },
+                    onAutoExposureChange = { if(!it)onMeteringMethod(null) else s.autoExposure=true },
+                    onMethodChange = onMeteringMethod,
                 )
+                if(s.autoExposure&&s.meteringAnchor?.method==s.autoExposureMethod){
+                    InstrumentTooltip(stringResource(R.string.meter_locked_ev,requireNotNull(s.meteringAnchor).ev))
+                    InstrumentTooltip(stringResource(R.string.meter_anchor_hint))
+                    OutlinedButton(onClick={onMeteringMethod(s.autoExposureMethod)}){Text(stringResource(R.string.meter_remeter))}
+                }
             }
             SimPart.FILM_FORMAT -> {
                 Instrument(InstrumentKind.LENS_GRID, stringResource(R.string.editor_sim_film_format), s.filmFormatMm,

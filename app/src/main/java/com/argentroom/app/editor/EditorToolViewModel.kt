@@ -34,6 +34,7 @@ internal data class EditorToolUiState(
     val sampleOpen: Boolean = false,
     val sampleLuminance: Boolean = false,
     val sampleWb: Boolean = false,
+    val sampleExposure:Boolean=false,
     val maskIndex: Int = 0,
 ) {
     /** True while an overlay owns the preview's gestures. */
@@ -45,6 +46,7 @@ internal data class EditorToolUiState(
             cropOpen -> EditorOverlayTool.CROP
             maskGeometryOpen -> EditorOverlayTool.MASK_GEOMETRY
             sampleOpen && sampleWb -> EditorOverlayTool.WHITE_BALANCE_SAMPLE
+            sampleOpen && sampleExposure -> EditorOverlayTool.EXPOSURE_SAMPLE
             sampleOpen && sampleLuminance -> EditorOverlayTool.MASK_SAMPLE_LUMINANCE
             sampleOpen -> EditorOverlayTool.MASK_SAMPLE_COLOR
             else -> EditorOverlayTool.NONE
@@ -57,9 +59,11 @@ internal data class EditorToolUiState(
             maskGeometryOpen = overlay == EditorOverlayTool.MASK_GEOMETRY,
             sampleOpen = overlay == EditorOverlayTool.MASK_SAMPLE_COLOR ||
                 overlay == EditorOverlayTool.MASK_SAMPLE_LUMINANCE ||
-                overlay == EditorOverlayTool.WHITE_BALANCE_SAMPLE,
+                overlay == EditorOverlayTool.WHITE_BALANCE_SAMPLE ||
+                overlay == EditorOverlayTool.EXPOSURE_SAMPLE,
             sampleLuminance = overlay == EditorOverlayTool.MASK_SAMPLE_LUMINANCE,
             sampleWb = overlay == EditorOverlayTool.WHITE_BALANCE_SAMPLE,
+            sampleExposure=overlay==EditorOverlayTool.EXPOSURE_SAMPLE,
             maskIndex = maskIndex,
         )
     }
@@ -73,6 +77,7 @@ internal sealed interface EditorToolAction {
 
     /** Gray-point white-balance eyedropper. */
     data object PickNeutral : EditorToolAction
+    data object PickExposure : EditorToolAction
 
     /** Eyedropper for mask [index]'s luminance ([luminance]) or colour target. */
     data class SampleMask(val index: Int, val luminance: Boolean) : EditorToolAction
@@ -114,13 +119,14 @@ internal class EditorToolViewModel : ViewModel() {
             is EditorToolAction.EditMaskOnPhoto ->
                 state.copy(maskIndex = action.index, maskGeometryOpen = true)
             EditorToolAction.CloseMaskGeometry -> state.copy(maskGeometryOpen = false)
-            EditorToolAction.PickNeutral -> state.copy(sampleWb = true, sampleOpen = true)
+            EditorToolAction.PickNeutral -> state.copy(sampleWb = true,sampleExposure=false,sampleOpen = true)
+            EditorToolAction.PickExposure -> state.copy(sampleWb=false,sampleExposure=true,sampleOpen=true)
             is EditorToolAction.SampleMask -> state.copy(
                 maskIndex = action.index,
                 sampleLuminance = action.luminance,
-                sampleOpen = true,
+                sampleWb=false,sampleExposure=false,sampleOpen = true,
             )
-            EditorToolAction.CloseSample -> state.copy(sampleOpen = false, sampleWb = false)
+            EditorToolAction.CloseSample -> state.copy(sampleOpen = false, sampleWb = false,sampleExposure=false)
             EditorToolAction.MaskSampleApplied -> state.copy(sampleOpen = false)
             is EditorToolAction.SelectMask -> state.copy(maskIndex = action.index)
             is EditorToolAction.ClampMask ->
@@ -130,6 +136,7 @@ internal class EditorToolViewModel : ViewModel() {
                 maskGeometryOpen = false,
                 sampleOpen = false,
                 sampleWb = false,
+                sampleExposure=false,
                 maskIndex = 0,
             )
         }

@@ -24,6 +24,7 @@ internal enum class EditorOverlayTool {
     MASK_SAMPLE_COLOR,
     MASK_SAMPLE_LUMINANCE,
     WHITE_BALANCE_SAMPLE,
+    EXPOSURE_SAMPLE,
 }
 
 /**

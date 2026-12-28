@@ -88,8 +88,8 @@ int parallel_big_core_count();
 // issue #299). Ungated by the big-core pinning policy and side-effect free: it
 // only reads sysfs, never touches affinity or the pool, so it cannot change any
 // render output. Fields are 0 where the platform does not expose them.
-//   cores        hardware_concurrency()
-//   big_cores    cores whose cpuinfo_max_freq >= 0.72 * the fastest core's
+//   cores        online CPU count (hardware_concurrency fallback)
+//   big_cores    CPU capacity >= 0.72 * maximum (complete frequency fallback)
 //   max_khz      the fastest core's cpuinfo_max_freq
 //   sum_max_khz  sum of every core's cpuinfo_max_freq (aggregate clock)
 struct CpuTopology {
@@ -97,6 +97,8 @@ struct CpuTopology {
     int big_cores = 0;
     unsigned max_khz = 0;
     unsigned long long sum_max_khz = 0;
+    int allowed_cores=0; // current caller's actual scheduling mask
+    int capacity_method=0; // unknown=0, max frequency=1, EAS capacity=2
 };
 CpuTopology parallel_cpu_topology();
 
@@ -122,12 +124,24 @@ void parallel_set_big_cores(int mode);
 // all-core, and on a phone its workers at nice 0 compete with the UI's main and
 // RenderThread for the same cores for seconds at a time. The JNI entry sets 10
 // (Android's THREAD_PRIORITY_BACKGROUND) for an export and 0 for every other
-// render; each worker applies the value before its next chunk, behind a
-// per-thread latch, so an unchanged value costs one predicted branch.
+// render. Each dispatch captures its owner's request, rather than borrowing
+// another render's global policy. Workers demote only when they can restore
+// priority under ordinary permissions, and a non-restorable demoted owner
+// cannot birth persistent workers.
 //
 // OUTPUT IS UNAFFECTED: priority only decides when a chunk runs, never which
 // chunk or what it computes. The calling thread is never touched.
 void parallel_set_worker_nice(int nice);
+int parallel_worker_nice() noexcept;
+class ParallelWorkerNiceScope {
+public:
+    explicit ParallelWorkerNiceScope(int nice) noexcept;
+    ~ParallelWorkerNiceScope();
+    ParallelWorkerNiceScope(const ParallelWorkerNiceScope&)=delete;
+    ParallelWorkerNiceScope& operator=(const ParallelWorkerNiceScope&)=delete;
+private:
+    int previous_;
+};
 
 // Minimum pixels per worker. Below this the range runs serially to avoid thread
 // spawn overhead dominating (e.g. small preview renders).
@@ -165,7 +179,8 @@ int parallel_min_chunk();
 // between renders. Adopted as the default from the #182 release-device A/B.
 void parallel_set_pool(int mode);
 bool parallel_pool_enabled();
-// Threads the pool currently owns (0 when it has never been used, or is off).
+// Threads the pool currently owns (0 before a real parallel dispatch, or off).
+// Diagnostic queries never start workers; the pool grows on actual job demand.
 int parallel_pool_workers();
 // Chunks per worker for pooled dispatches: nthreads*this fixed chunks are claimed
 // dynamically, which lets a fast core take over a slow core's share. 1 keeps the

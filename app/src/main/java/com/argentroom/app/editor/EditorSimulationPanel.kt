@@ -50,6 +50,7 @@ internal fun EditorSimulationPanel(
     previewBusy: Boolean,
     onOpenFilmCurves: (id: String, name: String) -> Unit,
     onOpenPrintCurves: (id: String, name: String) -> Unit,
+    onMeteringMethod:(String?)->Unit,
     part: SimPart = SimPart.FILM_STOCK,
 ) {
     val printIds = remember(printGroups) { printGroups.flatMap { g -> g.options.map { it.id } } }
@@ -65,6 +66,7 @@ internal fun EditorSimulationPanel(
     SimulationSection(
         s = state,
         part = part,
+        onMeteringMethod=onMeteringMethod,
         photoDateStamp = photoDateStamp,
         filmPreviewHost = stockPreviewHost(filmPreviewVm, true),
         // Explicitly choosing a paper returns to printing, just like the phone picker.

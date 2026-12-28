@@ -154,12 +154,27 @@ object Presets {
             remove("cropSize")
             remove("straighten")
         }
-        look.optJSONObject("camera")?.apply { remove("captureOutputFrame"); remove("captureJpegBaseOnly") }
+        look.optJSONObject("camera")?.apply {
+            remove("captureOutputFrame");remove("captureJpegBaseOnly");remove("meteringAnchor")
+            // A spot decision belongs to the photo, not the creative look.
+            if(optString("autoExposureMethod")=="spot_point"||into.meteringAnchor!=null){
+                remove("autoExposureMethod");remove("autoExposure")
+            }
+        }
+        val targetAnchor=into.meteringAnchor
+        val targetMethod=into.autoExposureMethod
+        val targetAuto=into.autoExposure
+        val keepTargetMeter=targetAnchor!=null||o.optJSONObject("camera")?.optString("autoExposureMethod")=="spot_point"
         val captureFrame = into.cameraOutputFrame
         val captureJpeg = into.cameraJpegBaseOnly
         try { fromJson(look, into) } finally {
             into.cameraOutputFrame = captureFrame
             into.cameraJpegBaseOnly = captureJpeg
+            into.meteringAnchor=targetAnchor
+            if(keepTargetMeter){
+                into.autoExposureMethod=targetMethod
+                into.autoExposure=targetAuto
+            }
         }
     }
 
@@ -446,6 +461,7 @@ object Presets {
             put("exposureCompensationEv", s.exposureCompensationEv.toDouble())
             put("autoExposure", s.autoExposure)
             put("autoExposureMethod", s.autoExposureMethod)
+            s.meteringAnchor?.let{put("meteringAnchor",it.json())}
             put("filmFormatMm", s.filmFormatMm.toDouble())
             put("lensBlurUm", s.cameraLensBlurUm.toDouble())
             // Silverphase camera tone + lens colour filter (absent in older documents:
@@ -760,6 +776,11 @@ object Presets {
             // the document on validation.
             s.autoExposureMethod = c.optString("autoExposureMethod", s.autoExposureMethod)
                 .let { if (it in ENGINE_AUTO_EXPOSURE_METHODS) it else "center_weighted" }
+            s.meteringAnchor=c.optJSONObject("meteringAnchor")?.let(ExposureMeterAnchor::read)
+            if(s.autoExposureMethod=="spot_point"&&s.meteringAnchor?.method!="spot_point"){
+                s.autoExposure=false
+                s.autoExposureMethod="center_weighted"
+            }
             s.filmFormatMm = c.f("filmFormatMm", s.filmFormatMm)
             s.cameraLensBlurUm = c.f("lensBlurUm", s.cameraLensBlurUm)
             s.cameraToneHighlights = c.f("toneHighlights", s.cameraToneHighlights).coerceIn(-100f, 100f)
