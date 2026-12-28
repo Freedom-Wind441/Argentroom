@@ -329,10 +329,7 @@ private fun SpCameraContent(
             }
         }else value=emptyList()
     }
-    val separateCameras = if(nativeRawMode)lensChoices.filter { lens->
-        nativeCandidates.any{it.cameraId==lens.logicalId&&it.physicalId==lens.physicalId}
-    }else lensChoices.filter { it.physicalId == null }
-        .takeIf { lensChoices.map { lens -> lens.logicalId }.distinct().size > 1 }.orEmpty()
+    val separateCameras=publicCameraLensChoices(lensChoices)
     val selectedHardware = lensChoice?.takeIf { it.front == useFront && it in separateCameras }
     var boundRawGeometry by remember { mutableStateOf<Pair<List<Pair<Int, Int>>, Float?>?>(null) }
     var opticalState by remember { mutableStateOf<CameraOpticsObservation?>(null) }
@@ -411,7 +408,7 @@ private fun SpCameraContent(
             if(nativeRawMode)runCatching{prepareNativeRawPreview(app,prov,selector,previewBuilder)}
             observeCameraOptics(previewBuilder,onNativePreview=if(nativeRawMode) { evidence->
                 if(observationsActive.get()&&nativePreviewEpoch.get()==previewEpoch) nativePreview.set(previewEpoch to evidence)
-            }else null) { next ->
+            }else null,requestedPhysicalId=selectedHardware?.physicalId) { next ->
                 if (observationsActive.get() && next != previousObservation.getAndSet(next)) {
                     observationsUi.post {
                         if (observationsActive.get()) opticalState = next
@@ -453,7 +450,7 @@ private fun SpCameraContent(
             .apply { if (raw) setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG) }
             .build()
         // RAW+JPEG only on the back camera (Silverphase: no RAW for the front/portrait capture).
-        val rawCapable = !useFront && runCatching {
+        val rawCapable = !useFront && selectedHardware?.opticalRawSupport != false && runCatching {
             ImageCapture.OUTPUT_FORMAT_RAW_JPEG in
                 ImageCapture.getImageCaptureCapabilities(prov.getCameraInfo(selector)).supportedOutputFormats
         }.getOrDefault(false)
@@ -703,6 +700,7 @@ private fun SpCameraContent(
             (opticalState?.zoomRatio?.let { kotlin.math.abs(it - 1f) <= .025f } != false))
             observedMainId = activeHardware.id
     }
+    val selectedPhysicalProof=physicalLensProof(selectedHardware,opticalState)
     val currentOptics = activeHardware?.takeIf {
         val metadataZoom = opticalState?.zoomRatio
         metadataZoom == null || (actualZoom != null &&
@@ -891,6 +889,11 @@ private fun SpCameraContent(
         }
         val confirmed = lens.confirmedRatio()
         val observed = opticalState
+        val lensProof=physicalLensProof(selectedHardware,observed)
+        if(lensProof==PhysicalLensProof.AWAITING||lensProof==PhysicalLensProof.CONTRADICTED){
+            feedback.say(R.string.camera_lens_unconfirmed)
+            return
+        }
         val nativeExposure = lens.confirmedNativeExposure(observed?.sensorExposureIndex)
         val shotOptics=resolveActiveCameraOptics(lensChoices,observed)?.takeIf{
             opticsMatchesConfirmedZoom(observed?.zoomRatio,confirmed)
@@ -927,9 +930,11 @@ private fun SpCameraContent(
                 pixelLimit = outputPixels,
                 rawFraming = geometry?.takeIf { shotPlan.usesRawDevelop && shotPlan.rawCropRatio != null }?.let {
                     CameraRawFraming(requireNotNull(shotPlan.rawCropRatio), it.first, it.second,
-                        strictFocalMatch = boundRawGeometry == null,
+                        strictFocalMatch = boundRawGeometry == null || selectedHardware?.physicalId!=null,
                         expectedOrientation = shutterRawOrientation)
-                } ?: CameraRawFraming(expectedFocalMm=shotOptics?.actualFocalMm,
+                } ?: CameraRawFraming(expectedFocalMm=shotOptics?.actualFocalMm
+                    ?: observed?.focalMm?.takeIf{lensProof==PhysicalLensProof.CONFIRMED},
+                    strictFocalMatch=selectedHardware?.physicalId!=null,
                     expectedOrientation=shutterRawOrientation),
             ),
             checkRawMeter = OnePlusRawMeter.eligible(
@@ -1027,6 +1032,11 @@ private fun SpCameraContent(
                 }
             }
             feedback.say(R.string.camera_native_raw_unavailable)
+        }
+        if(prefersRaw&&!quick&&selectedHardware?.physicalId!=null&&
+            (shotOptics?.actualFocalMm?:observed?.focalMm)==null){
+            feedback.say(R.string.camera_lens_raw_identity_unknown)
+            return
         }
         // A RAW request is not consent to save a JPEG. A companion saved
         // independently is retained privately, not automatically developed.
@@ -1249,6 +1259,8 @@ private fun SpCameraContent(
                     sourceLabel = when {
                         maxBusy -> stringResource(if(normalActive)R.string.camera_native_raw_busy else R.string.camera_max_raw_busy)
                         !streaming || sessionPlan.reason == "zoom_unconfirmed" -> "…"
+                        selectedPhysicalProof==PhysicalLensProof.AWAITING ||
+                            selectedPhysicalProof==PhysicalLensProof.CONTRADICTED -> stringResource(R.string.camera_lens_pending)
                         quick -> stringResource(R.string.cam_quick) + " · JPEG"
                         effectiveMaxRaw != null && effectiveMaxRaw in maxCatalog?.choices.orEmpty() &&
                             currentOptics != null && currentOptics.id == mainHardware?.id && prefersRaw && !useFront &&
@@ -1258,7 +1270,9 @@ private fun SpCameraContent(
                                 (cameraCropPixels(effectiveMaxRaw.width,effectiveMaxRaw.height,actualZoom ?: 1f,square) / 1_000_000) + " MP"
                         else -> {
                             val format = when {
-                                nativeRawMode && prefersRaw && !quick -> stringResource(R.string.camera_native_raw_candidate)
+                                nativeRawMode && prefersRaw && !quick && currentOptics!=null &&
+                                    nativeCandidates.any{it.cameraId==currentOptics.logicalId&&it.physicalId==currentOptics.physicalId} ->
+                                    stringResource(R.string.camera_native_raw_candidate)
                                 sessionPlan.reason == "linear_raw_crop" -> stringResource(R.string.camera_raw_candidate) + " · " + stringResource(R.string.camera_linear_crop)
                                 sessionPlan.usesRawDevelop -> stringResource(R.string.camera_raw_candidate)
                                 prefersRaw && !quick -> stringResource(R.string.camera_raw_unavailable)
@@ -1417,7 +1431,8 @@ private fun SpCameraContent(
                     pendingZoomAfterRebind=zoom?.zoomRatio?:1f
                     pendingExposure=lens?.exposure?.ev
                     nativeRawMode=enabled
-                    if(!enabled&&selectedHardware?.physicalId!=null) lensChoice=null
+                    // An explicit physical lens remains selected whether or
+                    // not the separate native RAW adapter is enabled.
                 }else null,
                 boundResolution = imageCapture?.resolutionInfo?.resolution,
                 savedSetups = outputSetups,

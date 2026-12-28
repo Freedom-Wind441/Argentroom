@@ -822,7 +822,16 @@ private fun LensOptions(
             else -> stringResource(R.string.camera_lens_id, choice.physicalId ?: choice.logicalId)
         }
         DropdownMenuItem(
-            text = { Text(label, style = SpDesign.parameter, color = glassPalette().ink) },
+            text = {
+                Column{
+                    Text(label, style = SpDesign.parameter, color = glassPalette().ink)
+                    if(choice!=null)Text(stringResource(when(choice.opticalRawSupport){
+                        true->R.string.camera_lens_raw_advertised
+                        false->R.string.camera_lens_no_raw
+                        null->R.string.camera_lens_raw_unknown
+                    }),style=SpDesign.help,color=glassPalette().ink.copy(alpha=.78f))
+                }
+            },
             leadingIcon = { CheckSlot(choice == selectedLens) },
             modifier = Modifier.semantics { selected = choice == selectedLens },
             onClick = { onSelect(choice) },

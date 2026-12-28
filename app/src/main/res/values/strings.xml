@@ -14,4 +14,10 @@
     <string name="camera_output_pixels_note">Ceiling for the saved print. Actual capture and crop may contain fewer pixels; no enlargement.</string>
     <string name="camera_output_highest">Highest available</string>
     <string name="camera_independent_sensor_mode">The device advertises a separate %1$d MP RAW sensor mode; it is not the current CameraX stream.</string>
+    <string name="camera_lens_raw_advertised">RAW advertised · capture must verify</string>
+    <string name="camera_lens_no_raw">No public ordinary RAW · choose JPEG if needed</string>
+    <string name="camera_lens_raw_unknown">RAW availability unknown</string>
+    <string name="camera_lens_pending">Lens not yet verified</string>
+    <string name="camera_lens_unconfirmed">The requested physical lens is not verified. Try Auto or another lens. No photo was taken.</string>
+    <string name="camera_lens_raw_identity_unknown">RAW lens identity cannot be verified. Choose Auto or explicitly choose JPEG.</string>
 </resources>
