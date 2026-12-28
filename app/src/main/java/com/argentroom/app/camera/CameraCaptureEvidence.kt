@@ -4,6 +4,8 @@ package com.argentroom.app.camera
 import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
 import com.argentroom.app.camera.maxraw.NativeExposureIntent
+import com.argentroom.app.look.ExposureMeterAnchor
+import com.argentroom.engine.CameraParams
 import com.argentroom.libraw.RawDecoderRoute
 import com.argentroom.libraw.RawPacking
 import com.argentroom.libraw.RawPixelLayout
@@ -214,6 +216,55 @@ internal fun encodedImageExtent(file:File):CaptureExtent?=runCatching{
     CaptureExtent.of(opts.outWidth,opts.outHeight)
 }.getOrNull()
 
+/** Values observed at the actual native render boundary. Hardware exposure,
+ * scene-linear auto metering and manual film compensation are different facts.
+ * Classic auto meters have no retained scalar; do not measure them again. */
+internal data class CaptureDevelopExposure(
+    val mode:SpCameraMetering,
+    val filmCompensationEv:Float,
+    val frozen:ExposureMeterAnchor?=null,
+){
+    init {
+        require(filmCompensationEv.isFinite()&&filmCompensationEv in SpCameraDevelop.EV_MIN..SpCameraDevelop.EV_MAX)
+        require(frozen==null||frozen.method==mode.method)
+        frozen?.let{anchor->
+            if(anchor.method=="adaptive_matrix")require(anchor.x==null&&anchor.y==null&&anchor.rotation==null)
+        }
+    }
+    fun json()=JSONObject().put("mode",mode.name).put("filmEV",filmCompensationEv.toDouble()).apply{
+        frozen?.let{put("frozen",it.json())}
+    }
+    companion object {
+        fun from(p:CameraParams):CaptureDevelopExposure?=runCatching{
+            val mode=if(!p.autoExposure)SpCameraMetering.OFF else
+                requireNotNull(SpCameraMetering.entries.singleOrNull{it.method==p.autoExposureMethod})
+            val anchor=when{
+                !p.autoExposure||!p.autoExposureLocked->null
+                mode==SpCameraMetering.ADAPTIVE_MATRIX->ExposureMeterAnchor("adaptive_matrix",p.autoExposureLockEv)
+                mode==SpCameraMetering.SPOT_POINT->ExposureMeterAnchor("spot_point",p.autoExposureLockEv,
+                    p.meteringPoint?.first,p.meteringPoint?.second,p.meteringPointRotation)
+                else->null // no provenance for a frozen scalar in a legacy method
+            }
+            CaptureDevelopExposure(mode,p.exposureCompensationEv,anchor)
+        }.getOrNull()
+        fun read(j:JSONObject):CaptureDevelopExposure?=runCatching{
+            val mode=SpCameraMetering.valueOf(j.getString("mode"))
+            val ev=j.get("filmEV") as Number
+            val anchor=if(j.has("frozen")) {
+                val a=j.getJSONObject("frozen")
+                require(a.get("ev") is Number)
+                for(key in listOf("x","y")) if(!a.isNull(key)) require(a.get(key) is Number)
+                if(!a.isNull("rotation")) {
+                    val r=a.get("rotation") as Number
+                    require(r.toDouble()==r.toInt().toDouble())
+                }
+                requireNotNull(ExposureMeterAnchor.read(a))
+            }else null
+            CaptureDevelopExposure(mode,ev.toFloat(),anchor)
+        }.getOrNull()
+    }
+}
+
 /** Optional extension of the existing hash-bound print receipt. Older
  * receipts do not claim facts they did not record. A malformed or unknown
  * optional report must never invalidate original/recipe recovery. */
@@ -229,6 +280,7 @@ internal data class CameraCaptureReport(
     val render:CaptureRenderGeometry,
     val encoded:CaptureExtent?,
     val nativeCapture:CameraNativeEvidence?=null,
+    val developExposure:CaptureDevelopExposure?=null,
 ){
     init{
         require(rawCropRatio.isFinite()&&rawCropRatio in 1f..100f)
@@ -244,7 +296,9 @@ internal data class CameraCaptureReport(
         .put("decoded",decode.decoded.json()).put("linearCrop",decode.linearCrop.json())
         .put("rendered",render.rendered.json()).put("photo",render.photo.json())
         .put("canvas",render.canvas.json()).putNullable("encoded",encoded?.json())
-        .putNullable("nativeCapture",nativeCapture?.json())
+        .putNullable("nativeCapture",nativeCapture?.json()).apply{
+            developExposure?.let{put("developExposure",it.json())}
+        }
     companion object{
         fun read(json:JSONObject?):CameraCaptureReport?=runCatching{
             val j=checkNotNull(json);require(j.getInt("version")==1)
@@ -257,7 +311,8 @@ internal data class CameraCaptureReport(
                 j.optJSONObject("precision")?.let{checkNotNull(CaptureRawPrecision.read(it))},
                 CaptureDecodedGeometry(CaptureExtent.read(j.getJSONArray("decoded")),CaptureExtent.read(j.getJSONArray("linearCrop"))),
                 CaptureRenderGeometry(CaptureExtent.read(j.getJSONArray("rendered")),CaptureExtent.read(j.getJSONArray("photo")),CaptureExtent.read(j.getJSONArray("canvas"))),
-                j.extentOrNull("encoded"),j.optJSONObject("nativeCapture")?.let(CameraNativeEvidence::read))
+                j.extentOrNull("encoded"),j.optJSONObject("nativeCapture")?.let(CameraNativeEvidence::read),
+                j.optJSONObject("developExposure")?.let(CaptureDevelopExposure::read))
         }.getOrNull()
     }
 }
@@ -269,13 +324,16 @@ internal class CameraAttemptFacts(val input:CaptureActualInput,val fallback:Capt
     var decoded:CaptureDecodedGeometry?=null
     var rendered:CaptureRenderGeometry?=null
     var encoded:CaptureExtent?=null
+    var developExposure:CaptureDevelopExposure?=null
+
+    fun observeDevelopExposure(params:CameraParams) { developExposure=CaptureDevelopExposure.from(params) }
 
     fun report(settings:CameraShotSettings,original:File):CameraCaptureReport?=runCatching{
         CameraCaptureReport(settings.shutterEvidence,input,fallback,settings.pixelLimit,
             if(input==CaptureActualInput.DNG)settings.rawFraming.zoom else 1f,
             CaptureSourceHeader.read(original,input),
             precision.takeIf{input==CaptureActualInput.DNG},checkNotNull(decoded),checkNotNull(rendered),encoded,
-            settings.nativeCapture.takeIf{input==CaptureActualInput.DNG})
+            settings.nativeCapture.takeIf{input==CaptureActualInput.DNG},developExposure)
     }.getOrNull()
 }
 

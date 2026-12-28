@@ -77,6 +77,47 @@ class CameraCaptureReportUiTest {
         text(R.string.capture_evidence_native_ev).assertDoesNotExist()
         text(R.string.capture_evidence_requested_ev).performScrollTo().assertIsDisplayed()
     }
+    @Test fun developExposureShowsActualFrozenMeterAndFilmEvNotAnInventedHardwareValue(){
+        RuntimeEnvironment.setFontScale(2f)
+        val real=report().copy(developExposure=CaptureDevelopExposure(SpCameraMetering.SPOT_POINT,.75f,
+            com.argentroom.app.look.ExposureMeterAnchor("spot_point",-1.25f,.3f,.7f,0)))
+        val state=mutableStateOf(real)
+        val open=mutableStateOf(true)
+        compose.setContent {
+            SpektraTheme(dark=true,dynamicColor=false) {
+                CompositionLocalProvider(LocalSpReduceMotion provides true,LocalDensity provides Density(1f,2f)) {
+                    if(open.value) CameraCaptureReportDialog(state.value,onClose={open.value=false})
+                }
+            }
+        }
+        text(R.string.capture_evidence_meter_group).performScrollTo().assertIsDisplayed()
+        text(R.string.capture_evidence_meter_mode).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_meter_mode)) and
+            hasText(res.getString(SpCameraMetering.SPOT_POINT.labelRes))).assertIsDisplayed()
+        text(R.string.capture_evidence_meter_ev).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_meter_ev)) and hasText("−1.3 EV")).assertIsDisplayed()
+        text(R.string.capture_evidence_meter_point).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_meter_point)) and hasText("30.0% / 70.0%")).assertIsDisplayed()
+        text(R.string.capture_evidence_film_ev).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_film_ev)) and hasText("+0.8 EV")).assertIsDisplayed()
+        text(R.string.capture_evidence_native_ev).assertDoesNotExist()
+        text(R.string.capture_evidence_meter_disclosure).performScrollTo().assertIsDisplayed()
+        if(System.getenv("ARGENTROOM_CAPTURE_EVIDENCE_PROOFS")=="1"){
+            val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+            File("build/reports/capture-evidence").also{it.mkdirs()}.resolve("develop-meter-large-text.png").outputStream().use{
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+        }
+        compose.runOnIdle{state.value=real.copy(developExposure=CaptureDevelopExposure(SpCameraMetering.CENTER_WEIGHTED,.75f))}
+        text(R.string.capture_evidence_meter_ev).assertDoesNotExist()
+        text(R.string.capture_evidence_meter_point).assertDoesNotExist()
+        text(R.string.capture_evidence_film_ev).performScrollTo().assertIsDisplayed()
+        compose.runOnIdle{state.value=report()}
+        text(R.string.capture_evidence_meter_group).assertDoesNotExist()
+        text(R.string.spcam_back).assertHasClickAction().performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+    }
+
     @Test fun longPressReviewDetailsShowActualJpegAndRequestedMaximumAtLargeTextThenClose(){
         RuntimeEnvironment.setFontScale(2f)
         val sample=Bitmap.createBitmap(122,164,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.DKGRAY)}

@@ -296,7 +296,8 @@ class CameraPrintLedgerTest {
             CaptureSourceHeader(CaptureExtent(4080,3060),6.4f,23),null,
             CaptureDecodedGeometry(CaptureExtent(3060,4080),CaptureExtent(3060,4080)),
             CaptureRenderGeometry(CaptureExtent(3060,4080),CaptureExtent(3000,4000),CaptureExtent(3300,4300)),
-            CaptureExtent(3300,4300))
+            CaptureExtent(3300,4300),developExposure=CaptureDevelopExposure(SpCameraMetering.ADAPTIVE_MATRIX,.75f,
+                com.argentroom.app.look.ExposureMeterAnchor("adaptive_matrix",-.342644f)))
         val hash=ExportCache.hex(MessageDigest.getInstance("SHA-256").digest(print.readBytes()))
         val ledger=CameraPrintLedger(app)
         val record=checkNotNull(ledger.prepare(negative,recipe,print.length(),hash,cameraCapture=true,captureReport=report))
@@ -317,6 +318,13 @@ class CameraPrintLedgerTest {
         assertEquals(report,CameraPrintLedger(app).latestCaptureReportForOriginal(negative))
         val receipt=File(record.directory,"receipt.json")
         val originalText=receipt.readText()
+        val oldOnly=report.copy(developExposure=null)
+        val optionalMalformed=org.json.JSONObject(originalText).apply{
+            getJSONObject("captureReport").getJSONObject("developExposure").put("filmEV","not recorded")
+        }
+        receipt.writeText(optionalMalformed.toString())
+        val withOldFacts=checkNotNull(CameraPrintLedger(app).lookupSelection(positive,row){true})
+        assertEquals(negative,withOldFacts.original);assertEquals(oldOnly,withOldFacts.captureReport)
         val malformed=org.json.JSONObject(originalText).apply{getJSONObject("captureReport").put("decoded",org.json.JSONArray().put(-1).put(1))}
         receipt.writeText(malformed.toString())
         val still=checkNotNull(CameraPrintLedger(app).lookupSelection(positive,row){true})

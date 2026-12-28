@@ -105,7 +105,7 @@ internal object SpCameraIntake {
         private val privateShot: Boolean,
     ) : ImageCapture.OnImageSavedCallback {
         private val pair = SpCameraCaptureResult(expectsDng = raw, useDng = raw && useRawDevelop,
-            requireRaw = recipe.shotSettings?.shutterEvidence?.let { it.requestedRaw && !it.quickJpeg } == true)
+            requireRaw = recipe.shotSettings.requiresRawOriginal())
         private var timeout: Job? = null
 
         @MainThread
@@ -213,7 +213,10 @@ internal object SpCameraIntake {
                 }
                 // A failed recipe journal with a retained original is
                 // reported by the roll. Don't overwrite it with "not taken".
-                if (id == null) mutable.update { it.retained(token) }
+                if (id == null) {
+                    val keptRaw=target.original(true).let{it.isFile&&it.length()>0L}
+                    mutable.update { it.retained(token,rawUnavailable=recipe.shotSettings.requiresRawOriginal()&&!keptRaw) }
+                }
             } catch (failure: Throwable) {
                 Diag.w("camera queue failed: ${failure.javaClass.simpleName}")
             } finally {

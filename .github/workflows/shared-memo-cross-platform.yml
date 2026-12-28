@@ -2,12 +2,12 @@
 name: Unified native full-content memo candidate (no signing)
 on:
   push:
-    branches: ['research/shared-memo-candidate']
+    branches: ['research/shared-memo-candidate', 'research/camera-polish-unified']
 permissions:
   contents: read
 jobs:
   apple:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/shared-memo-candidate'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/research/shared-memo-candidate' || github.ref == 'refs/heads/research/camera-polish-unified')
     runs-on: macos-26
     timeout-minutes: 70
     steps:
@@ -28,6 +28,12 @@ jobs:
           CORE=engine/spektra-core/src/main/cpp
           xcrun clang++ -std=c++17 -O2 -pthread -I"$CORE" "$CORE/tests/test_memo_content_digest.cpp" -o "$RUNNER_TEMP/memo-vector-test"
           "$RUNNER_TEMP/memo-vector-test" | tee platform/apple/build/memo-known.log
+          if [[ "$GITHUB_REF" == refs/heads/research/camera-polish-unified ]];then
+            xcrun clang++ -std=c++17 -O3 -ffast-math -fno-finite-math-only -pthread -I"$CORE" \
+              "$CORE/tests/test_crop_promotion.cpp" "$CORE/runtime/stages/crop_resize.cpp" \
+              "$CORE/runtime/stages/autoexposure.cpp" "$CORE/kernels/parallel.cpp" -o "$RUNNER_TEMP/exact-crop-test"
+            SPK_NUM_THREADS=4 "$RUNNER_TEMP/exact-crop-test" | tee platform/apple/build/memo-crop-exact.log
+          fi
           printf '%s  %s\n' 285d761ab8c9c7105c253def887cd0684a82879bd1d97ad2dbf6925347e87804 "$CORE/third_party/xxhash/xxhash.h" | shasum -a 256 -c -
           bash platform/apple/prepare-assets.sh
           python3 platform/apple/fetch-test-raw.py iphone_xs.dng
@@ -81,7 +87,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   openharmony:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/shared-memo-candidate'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/research/shared-memo-candidate' || github.ref == 'refs/heads/research/camera-polish-unified')
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -101,6 +107,12 @@ jobs:
           CORE=engine/spektra-core/src/main/cpp
           g++ -std=c++17 -O2 -pthread -I"$CORE" "$CORE/tests/test_memo_content_digest.cpp" -o "$RUNNER_TEMP/memo-vector-test"
           "$RUNNER_TEMP/memo-vector-test" | tee "$RUNNER_TEMP/oh7-public/evidence/memo-known.log"
+          if [[ "$GITHUB_REF" == refs/heads/research/camera-polish-unified ]];then
+            g++ -std=c++17 -O3 -ffast-math -fno-finite-math-only -pthread -I"$CORE" \
+              "$CORE/tests/test_crop_promotion.cpp" "$CORE/runtime/stages/crop_resize.cpp" \
+              "$CORE/runtime/stages/autoexposure.cpp" "$CORE/kernels/parallel.cpp" -o "$RUNNER_TEMP/exact-crop-test"
+            SPK_NUM_THREADS=4 "$RUNNER_TEMP/exact-crop-test" | tee "$RUNNER_TEMP/oh7-public/evidence/memo-crop-exact.log"
+          fi
           python3 -m unittest discover -s tools/release/tests -p test_app_spdx.py -v 2>&1 | tee "$RUNNER_TEMP/oh7-public/evidence/memo-spdx.log"
       - name: Verify and install exact public OpenHarmony API26 SDK and pinned official tools
         run: bash platform/harmony/prepare-public-api26.sh

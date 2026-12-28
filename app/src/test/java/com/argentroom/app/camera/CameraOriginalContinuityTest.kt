@@ -313,4 +313,50 @@ class CameraOriginalContinuityTest {
             files.discard()
         }
     }
+    @Test fun actualBayerSubIfdRestoresCorrectFrozenCropAndRefusesExifOnlyLargerSize(){
+        val root=publicDngGeometryFixtures()
+        val input=root.resolve("indoor-merged.dng")
+        val derivative=File(app.cacheDir,"recovery-exif-only-larger.dng")
+        conflictingRecoveryExif(input,derivative)
+        // Actual locked AndroidX behavior, not an assumed root IFD selection:
+        // generic EXIF pixel dimensions may override the real CFA size.
+        val exif=ExifInterface(derivative)
+        val oldWidth=exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH,0)
+        val oldHeight=exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH,0)
+        assertEquals(8192,oldWidth);assertEquals(6144,oldHeight)
+        val correct=CameraRawFraming(3.4f,listOf(4048 to 3044),4.67f,true,6)
+        val wrong=CameraRawFraming(2f,listOf(8192 to 6144),4.67f,true,6)
+        assertTrue(wrong.matchesFullFrame(oldWidth,oldHeight))
+        assertTrue(wrong.matchesFocalLength(CameraDngMetadata.read(derivative).focalMm))
+        println("AndroidX generic dimensions $oldWidth x $oldHeight contradicted actual LibRaw/RAW IFD; old recovery would crop again.")
+        fun recover(source:File,framing:CameraRawFraming,expectedCrop:Boolean){
+            val capture=SpCameraStorage.newCapture(app)
+            val before=shaGeometry(source)
+            val film="fujifilm_velvia_100"
+            val snapshot=CameraShotSettings(film,"kodak_2383",com.argentroom.app.look.ColourIntent.CLASSIC,
+                com.argentroom.engine.ColorSpace.SRGB,95,FrameSpec(FilmBorder.STRIP_135),false,true,false,rawFraming=framing)
+            val recipe=SpCameraRecipe(film,SpCameraMetering.HIGHLIGHT_WEIGHTED,1.25f,square=false,shotSettings=snapshot)
+            capture.recordShutter(SpCameraDevelop.shutterRequest(recipe,true,false));source.copyTo(capture.dng)
+            val retained=checkNotNull(capture.retainAvailablePrivate(preferRaw=true));val uri=SpCameraStorage.uriFor(app,retained)
+            val key=checkNotNull(Recipes.keyFor(uri))
+            try{
+                assertFalse(Recipes.exists(app,key));assertEquals(uri,open(uri).source)
+                val state=ParamsState();assertTrue(Recipes.load(app,key,state));assertEquals(expectedCrop,state.crop)
+                if(expectedCrop){assertEquals((3020f/4032f)/3.4f,state.cropSize.first,.00001f);assertEquals(1f/3.4f,state.cropSize.second,.00001f)}
+                assertEquals(film,state.filmProfile);assertEquals(1.25f,state.exposureCompensationEv,0f)
+                assertEquals(FilmBorder.STRIP_135,state.cameraOutputFrame?.style)
+                assertEquals(before,shaGeometry(retained));assertNull(CameraPrintLedger(app).latestPublishedForOriginal(uri))
+                val saved=Presets.toJsonString(state);assertEquals(uri,open(uri).source)
+                val again=ParamsState();assertTrue(Recipes.load(app,key,again));assertEquals(saved,Presets.toJsonString(again))
+                assertEquals(before,shaGeometry(source))
+            }finally{Recipes.delete(app,key);retained.delete();capture.discard()}
+        }
+        try{
+            recover(input,correct,true)
+            recover(derivative,wrong,false)
+            // A real full-size CFA with a contradictory EXIF preview number
+            // still preserves the actual admitted frame, never clipping twice.
+            recover(derivative,correct,true)
+        }finally{derivative.delete()}
+    }
 }

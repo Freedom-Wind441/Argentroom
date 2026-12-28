@@ -76,6 +76,8 @@ internal data class BatchExportSource(
     val onDecodedGeometry:((com.argentroom.app.camera.CaptureDecodedGeometry)->Unit)?=null,
     val onRenderGeometry:((com.argentroom.app.camera.CaptureRenderGeometry)->Unit)?=null,
     val onEncodedGeometry:((com.argentroom.app.camera.CaptureExtent)->Unit)?=null,
+    /** Observe only the exact immutable camera parameters being rendered, not a second meter. */
+    val onCaptureDevelopExposure:((com.argentroom.engine.CameraParams)->Unit)?=null,
 )
 
 /**
@@ -469,6 +471,7 @@ private suspend fun exportBatchPhoto(
                 com.argentroom.app.camera.CaptureExtent(image.width,image.height),
                 com.argentroom.app.camera.CaptureExtent(box.width,box.height)))
         }}
+        source.onCaptureDevelopExposure?.let{observe->runCatching{observe(params.camera)}}
         ExportWorkRuntime.reportStage(ExportStage.SIMULATE)
         runCancellableNative(
             onLateResult = { late ->

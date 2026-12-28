@@ -102,6 +102,21 @@ foreach(target spektra_jni_safety_regression spektra_parallel_exceptions_regress
     endif()
 endforeach()
 
+# Crop-only f32-to-f64 promotion preserves original full-source metering,
+# exact ROI geometry, signed zero and every retained double. The synthesised
+# test is deliberately independent of external RAW fixtures.
+add_executable(spektra_crop_promotion_regression
+    test_crop_promotion.cpp
+    ../runtime/stages/crop_resize.cpp
+    ../runtime/stages/autoexposure.cpp
+    ../kernels/parallel.cpp)
+target_compile_features(spektra_crop_promotion_regression PRIVATE cxx_std_17)
+target_include_directories(spektra_crop_promotion_regression PRIVATE ..)
+target_link_libraries(spektra_crop_promotion_regression PRIVATE Threads::Threads)
+add_test(NAME spektra.geometry.crop-only-exact-promotion
+    COMMAND spektra_crop_promotion_regression)
+set_tests_properties(spektra.geometry.crop-only-exact-promotion PROPERTIES TIMEOUT 30)
+
 add_executable(spektra_npy_lut_regression
     test_npy_lut.cpp
     ../io/npy_lut.cpp
@@ -132,6 +147,7 @@ if(SPK_NPY_TEST_SANITIZERS OR SPK_NATIVE_INPUT_TEST_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         foreach(target
                 spektra_memo_content_digest_regression
+                spektra_crop_promotion_regression
                 spektra_jni_safety_regression
                 spektra_parallel_exceptions_regression
                 spektra_fft_convolve_regression

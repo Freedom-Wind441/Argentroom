@@ -78,6 +78,14 @@ struct CropResizeParams {
 void crop_box(int h, int w, const double center[2], const double size[2],
               int* row0, int* col0, int* out_h, int* out_w);
 
+// Exact crop-only materialization from the original float32 image. The
+// caller has already metered the *whole* source and passes its old double
+// precision AE multiplier; no pixel outside the actual crop is promoted.
+void crop_promote_f32(const float* in, int w, int h,
+                      const double center[2], const double size[2],
+                      bool apply_gain, double gain,
+                      std::vector<double>* out, int* out_w, int* out_h);
+
 void crop_and_rescale(const double* in, int w, int h,
                       const CropResizeParams& params,
                       std::vector<double>* out, int* out_w, int* out_h,

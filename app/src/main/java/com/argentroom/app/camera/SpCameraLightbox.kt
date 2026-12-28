@@ -72,7 +72,11 @@ internal fun SpCameraShot.reviewStatus(): Int = when (phase) {
         developed == null -> R.string.camera_proof_no_preview
         else -> R.string.camera_proof_ready
     }
-    SpShotPhase.FAILED -> if (retainOnlyRaw) R.string.camera_proof_raw_retained else R.string.camera_proof_failed
+    SpShotPhase.FAILED -> when {
+        rawUnavailable -> R.string.camera_raw_companion_kept
+        retainOnlyRaw -> R.string.camera_proof_raw_retained
+        else -> R.string.camera_proof_failed
+    }
     SpShotPhase.APP_ONLY -> if (failed) R.string.camera_proof_partial else R.string.camera_proof_private
     SpShotPhase.RETAIN_FAILED -> R.string.studio_camera_original_failed
 }

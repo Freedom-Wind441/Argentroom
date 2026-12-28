@@ -1562,6 +1562,26 @@ void preprocess_geometry(const spk_image* in, const spk_params* p,
         return;  // pixel_size_um unchanged: no rescale ran
     }
 
+    // Exact crop-only ROI: meter on the whole original as before, then
+    // widen and gain only the pixels the existing crop_box will retain.
+    // The downstream film memo still sees the complete materialized f64
+    // crop; all geometry, physical pixel size and seed semantics are fixed.
+    // Resampling, banded and un-cropped paths remain unchanged.
+    if (p->crop != 0 && (p->upscale_factor == 1.0f || p->upscale_factor == 0.0f)) {
+        const spk::CropResizeParams cr = build_crop_resize(p);
+        const bool apply_gain = p->auto_exposure != 0;
+        double gain = 1.0;
+        if (apply_gain) {
+            const double ev = meter_is_locked(p) ? double(p->auto_exposure_lock_ev) :
+                spk::measure_auto_exposure_ev_f32(in->data, w, h, spk::AeColorSpace::kProPhotoRGB,
+                    /*apply_cctf_decoding=*/p->input_cctf_decoding != 0, method, known);
+            gain = std::pow(2.0, ev);
+        }
+        spk::crop_promote_f32(in->data, w, h, cr.crop_center, cr.crop_size, apply_gain, gain,
+                              &out->rgb, width, height);
+        return; // original physical film pixel size: no rescale
+    }
+
     std::vector<double> src(static_cast<size_t>(w) * h * 3);
     {
         // Whole-frame f32 -> f64 materialisation: 37.5 M elements at 12.5 MP,
