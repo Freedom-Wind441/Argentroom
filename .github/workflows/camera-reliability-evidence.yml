@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/proxy-identity-app-proof', 'research/editor-live-source-revision', 'research/dng-calibration-receipt']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/proxy-identity-app-proof', 'research/editor-live-source-revision', 'research/dng-calibration-receipt', 'research/camera-polish-native-proof']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,13 +12,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision' || github.ref == 'refs/heads/research/dng-calibration-receipt')
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision' || github.ref == 'refs/heads/research/dng-calibration-receipt' || github.ref == 'refs/heads/research/camera-polish-native-proof')
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision') && 50 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ github.ref == 'refs/heads/research/camera-polish-native-proof' && 2 || 1 }}
           persist-credentials: false
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
@@ -101,6 +102,24 @@ jobs:
               ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
                 --tests '*ActualGalleryJpegRoundTripTest' --stacktrace
             fi
+          elif [[ "$GITHUB_REF" == refs/heads/research/camera-polish-native-proof ]]; then
+            # Exact unified source. Only this test was blocked by an earlier
+            # Gradle daemon starting without the host JNI library search path.
+            test "$(git rev-parse HEAD^)" = 8757651a642f07c505f3875603e48874e4ab08f4
+            test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/camera-reliability-evidence.yml
+            export ARGENTROOM_METER_RECEIPT_PROOF=1
+            export ARGENTROOM_METER_CROP_INTEGRATION=1
+            proof="$GITHUB_WORKSPACE/app/build/reports/capture-evidence"
+            mkdir -p "$proof"
+            host="$RUNNER_TEMP/spektra-polish-host"
+            python tools/research/build_jpeg_source_host_jni.py --out "$host" --jdk-include "$JAVA_HOME/include" --jobs 2 | tee "$proof/polish-host-build.log"
+            test -s "$host/libspektra.so"
+            nm -D --defined-only "$host/libspektra.so" | grep -E 'SpektraEngine_native(Create|Simulate)$' | tee "$proof/polish-host-symbols.log"
+            export ARGENTROOM_JPEG_HOST_ENGINE_ASSETS="$GITHUB_WORKSPACE/engine/spektra-core/src/main/assets/spektra"
+            export LD_LIBRARY_PATH="$host${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            # No previous build daemon and no APK assembly in this lane.
+            ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+              --tests '*ActualGalleryJpegRoundTripTest.actualRenderedCameraExposureReceiptObservesTheFrozenNativeParametersOnly' --stacktrace
           elif [[ "$GITHUB_REF" == refs/heads/research/dng-calibration-receipt ]]; then
             export ARGENTROOM_DNG_CALIBRATION_FIXTURES="$RUNNER_TEMP/dng-calibration-public"
             export ARGENTROOM_CAPTURE_EVIDENCE_PROOFS=1
