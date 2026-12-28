@@ -100,6 +100,13 @@ jobs:
               curl -fSL --retry 2 --retry-max-time 90 --max-time 60 https://codeload.github.com/google/libultrahdr/tar.gz/e5f5a022fe96fc4dc2ee35c19f733a50df807abe -o "$uhdr/source.tar.gz"
               printf '%s  %s\n' 5a7b6347a4a32c6936b81392cd6394250649380202f86c8214042aa645cc385c "$uhdr/source.tar.gz" | sha256sum -c -
               mkdir -p "$uhdr/src"; tar -xzf "$uhdr/source.tar.gz" --strip-components=1 -C "$uhdr/src"
+              # The hosted runner does not include JPEG development headers.
+              # Only the independent reference tool needs the distro library.
+              if ! dpkg-query -W -f='${Status}' libjpeg-dev 2>/dev/null | grep -q 'install ok installed'; then
+                sudo apt-get update
+                sudo apt-get install -y --no-install-recommends libjpeg-dev
+              fi
+              dpkg-query -W libjpeg-dev
               cmake -S "$uhdr/src" -B "$uhdr/build" -DCMAKE_BUILD_TYPE=Release -DUHDR_BUILD_TESTS=OFF -DUHDR_BUILD_EXAMPLES=OFF -DUHDR_BUILD_DEPS=OFF -DUHDR_ENABLE_GLES=OFF -DUHDR_ENABLE_HEIF=OFF -DUHDR_WRITE_ISO=ON -DUHDR_WRITE_XMP=OFF > "$proof/official-iso-build.log" 2>&1
               cmake --build "$uhdr/build" --target uhdr -j 2 >> "$proof/official-iso-build.log" 2>&1
               g++ -std=c++17 -O2 -I"$uhdr/src" tools/research/repack_jpeg_gainmap_iso.cpp -L"$uhdr/build" -Wl,-rpath,"$uhdr/build" -luhdr -o "$uhdr/repack"
