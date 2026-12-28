@@ -310,21 +310,34 @@ struct Raster: Sendable {
             }
             return CGImageSourceCreateThumbnailAtIndex(source,index,settings as CFDictionary)
         }
-        guard var cg=thumbnail(maxEdge)else{throw StudioError.invalidImage}
-        // Some ImageIO versions reduce a >8-bit thumbnail to bytes even at its
-        // full dimensions. A small, naturally upright source can be decoded
-        // directly without another full-resolution large image or losing EXIF.
-        if useHEIF,crop==nil,ratio==1,w<=2_000_000/h,
-            ((props[kCGImagePropertyOrientation] as? Int) ?? 1)==1,
-            requiredHEIFBits>8,cg.bitsPerComponent<requiredHEIFBits,
+        // A full small HEIF primary is not a thumbnail. ImageIO's thumbnail
+        // service may choose a different HEIF display representation even
+        // when the primary index and item properties are correct. Ask the
+        // exact primary image first only when a full allocation is bounded
+        // and EXIF needs no extra transformation. The item-level irot is
+        // still checked against the actual decoded image, never assumed.
+        let needsExifTransform=((props[kCGImagePropertyOrientation] as? Int) ?? 1) != 1
+        var chosen:CGImage?
+        if let structural,crop==nil,ratio==1,w<=2_000_000/h,!needsExifTransform{
             let full=CGImageSourceCreateImageAtIndex(source,index,[
                 kCGImageSourceDecodeRequest:kCGImageSourceDecodeToSDR,
                 kCGImageSourceShouldAllowFloat:true,
                 kCGImageSourceShouldCacheImmediately:true
-            ] as CFDictionary),full.width==cg.width,full.height==cg.height,
-            full.bitsPerComponent>cg.bitsPerComponent{
-            cg=full
+            ] as CFDictionary)
+            if let full{
+                let swap=structural.quarterTurnsCCW % 2 != 0
+                let expectedW=swap ? structural.apertureHeight:structural.apertureWidth
+                let expectedH=swap ? structural.apertureWidth:structural.apertureHeight
+                #if DEBUG
+                print("HEIF_FULL_PRIMARY index=\(index) properties=\(w)x\(h) full=\(full.width)x\(full.height) expected=\(expectedW)x\(expectedH) bits=\(full.bitsPerComponent) profile=\(full.colorSpace?.name.map{$0 as String} ?? "unnamed")")
+                #endif
+                if full.width==expectedW,full.height==expectedH,
+                    full.bitsPerComponent>=max(8,requiredHEIFBits){
+                    chosen=full
+                }
+            }
         }
+        guard var cg=chosen ?? thumbnail(maxEdge)else{throw StudioError.invalidImage}
         if let crop{
             func fits(_ image:CGImage)->Bool{
                 guard let rect=crop.rect(width:manualSwap ? image.height:image.width,height:manualSwap ? image.width:image.height)else{return false}
@@ -363,6 +376,9 @@ struct Raster: Sendable {
                 throw StudioError.native("HEIF 的透明通道或色彩表示不支持当前 SDR 线性输入。")
             }
             verifyOpaque = !opaqueLayout
+            #if DEBUG
+            print("HEIF_DECODE_GEOMETRY index=\(index) properties=\(w)x\(h) decoded=\(cg.width)x\(cg.height) coded=\(structural.codedWidth)x\(structural.codedHeight) clean=\(structural.apertureWidth)x\(structural.apertureHeight) turns=\(structural.quarterTurnsCCW) direct=\(chosen != nil)")
+            #endif
             if crop==nil,ratio==1,!structural.acceptsFullDecodedExtent(cg.width,cg.height){
                 throw StudioError.native("HEIF 系统解码未保留真实主项有效画幅。")
             }
@@ -375,6 +391,9 @@ struct Raster: Sendable {
                 }
                 let sameICC:Bool
                 if let d=declared.copyICCData(),let a=profile.copyICCData(){sameICC=CFEqual(d,a)}else{sameICC=false}
+                #if DEBUG
+                print("HEIF_ICC_ACTUAL declared=\(declared.name.map{$0 as String} ?? "unnamed") decoded=\(profile.name.map{$0 as String} ?? "unnamed") declaredBytes=\(declared.copyICCData().map{CFDataGetLength($0)} ?? 0) decodedBytes=\(profile.copyICCData().map{CFDataGetLength($0)} ?? 0) equality=\(CFEqual(declared,profile)) canonicalICC=\(sameICC)")
+                #endif
                 guard CFEqual(declared,profile) || sameICC else{
                     throw StudioError.native("系统 HEIF 解码色彩配置与原始 ICC 不一致；未伪装成相同色彩。")
                 }
