@@ -89,6 +89,9 @@ object AppUpdater {
     private val STABLE_TAG = Regex(
         """v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)""",
     )
+    private val BETA_TAG = Regex(
+        """v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-beta\.([1-9]\d*)""",
+    )
 
     /**
      * Query advisory release metadata. Any transport, policy, or parse failure returns
@@ -209,7 +212,7 @@ object AppUpdater {
             !uri.rawPath.startsWith(RELEASE_TAG_PREFIX)
         ) return null
         val tag = uri.rawPath.removePrefix(RELEASE_TAG_PREFIX)
-        if (!validTag(tag) || validatedReleaseUrl(raw, tag) == null) return null
+        if (!STABLE_TAG.matches(tag) || validatedReleaseUrl(raw, tag) == null) return null
         return UpdateInfo(
             latestTag = tag,
             currentVersion = currentVersion,
@@ -307,7 +310,7 @@ object AppUpdater {
     /** Only canonical, complete signed-APK metadata from the public fixed-repository
      * list is an eligible Beta candidate. Publishing policy requires strictly increasing
      * numeric versions AND versionCodes, so numeric version ordering is deterministic.
-     * A draft, suffix tag, invalid asset, duplicate tag, or unrelated project is skipped.
+     * A draft, noncanonical suffix, invalid asset, duplicate tag, or unrelated project is skipped.
      */
     internal fun evaluateBetaResponse(
         currentVersion: String, statusCode: Int, contentType: String?,
@@ -335,7 +338,7 @@ object AppUpdater {
         if (prerelease && !allowBeta) return null
         val tag = metadata.opt("tag_name") as? String ?: return null
         val releaseUrl = metadata.opt("html_url") as? String ?: return null
-        if (!validTag(tag) || validatedReleaseUrl(releaseUrl, tag) == null) return null
+        if (!validReleaseTag(tag, prerelease) || validatedReleaseUrl(releaseUrl, tag) == null) return null
         return UpdateInfo(
             latestTag = tag, currentVersion = currentVersion, releaseUrl = releaseUrl,
             isNewer = isNewer(currentVersion, tag),
@@ -346,7 +349,13 @@ object AppUpdater {
     }
 
     /** The canonical APK name the release workflow uploads for [tag]. */
-    internal fun validTag(tag: String) = tag.length <= MAX_TAG_CHARS && STABLE_TAG.matches(tag) && parseSemver(tag) != null
+    internal fun validTag(tag: String) = tag.length <= MAX_TAG_CHARS &&
+        (STABLE_TAG.matches(tag) || BETA_TAG.matches(tag)) && parseSemver(tag) != null
+
+    // Historical numeric prereleases are still accepted on Beta. A named beta
+    // suffix is never eligible as stable, even if metadata claims otherwise.
+    internal fun validReleaseTag(tag: String, prerelease: Boolean) =
+        validTag(tag) && (!BETA_TAG.matches(tag) || prerelease)
 
     internal fun apkName(tag: String): String = "Argentroom-$tag.apk"
 
@@ -445,7 +454,7 @@ object AppUpdater {
 
     /** Revalidate at the Intent boundary even if an UpdateInfo was caller-constructed. */
     internal fun browserTarget(info: UpdateInfo): String? =
-        validatedReleaseUrl(info.releaseUrl, info.latestTag)
+        validatedReleaseUrl(info.releaseUrl, info.latestTag)?.takeIf { validReleaseTag(info.latestTag, info.prerelease) }
 
     /** Open a validated release page in the user's browser. */
     fun openRelease(context: Context, info: UpdateInfo) {
@@ -464,18 +473,31 @@ object AppUpdater {
     internal fun compareVersions(left: String, right: String): Int? {
         val a = parseSemver(left) ?: return null
         val b = parseSemver(right) ?: return null
-        for (i in 0 until 3) if (a[i] != b[i]) return a[i].compareTo(b[i])
-        return 0
+        for (i in 0 until 3) if (a.core[i] != b.core[i]) return a.core[i].compareTo(b.core[i])
+        // Same numeric version: stable > any beta; beta numbers are numeric.
+        return when {
+            a.beta == b.beta -> 0
+            a.beta == null -> 1
+            b.beta == null -> -1
+            else -> a.beta.compareTo(b.beta)
+        }
     }
 
-    /** Parse `v1.2.3` / `1.2.3`; missing minor or patch components are zero. */
-    private fun parseSemver(value: String): IntArray? {
-        val core = value.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+    private data class VersionParts(val core: IntArray, val beta: Int?)
+
+    /** Parse canonical beta numbers or the historical tolerant numeric format. */
+    private fun parseSemver(value: String): VersionParts? {
+        val normalized = value.trim().removePrefix("v")
+        val beta = BETA_TAG.matchEntire("v$normalized")?.let {
+            it.groupValues[1].toIntOrNull() ?: return null
+        }
+        if ("-beta." in normalized && beta == null) return null
+        val core = normalized.substringBefore('-').substringBefore('+')
         val parts = core.split('.')
         if (parts.size !in 1..3 || parts.any { it.isEmpty() || it.any { c -> !c.isDigit() } }) {
             return null
         }
         val parsed = parts.map { it.toIntOrNull() ?: return null }
-        return IntArray(3) { parsed.getOrElse(it) { 0 } }
+        return VersionParts(IntArray(3) { parsed.getOrElse(it) { 0 } }, beta)
     }
 }

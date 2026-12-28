@@ -64,10 +64,12 @@ internal class SharedUpdatePrefs(private val prefs: SharedPreferences) : UpdateP
             val tag = prefs.getString("github_notes_tag_v1", null)?.takeIf(AppUpdater::validTag) ?: return null
             val text = prefs.getString("github_notes_text_v1", null)
                 ?.takeIf { it.length <= AppUpdater.MAX_NOTES_CHARS + 2 } ?: return null
-            return SavedReleaseNotes(tag, text, prefs.getBoolean("github_notes_beta_v1", false))
+            val prerelease = prefs.getBoolean("github_notes_beta_v1", false)
+            if (!AppUpdater.validReleaseTag(tag, prerelease)) return null
+            return SavedReleaseNotes(tag, text, prerelease)
         }
         set(value) {
-            if (value != null && (!AppUpdater.validTag(value.tag) || value.notes.length > AppUpdater.MAX_NOTES_CHARS + 2)) return
+            if (value != null && (!AppUpdater.validReleaseTag(value.tag, value.prerelease) || value.notes.length > AppUpdater.MAX_NOTES_CHARS + 2)) return
             prefs.edit().putString("github_notes_tag_v1", value?.tag)
                 .putString("github_notes_text_v1", value?.notes)
                 .putBoolean("github_notes_beta_v1", value?.prerelease == true).apply()

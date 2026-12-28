@@ -50,6 +50,19 @@ class CandidateTest(unittest.TestCase):
             with self.subTest(tag=tag, src=src), self.assertRaises(ValueError):
                 checks.read_version(src, tag)
 
+    def test_explicit_beta_identity_never_weakens_stable_default(self):
+        src = SOURCE.replace("1.3.0", "1.5.0-beta.1").replace("24", "49")
+        tag = "v1.5.0-beta.1"
+        with self.assertRaises(ValueError):
+            checks.read_version(src, tag)
+        self.assertEqual(checks.Version(tag, 49), checks.read_version(src, tag, beta=True))
+        for invalid in ("v1.5.0", "v1.5.0-beta.0", "v1.5.0-beta.01", "native-v1.4.8-beta.1", "v1.5.0-rc.1"):
+            with self.assertRaises(ValueError):
+                checks.read_version(src.replace("1.5.0-beta.1", invalid[1:]), invalid, beta=True)
+        with self.assertRaises(ValueError):
+            checks.public_assets(tag)
+        self.assertEqual(4, len(checks.public_assets(tag, beta=True)))
+
     def test_compiled_package_version_and_sdk_match_source(self):
         version = checks.read_version(SOURCE, TAG)
         checks.check_badging(BADGING, version)

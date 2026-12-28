@@ -28,6 +28,7 @@ RELEASE_ABIS = {"arm64-v8a": 183}  # ELF e_machine
 TEST_ABIS = {"arm64-v8a": 183}
 LIBRARIES = {"libspektra.so", "libsfraw.so", "libsfpng.so", "libsftiff.so"}
 STABLE = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
+BETA = re.compile(STABLE.pattern + r"-beta\.[1-9][0-9]*")
 APK_LIMIT = 256 * 1024 * 1024  # AppUpdater.MAX_APK_BYTES
 
 
@@ -42,7 +43,7 @@ class Version:
     code: int
 
 
-def read_version(text: str, expected: str | None) -> Version:
+def read_version(text: str, expected: str | None, *, beta: bool = False) -> Version:
     def one(key: str, token: str) -> str:
         values = re.findall(rf"^\s*{key}\s*=\s*{token}\s*$", text, re.MULTILINE)
         require(len(values) == 1, f"Expected exactly one literal {key}")
@@ -50,9 +51,10 @@ def read_version(text: str, expected: str | None) -> Version:
 
     require(one("applicationId", r'"([^"]+)"') == APPLICATION_ID, "Wrong application ID")
     version = Version("v" + one("versionName", r'"([^"]+)"'), int(one("versionCode", r"([1-9]\d*)")))
-    require(STABLE.fullmatch(version.tag) is not None, "Expected a stable release version")
+    require((BETA if beta else STABLE).fullmatch(version.tag) is not None,
+            "Expected a canonical beta release version" if beta else "Expected a stable release version")
     require(expected is None or version.tag == expected, "Source and release tag disagree")
-    require(tuple(map(int, version.tag[1:].split("."))) > (1, 2, 0),
+    require(tuple(map(int, version.tag[1:].split("-")[0].split("."))) > (1, 2, 0),
             "Version name must upgrade v1.2.0")
     require(23 < version.code <= 2_100_000_000, "Invalid upgrade version code")
     require(version.tag != "v1.3.0" or version.code == 24, "v1.3.0 uses versionCode 24")
@@ -212,16 +214,16 @@ def check_apk(path: Path, aapt: Path, version: Version, abis: dict[str, int],
         check_legal(archive, ROOT)
 
 
-def public_assets(tag: str) -> list[str]:
-    require(STABLE.fullmatch(tag) is not None, "Expected vMAJOR.MINOR.PATCH")
+def public_assets(tag: str, *, beta: bool = False) -> list[str]:
+    require((BETA if beta else STABLE).fullmatch(tag) is not None, "Expected the specified stable/beta version format")
     prefix = "Argentroom-" + tag
     return sorted([prefix + suffix for suffix in (
         ".apk", "-libraw-source-relink.zip", "-app.spdx.json", "-libraw.spdx.json",
     )])
 
 
-def check_distribution(directory: Path, tag: str) -> None:
-    required = public_assets(tag)
+def check_distribution(directory: Path, tag: str, *, beta: bool = False) -> None:
+    required = public_assets(tag, beta=beta)
     paths = list(directory.iterdir())
     require(sorted(p.name for p in paths) == sorted(required + ["SHA256SUMS.txt"]),
             "Missing or unexpected release asset")
@@ -239,6 +241,7 @@ def check_distribution(directory: Path, tag: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag")
+    parser.add_argument("--beta", action="store_true", help="Explicit canonical beta.N prerelease identity")
     parser.add_argument("--aapt", type=Path)
     parser.add_argument("--apk", type=Path)
     parser.add_argument("--optimized", action="store_true", help="Test-only ARM64 APK")
@@ -248,7 +251,7 @@ def main() -> int:
     parser.add_argument("--public-dir", type=Path)
     args = parser.parse_args()
     try:
-        version = read_version((ROOT / "app/build.gradle.kts").read_text(encoding="utf-8"), args.tag)
+        version = read_version((ROOT / "app/build.gradle.kts").read_text(encoding="utf-8"), args.tag, beta=args.beta)
         if args.certificate is not None:
             check_certificate(args.certificate)
         require(args.update_channel == "offline" or not args.optimized,
@@ -256,7 +259,7 @@ def main() -> int:
         if args.public_dir is not None:
             require(args.update_channel == "github", "Public Github asset verification requires its explicit distribution")
             require(not args.optimized, "Test builds must never be published")
-            check_distribution(args.public_dir, version.tag)
+            check_distribution(args.public_dir, version.tag, beta=args.beta)
             require(args.apk == args.public_dir / f"Argentroom-{version.tag}.apk",
                     "Publication must verify the canonical APK in the asset set")
         if args.apk is not None:

@@ -141,6 +141,7 @@ class AppSpdxCliTest(unittest.TestCase):
         runtime_report: pathlib.Path | None = None,
         version: str = "v0.9.0",
         source_sha: str = SOURCE_SHA,
+        beta: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
         output = pathlib.Path(self._temp.name) / output_name
         result = subprocess.run(
@@ -161,6 +162,7 @@ class AppSpdxCliTest(unittest.TestCase):
                 str(runtime_report or self.runtime_report),
                 "--output",
                 str(output),
+                *(["--beta"] if beta else []),
             ],
             check=False,
             capture_output=True,
@@ -496,6 +498,18 @@ class AppSpdxCliTest(unittest.TestCase):
             for package in second_document["packages"]
         }
         self.assertIn("pkg:maven/net.example/codec@9.2", second_purls)
+
+    def test_beta_spdx_requires_explicit_eligible_identity(self) -> None:
+        tag = "v1.5.0-beta.1"
+        refused, target = self._run("beta-denied.json", version=tag)
+        self._assert_failed(refused, target)
+        good, target = self._run("beta-good.json", version=tag, beta=True)
+        self.assertEqual(0, good.returncode, good.stderr)
+        doc = json.loads(target.read_text(encoding="utf-8"))
+        self.assertIn(tag, doc["name"])
+        for i, invalid in enumerate(("v1.5.0", "v1.5.0-beta.0", "v1.5.0-beta.01", "v1.5.0-rc.1", "native-v1.4.8-beta.1")):
+            refused, target = self._run(f"invalid-beta-{i}.json", version=invalid, beta=True)
+            self._assert_failed(refused, target)
 
     def test_release_identity_rejects_nonstable_tags_and_non_sha1_object_ids(self) -> None:
         invalid_versions = ("0.9.0", "v01.2.3", "v1.02.3", "v1.2.03", "v1.2.3-rc1")

@@ -61,7 +61,7 @@ internal sealed interface UpdateAction {
 /** Small non-sensitive resume record, never a path, URL or executable instruction. */
 internal data class PreparedRelease(val tag: String, val size: Long, val sha: String, val prerelease: Boolean = false) {
     fun info(current: String): UpdateInfo? {
-        if (!AppUpdater.validTag(tag) || !AppUpdater.isNewer(current, tag)) return null
+        if (!AppUpdater.validReleaseTag(tag, prerelease) || !AppUpdater.isNewer(current, tag)) return null
         val asset = ApkAsset(AppUpdater.apkName(tag), AppUpdater.apkDownloadUrl(tag), size, sha)
         if (!UpdateDownloadPolicy.isAllowedStart(asset, tag)) return null
         return UpdateInfo(tag, current, com.argentroom.app.settings.Links.RELEASES + "/tag/" + tag,
@@ -258,7 +258,7 @@ internal class UpdateController(
                     if (saved != null) { clearFiles(); cleanup?.join() }
                     if (ticket != checkEpoch) return@launch
                     val notes = prefs.savedNotes
-                    if (notes != null && (channel == ReleaseChannel.BETA || !notes.prerelease) && AppUpdater.validTag(notes.tag) &&
+                    if (notes != null && (channel == ReleaseChannel.BETA || !notes.prerelease) && AppUpdater.validReleaseTag(notes.tag, notes.prerelease) &&
                         (notes.tag.removePrefix("v") == current.removePrefix("v") || AppUpdater.isNewer(current, notes.tag))) {
                         remember(UpdateInfo(notes.tag, current, AppUpdater.releasePageUrl(notes.tag),
                             AppUpdater.isNewer(current, notes.tag), notes.notes,
@@ -270,7 +270,7 @@ internal class UpdateController(
             if (!manual) prefs.lastAttemptMillis = now
             _state.update { it.copy(status = UpdateStatus.CHECKING) }
             val fetched = backend.fetchLatest(current, channel)
-                ?.takeIf { channel == ReleaseChannel.BETA || !it.prerelease }
+                ?.takeIf { (channel == ReleaseChannel.BETA || !it.prerelease) && AppUpdater.validReleaseTag(it.latestTag, it.prerelease) }
             if (ticket != checkEpoch) return@launch
             val showManual = manual || manualRequested
             manualRequested = false

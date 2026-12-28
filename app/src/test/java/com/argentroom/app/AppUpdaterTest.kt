@@ -319,6 +319,44 @@ class AppUpdaterTest {
         assertEquals(0, AppUpdater.compareVersions("v1.4.10", "1.4.10"))
     }
 
+    @Test fun namedBetaVersionsAreOrderedAndNeverCrossStableOrNativeRoutes() {
+        fun release(tag: String, pre: Boolean, apk: Boolean = true, draft: Boolean = false): org.json.JSONObject =
+            org.json.JSONObject(validBody(tag = tag, prerelease = pre, draft = draft)).put(
+                "assets", if (apk) org.json.JSONArray().put(apkAsset(name = AppUpdater.apkName(tag),
+                    url = AppUpdater.apkDownloadUrl(tag))) else org.json.JSONArray())
+        fun select(current: String, vararg releases: org.json.JSONObject): UpdateInfo? {
+            val bytes = org.json.JSONArray(releases.toList()).toString().toByteArray()
+            return AppUpdater.evaluateBetaResponse(current, 200, "application/json", bytes.size.toLong(),
+                ByteArrayInputStream(bytes))
+        }
+        val one = release("v1.5.0-beta.1", true)
+        val two = release("v1.5.0-beta.2", true)
+        val ten = release("v1.5.0-beta.10", true)
+        val stable = release("v1.5.0", false)
+        val native = release("native-v1.4.8-beta.1", true, apk = false)
+        assertEquals("v1.5.0-beta.10", select("1.5.0-beta.1", one, ten, two, native)!!.latestTag)
+        assertTrue(select("1.5.0-beta.1", two)!!.isNewer)
+        assertFalse(select("1.5.0-beta.2", one)!!.isNewer)
+        assertEquals("v1.5.0", select("1.5.0-beta.10", stable, ten)!!.latestTag)
+        assertTrue(select("1.5.0-beta.10", stable)!!.isNewer)
+        assertFalse(select("1.5.0", ten)!!.isNewer)
+        assertTrue(select("1.4.9", one)!!.isNewer)
+        assertNull(select("1.4.9", native, release("v1.6.0-beta.1", true, apk = false),
+            release("v1.7.0-beta.1", false), release("v1.8.0-beta.1", true, draft = true), one, one))
+        assertNull(response(body = one.toString()))
+        assertNull(response(body = release("v1.5.0-beta.1", false).toString()))
+        assertNull(AppUpdater.evaluateLatestRedirect("1.4.9",302,AppUpdater.releasePageUrl("v1.5.0-beta.1")))
+        for (bad in listOf("v1.5.0-beta.0","v1.5.0-beta.01","v1.5.0-beta.2147483648",
+            "v1.5.0-rc.1","native-v1.4.8-beta.1","v01.5.0-beta.1","v1.5.0-beta.2/")) {
+            assertFalse(bad, AppUpdater.validTag(bad))
+        }
+        assertEquals(1,AppUpdater.compareVersions("v1.5.0-beta.10","v1.5.0-beta.2"))
+        assertEquals(1,AppUpdater.compareVersions("v1.5.0","1.5.0-beta.10"))
+        assertEquals(0,AppUpdater.compareVersions("v1.5.0-beta.1","1.5.0-beta.1"))
+        assertNull(PreparedRelease("v1.5.0-beta.1",111,"a".repeat(64),false).info("1.4.9"))
+        assertNotNull(PreparedRelease("v1.5.0-beta.1",111,"a".repeat(64),true).info("1.4.9"))
+    }
+
     private fun apkAsset(
         name: String = "Argentroom-v0.9.1.apk",
         url: String = "https://github.com/zy839971925-zyy/Argentroom/releases/download/v0.9.1/Argentroom-v0.9.1.apk",

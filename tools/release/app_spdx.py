@@ -66,6 +66,7 @@ VERSION_RE = re.compile(
     r"(?:0|[1-9][0-9]*)\."
     r"(?:0|[1-9][0-9]*)"
 )
+BETA_VERSION_RE = re.compile(VERSION_RE.pattern + r"-beta\.[1-9][0-9]*")
 SOURCE_SHA_RE = re.compile(r"[0-9a-f]{40}")
 SHA1_RE = re.compile(r"[0-9a-f]{40}")
 SPDX_ELEMENT_ID_RE = re.compile(r"SPDXRef-[A-Za-z0-9.-]+")
@@ -661,9 +662,10 @@ def _created_at(source_date_epoch: str) -> str:
     return timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _validate_identity(version: str, source_sha: str) -> tuple[str, str]:
-    if VERSION_RE.fullmatch(version) is None:
+def _validate_identity(version: str, source_sha: str, *, beta: bool = False) -> tuple[str, str]:
+    if (BETA_VERSION_RE if beta else VERSION_RE).fullmatch(version) is None:
         raise SpdxGenerationError(
+            "version must be a canonical vMAJOR.MINOR.PATCH-beta.N tag" if beta else
             "version must be a stable vMAJOR.MINOR.PATCH tag without leading zeroes"
         )
     if SOURCE_SHA_RE.fullmatch(source_sha) is None:
@@ -905,11 +907,12 @@ def generate_document(
     source_date_epoch: str,
     libraw_spdx: pathlib.Path,
     runtime_report: pathlib.Path,
+    beta: bool = False,
 ) -> dict[str, object]:
     repo_root = repo_root.resolve()
     if repo_root.is_symlink() or not repo_root.is_dir():
         raise SpdxGenerationError(f"repo-root must be a directory: {repo_root}")
-    version, source_sha = _validate_identity(version, source_sha)
+    version, source_sha = _validate_identity(version, source_sha, beta=beta)
     created = _created_at(source_date_epoch)
     lockfiles = _validate_lockfile_inventory(repo_root)
     dependencies = _parse_lockfiles(repo_root, lockfiles)
@@ -958,6 +961,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo-root", type=pathlib.Path, required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--beta", action="store_true", help="Explicit canonical beta.N prerelease identity")
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--source-date-epoch", required=True)
     parser.add_argument("--libraw-spdx", type=pathlib.Path, required=True)
@@ -976,6 +980,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             source_date_epoch=arguments.source_date_epoch,
             libraw_spdx=arguments.libraw_spdx,
             runtime_report=arguments.runtime_report,
+            beta=arguments.beta,
         )
         payload = (
             json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
