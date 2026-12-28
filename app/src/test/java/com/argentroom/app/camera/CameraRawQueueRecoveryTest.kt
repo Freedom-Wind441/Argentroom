@@ -17,6 +17,7 @@ import com.argentroom.engine.ColorSpace
 import java.io.File
 import java.security.MessageDigest
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +35,16 @@ class CameraRawQueueRecoveryTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val film="fujifilm_velvia_100"
     private val media=NoPublicMedia()
+    private val ownedCaptures=ArrayList<SpCameraCaptureFiles>()
+    private fun capture(at:Long)=SpCameraStorage.newCapture(app,at).also{ownedCaptures.add(it)}
+    @After fun removeOnlyOwnedFixtures(){
+        for(c in ownedCaptures){
+            c.original(true).delete();c.original(false).delete()
+            SpCaptureShotExif.portableFile(SpCameraStorage.directory(app),c.original(true)).delete()
+            c.discard()
+            c.discardUncapturedShutter()
+        }
+    }
     private val fixture:File get() {
         // CI pins this redistributable CC0 camera original before execution.
         val path=System.getenv("ARGENTROOM_STRICT_RAW_FIXTURE")
@@ -101,7 +112,7 @@ class CameraRawQueueRecoveryTest {
     }
     @Test fun submissionMissingRawNeverQueuesAndLateActualDngBecomesPrivateEditorOriginal(){
         val raw=fixture;val rawHash=hash(raw)
-        val capture=SpCameraStorage.newCapture(app,1725123456789L)
+        val capture=capture(1725123456789L)
         val settings=snapshot();val recipe=recipe(settings)
         val originalRequest=SpCameraDevelop.shutterRequest(recipe,true,false)
         capture.recordShutter(originalRequest)
@@ -126,7 +137,7 @@ class CameraRawQueueRecoveryTest {
         data class Case(val capture:SpCameraCaptureFiles,val request:SpCameraCaptureFiles.Request,
                         val jpegHash:String,val keptRaw:Boolean)
         val cases=(0..5).map{index->
-            val capture=SpCameraStorage.newCapture(app,1725123456789L+index*1000)
+            val capture=capture(1725123466789L+index*1000)
             val dedicated=index==5
             val settings=snapshot(dedicated=dedicated)
             val request=SpCameraDevelop.shutterRequest(recipe(settings),useDng=index!=2,appOnly=false,
@@ -145,8 +156,13 @@ class CameraRawQueueRecoveryTest {
             Case(capture,request,jpegHash,index in setOf(2,3))
         }
         assertEquals(6,SpCameraStorage.previousCaptures(app,System.currentTimeMillis()+60_000).size)
+        // Robolectric reuses the process-scoped roll across these test methods.
+        // Its earlier shot is not one of this restart's six admissions.
+        val oldIds=SpCameraDevelop.shots.value.map{it.id}.toSet()
         SpCameraDevelop.recover(app,System.currentTimeMillis()+60_000)
-        assertEquals(6,SpCameraDevelop.shots.value.size)
+        val recovered=SpCameraDevelop.shots.value
+        assertEquals(6,recovered.count{it.id !in oldIds})
+        assertEquals(oldIds,recovered.map{it.id}.filter{it in oldIds}.toSet())
         for(case in cases){
             val c=case.capture
             val jpeg=c.original(false)
