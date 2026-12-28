@@ -2,13 +2,13 @@
 name: Native studio curves and development OpenHarmony public API26 ARM64 preview
 on:
   push:
-    branches: ['research/native-mobile-refinement']
+    branches: ['research/native-mobile-refinement', 'research/harmony-raster-ingress']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build-hap:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/native-mobile-refinement'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/research/native-mobile-refinement' || github.ref == 'refs/heads/research/harmony-raster-ingress')
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     steps:
@@ -30,6 +30,7 @@ jobs:
           cmake --version
           ninja --version
       - name: Native camera policy and callback ownership (host boundary)
+        if: github.ref == 'refs/heads/research/native-mobile-refinement'
         run: |
           node --experimental-strip-types platform/harmony/host-native-capture-policy-check.mjs
           node --experimental-strip-types platform/harmony/host-native-camera-lifecycle-check.mjs

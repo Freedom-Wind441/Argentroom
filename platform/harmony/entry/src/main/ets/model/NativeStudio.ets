@@ -457,25 +457,13 @@ export class NativeStudio {
         }
         const stored = new ArrayBuffer(storedBytes);
         await pixel.readPixelsToBuffer(stored);
-        let rgba: ArrayBuffer = stored;
-        if (storedBytes !== compactBytes) {
-          rgba = new ArrayBuffer(compactBytes);
-          const srcBytes = new Uint8Array(stored), dstBytes = new Uint8Array(rgba);
-          for (let row = 0; row < height; row++) {
-            dstBytes.set(srcBytes.subarray(row * stride, row * stride + width * 4), row * width * 4);
-          }
-        }
-        // The premultiplied image is already flattened on black. Straight
-        // alpha needs multiplication; the engine always receives opaque RGB.
-        const data = new Uint8Array(rgba);
-        for (let i = 0; i < data.length; i += 4) {
-          if (meta.alphaType === image.AlphaType.UNPREMUL) {
-            data[i] = Math.round(data[i] * data[i + 3] / 255);
-            data[i + 1] = Math.round(data[i + 1] * data[i + 3] / 255);
-            data[i + 2] = Math.round(data[i + 2] * data[i + 3] / 255);
-          }
-          data[i + 3] = 255;
-        }
+        // Do not walk tens of millions of RGBA byte operations on the ArkTS
+        // event loop. The native boundary is synchronous and owns no JS
+        // pointer after returning. The input is a private fresh ArrayBuffer.
+        // Compact images keep that same buffer; padded rows allocate exactly
+        // one tight plane. Preserve the original black-background alpha rule.
+        const rgba = native.normalizeRgba(stored,width,height,
+          storedBytes === compactBytes ? width * 4 : stride,meta.alphaType === image.AlphaType.UNPREMUL);
         return { rgba: rgba, width: width, height: height, encoding: encoding };
       } finally { await pixel.release(); }
     } finally {

@@ -7,6 +7,7 @@
 #include <node_api.h>
 #endif
 #include "ARBridge.h"
+#include "raster_ingress_napi.h"
 #include <algorithm>
 #include <atomic>
 #ifdef AR_NAPI_OUTPUT_DIAGNOSTICS
@@ -787,6 +788,7 @@ napi_value registerModule(napi_env e,napi_value exports){
         {"configure",nullptr,configure,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"cancel",nullptr,cancel,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"releasePreview",nullptr,releasePreview,nullptr,nullptr,nullptr,napi_default,nullptr},
+        {"normalizeRgba",nullptr,ar_harmony::normalize_raster,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRgba",nullptr,rgba,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"renderRaw",nullptr,raw,nullptr,nullptr,nullptr,napi_default,nullptr},
         {"inspectProject",nullptr,inspectProject,nullptr,nullptr,nullptr,napi_default,nullptr},
