@@ -1249,7 +1249,16 @@ void apply_user_halation(spk::HalationParams& h, const spk_params* p) {
     // Silverphase defaults 1.5 / 2.5 EV over mid-grey. back_reflection is set
     // by digest_halation_params from the profile.
     const float hev = p->halation_headroom_ev;
-    h.headroom_ev = std::isfinite(hev) ? std::clamp(static_cast<double>(hev), 0.0, 8.0) : 0.0;
+    const double requested_headroom_ev = std::isfinite(hev)
+        ? std::clamp(static_cast<double>(hev), 0.0, 8.0) : 0.0;
+    // Previously any nonzero amount (even 0.000001) enabled the full
+    // *direct* highlight headroom, abruptly exposing the core before the
+    // reflected-light contribution appeared. Zero spatial radius also used
+    // to retain this boost. Use the existing scanned reflection's C1
+    // turn-on, on the exponent, so disabling either control is continuous.
+    // At normal amount/radius >= 0.25, the weight is exactly one: every
+    // historical normal/default headroom exposure is bit-for-bit unchanged.
+    h.headroom_ev = requested_headroom_ev * scanned_reflection_weight(h);
 }
 
 void apply_fast_route_flags(spk::FilmingParams& fp, const spk_params* p,
@@ -4741,8 +4750,11 @@ spk_status run_banded(spk_engine* eng, const spk_image* in, const spk_params* p,
             const spk::Profile& film = *lease;
             spk::FilmingParams probe = spk::digest_filming_params(film.is_negative(), true);
             digest_user_halation_preset(probe, film, p);
+            apply_user_halation(probe.halation, p);
             const bool reflected = probe.halation.active && probe.halation.back_reflection;
-            headroom_banded = reflected && p->halation_headroom_ev > 0.0f;
+            // The same actual exponent is used by full/fast/resident GPU
+            // and banded filming. No redundant pre-pass for disabled radius.
+            headroom_banded = reflected && probe.halation.headroom_ev > 0.0;
             signed_gate = reflected && plan.edge.layout.valid;
             if (reflected && p->fast_render && p->grain_active) {
                 // Keep the old layout/lifetime on the nine-plane particle
