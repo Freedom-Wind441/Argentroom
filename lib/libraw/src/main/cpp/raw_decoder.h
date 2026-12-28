@@ -115,6 +115,10 @@ struct DecodeOptions {
     // source footprint after per-source-pixel color conversion instead of
     // selecting one pixel per integer step. Off by default; no export use.
     bool areaPreview = false;
+    // Isolated host proof only. Never transmitted through production JNI or
+    // enabled in a normal RAW render. Compare direct processed-row access to
+    // the existing precise full RGB bitmap -> area-reduction path.
+    bool directProcessedAreaRows = false;
 };
 
 // Stable decode status codes. These cross to Kotlin (RawDecoder.DecodeStatus)
@@ -399,6 +403,7 @@ struct DecodeResult {
     // Actual algorithm evidence (not a requested setting). The ordinary
     // descriptor's subsample step remains the nominal output grid factor.
     bool previewAreaApplied = false;
+    bool directProcessedAreaRowsApplied = false;
 };
 
 // Decode from an in-memory RAW/DNG buffer (e.g. a SAF InputStream read fully).

@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Isolated opt-in RAW preview prototype; never builds, signs or publishes an APK.
+name: Direct processed RAW area rows ARM64 evidence
+on:
+  push:
+    branches: ['research/raw-direct-area-rows']
+    paths: ['.github/workflows/raw-direct-area-rows-arm64.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/raw-direct-area-rows'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Genuine CC0 iPhone and high pixel count native RAW fixtures
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir -p evidence "$RUNNER_TEMP/raw-fixtures"
+          uname -a | tee evidence/host.log
+          clang++ --version | tee -a evidence/host.log
+          cmake --version | tee -a evidence/host.log
+          cd "$RUNNER_TEMP/raw-fixtures"
+          curl -fL --retry 2 --connect-timeout 30 --max-time 240 'https://raw.pixls.us/getfile.php/3372/nice/Apple%20-%20iPhone%20XS%20-%2016bit%20%284%3A3%29.dng' -o iphone_xs.dng
+          curl -fL --retry 2 --connect-timeout 30 --max-time 240 'https://raw.pixls.us/getfile.php/3480/nice/Sony%20-%20ILCE-7RM4%20-%2014bit%2014bit%20compressed%20%283%3A2%29.ARW' -o sony_a7riv.arw
+          curl -fL --retry 2 --connect-timeout 30 --max-time 240 'https://raw.pixls.us/getfile.php/7831/nice/Sony%20-%20ILCE-1M2%20-%2014bit%20Lossy%20%283%3A2%29.ARW' -o sony_a1ii.arw
+          printf '%s\n' '50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6  iphone_xs.dng' 'e6dafe42643f69ab9d1fd00414b7a1f5104df354bb589201600ac934b29b5e4a  sony_a7riv.arw' 'bfe5113d3a6bc237ed0852a23d99da1c9733eb3f63056e362f40450fdd9644f8  sony_a1ii.arw' > "$GITHUB_WORKSPACE/evidence/original.sha256"
+          sha256sum -c "$GITHUB_WORKSPACE/evidence/original.sha256" | tee "$GITHUB_WORKSPACE/evidence/source-before.log"
+          python - <<'PY'
+          import struct
+          from pathlib import Path
+          b = bytearray(Path("iphone_xs.dng").read_bytes())
+          assert b[:2] == b"MM"
+          assert struct.unpack_from(">HHI", b, 128) == (274, 3, 1)
+          assert struct.unpack_from(">H", b, 136)[0] == 1
+          struct.pack_into(">H", b, 136, 6)
+          Path("iphone_rotate6.dng").write_bytes(b)
+          PY
+      - name: Compile actual audited LibRaw 0.22.2 and CPU seam
+        run: |
+          set -euo pipefail
+          cmake -S lib/libraw/src/test/host -B "$RUNNER_TEMP/direct" -G Ninja \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release \
+            -DSFRAW_HOST_ENABLE_SANITIZERS=OFF -DSFRAW_HOST_ENABLE_OPENMP=OFF | tee evidence/configure.log
+          cmake --build "$RUNNER_TEMP/direct" --parallel 4 --target sfraw_direct_processed_area_rows_test | tee evidence/build.log
+          file "$RUNNER_TEMP/direct/sfraw_direct_processed_area_rows_test" | tee -a evidence/host.log
+      - name: Exact complete FLOAT32 comparison and actual in-row cancellation
+        run: |
+          set -euo pipefail
+          export LC_ALL=C OMP_NUM_THREADS=1
+          BIN="$RUNNER_TEMP/direct/sfraw_direct_processed_area_rows_test"
+          SRC="$RUNNER_TEMP/raw-fixtures"
+          "$BIN" "$SRC/iphone_xs.dng" "$SRC/sony_a7riv.arw" 2>&1 | tee evidence/actual-parity.log
+          "$BIN" "$SRC/sony_a1ii.arw" "$SRC/iphone_rotate6.dng" 2>&1 | tee -a evidence/actual-parity.log
+          "$BIN" --lifecycle "$SRC/iphone_xs.dng" 2>&1 | tee evidence/lifecycle.log
+          "$BIN" --lifecycle "$SRC/sony_a7riv.arw" 2>&1 | tee -a evidence/lifecycle.log
+          for half in 0 1; do
+            for round in 1 2 3; do
+              if test "$round" = 2; then order='--direct --old'; else order='--old --direct'; fi
+              for mode in $order; do
+                "$BIN" "$mode" "$SRC/sony_a7riv.arw" 768 "$half"
+              done
+            done
+          done | tee evidence/alternating-perf.log
+          cd "$SRC"
+          sha256sum -c "$GITHUB_WORKSPACE/evidence/original.sha256" | tee "$GITHUB_WORKSPACE/evidence/source-after.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: raw-direct-area-arm64-${{ github.sha }}
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: warn
