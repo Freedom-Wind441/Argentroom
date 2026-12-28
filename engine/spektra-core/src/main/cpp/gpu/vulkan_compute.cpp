@@ -211,6 +211,8 @@ bool halation_scatter_to_float(const HalationScatterRequest& request, float*,
 #include "gpu/glare_spv.h"
 #include "gpu/grain_spv.h"
 #include "gpu/halation_scatter_spv.h"
+#include "gpu/halation_scatter_128_spv.h"
+#include "gpu/halation_workgroup.h"
 #include "kernels/parallel.h"
 #include "gpu/printing_spv.h"
 #include "gpu/scan_spectral_chain_spv.h"
@@ -393,6 +395,7 @@ struct Ctx {
         Buf staging;                       // host-visible, mapped: upload + readback band
         Buf frame;                         // FrameFloats (binding 27)
         std::array<ResidentBuf, 4> work{}; // src, sum, x, xT (device-local preferred)
+        uint32_t groupY = 0; // exactly the embedded shader's local height
         bool pipelineReady = false;
     } halation;
 
@@ -950,6 +953,7 @@ struct Ctx {
         destroyBuf(k.staging);
         destroyBuf(k.frame);
         for (ResidentBuf& b : k.work) destroyResidentBuf(b);
+        k.groupY = 0;
         k.pipelineReady = false;
     }
 
@@ -4290,7 +4294,6 @@ constexpr uint32_t kHalOpLineYAccumulate = 13u;  // IIR channels, buf1 += w * bl
 constexpr uint32_t kHalOpFirX = 14u;             // FIR channels, per pixel
 constexpr uint32_t kHalOpFirYAccumulate = 16u;
 constexpr uint32_t kHalOpTranspose = 17u;        // tiled, component = channel mask
-constexpr uint32_t kHalLineThreads = 256u;       // kThreadsPerGroup in the shader
 constexpr uint32_t kHalTransposeTile = 32u;
 constexpr uint32_t kHalSigmaCore = 0u;
 constexpr uint32_t kHalSigmaTail = 1u;
@@ -4380,13 +4383,15 @@ constexpr uint64_t kHalSubmitPixels = 4ull << 20;
 // compares the two byte for byte. This is the device footprint: four work
 // buffers plus a two-image staging buffer, one band image each.
 constexpr VkDeviceSize kHalBandBytes = 128ull << 20;
-constexpr uint32_t kHalGroupX = 32u, kHalGroupY = 8u;
+constexpr uint32_t kHalGroupX = kHalationWorkgroupX;
 constexpr uint32_t kHalSrc = 0u, kHalSum = 1u, kHalX = 2u, kHalXT = 3u;
 
-bool build_halation_pipeline(Ctx& c, Ctx::HalationKernel& k) {
+bool build_halation_pipeline(Ctx& c, Ctx::HalationKernel& k, uint32_t groupY) {
+    if (groupY != 8u && groupY != 4u) return false;
     VkShaderModuleCreateInfo smci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smci.codeSize = sizeof(kHalationScatterSpv);
-    smci.pCode = kHalationScatterSpv;
+    // Existing capable devices always keep the exact qualified 256 SPIR-V.
+    smci.codeSize = groupY == 8u ? sizeof(kHalationScatterSpv) : sizeof(kHalationScatter128Spv);
+    smci.pCode = groupY == 8u ? kHalationScatterSpv : kHalationScatter128Spv;
     if (vkCreateShaderModule(c.device, &smci, nullptr, &k.shader) != VK_SUCCESS) return false;
     const uint32_t bindingIds[5] = {0u, 1u, 2u, 3u, 27u};
     VkDescriptorSetLayoutBinding b[5]{};
@@ -4439,6 +4444,7 @@ bool build_halation_pipeline(Ctx& c, Ctx::HalationKernel& k) {
     if (vkAllocateCommandBuffers(c.device, &cbai, &k.cmd) != VK_SUCCESS) return false;
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (vkCreateFence(c.device, &fci, nullptr, &k.fence) != VK_SUCCESS) return false;
+    k.groupY = groupY;
     k.pipelineReady = true;
     return true;
 }
@@ -4683,16 +4689,28 @@ bool halation_scatter_locked(Ctx& c, const HalationScatterRequest& r, double* ou
         std::max(static_cast<VkDeviceSize>(Wp) * H, static_cast<VkDeviceSize>(Hp) * W) * kHalPixelBytes;
     const VkDeviceSize workBytes = frameBytes * kHalWorkBuffers;
     const VkPhysicalDeviceLimits& lim = c.properties.limits;
+    uint32_t invocations = lim.maxComputeWorkGroupInvocations;
+#if defined(SPK_TEST_HALATION_LIMIT_128) && !defined(__ANDROID__)
+    // The no-secret host parity build can deliberately reduce a real Mesa
+    // capability to the Vulkan minimum. No Android/runtime override, and
+    // never manufacture support missing from the physical device.
+    invocations = std::min(invocations, 128u);
+#endif
+    const uint32_t groupY = halation_workgroup_y(invocations, lim.maxComputeWorkGroupSize[0],
+        lim.maxComputeWorkGroupSize[1], lim.maxComputeWorkGroupSize[2], lim.maxComputeSharedMemorySize);
+    if (!groupY) { d.reason = "workgroup-unsupported"; return false; }
+    const uint32_t lineThreads = kHalGroupX * groupY;
+    d.workgroup_invocations = lineThreads;
     const uint32_t maxDim = std::max(W, H);
     // Every op on a w x h image (and its h x w transpose) within the device's
     // dispatch limits.
     auto groups_ok = [&](uint32_t w, uint32_t h) {
         const uint32_t m = std::max(w, h);
-        return (3ull * m + kHalLineThreads - 1u) / kHalLineThreads <= lim.maxComputeWorkGroupCount[0] &&
+        return (3ull * m + lineThreads - 1u) / lineThreads <= lim.maxComputeWorkGroupCount[0] &&
                (m + kHalTransposeTile - 1u) / kHalTransposeTile <=
                    std::min(lim.maxComputeWorkGroupCount[0], lim.maxComputeWorkGroupCount[1]) &&
                (w + kHalGroupX - 1u) / kHalGroupX <= lim.maxComputeWorkGroupCount[0] &&
-               (h + kHalGroupY - 1u) / kHalGroupY <= lim.maxComputeWorkGroupCount[1];
+               (h + groupY - 1u) / groupY <= lim.maxComputeWorkGroupCount[1];
     };
     const bool wholeFits = workBytes <= kHalWorkBudgetBytes && frameBytes <= lim.maxStorageBufferRange &&
                            workBytes <= c.largestHeapFor(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
@@ -4705,7 +4723,8 @@ bool halation_scatter_locked(Ctx& c, const HalationScatterRequest& r, double* ou
         return false;
     }
     Ctx::HalationKernel& k = c.halation;
-    if (!k.pipelineReady && !build_halation_pipeline(c, k)) { d.reason = "pipeline-failed"; return false; }
+    if (k.pipelineReady && k.groupY != groupY) c.destroyHalation();
+    if (!k.pipelineReady && !build_halation_pipeline(c, k, groupY)) { d.reason = "pipeline-failed"; return false; }
     if (!c.ensureBuf(k.frame, kHalFrameFloatCount * sizeof(float))) { d.reason = "allocation-failed"; return false; }
     PointwiseChainDiagnostics scratchDiagnostics{};
     // GPU-private if the device has such a type: these four are written and read
@@ -4967,12 +4986,12 @@ bool halation_scatter_locked(Ctx& c, const HalationScatterRequest& r, double* ou
         vkCmdPushConstants(k.cmd, k.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HalationPush), &push);
         if (op == kHalOpLineInPlace || op == kHalOpLineYAccumulate) {
             // One thread per (column, channel).
-            vkCmdDispatch(k.cmd, (width * 3u + kHalLineThreads - 1u) / kHalLineThreads, 1, 1);
+            vkCmdDispatch(k.cmd, (width * 3u + lineThreads - 1u) / lineThreads, 1, 1);
         } else if (op == kHalOpTranspose) {
             vkCmdDispatch(k.cmd, (width + kHalTransposeTile - 1u) / kHalTransposeTile,
                           (height + kHalTransposeTile - 1u) / kHalTransposeTile, 1);
         } else {
-            vkCmdDispatch(k.cmd, (width + kHalGroupX - 1u) / kHalGroupX, (height + kHalGroupY - 1u) / kHalGroupY, 1);
+            vkCmdDispatch(k.cmd, (width + kHalGroupX - 1u) / kHalGroupX, (height + groupY - 1u) / groupY, 1);
         }
         barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

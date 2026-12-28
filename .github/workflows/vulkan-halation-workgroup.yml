@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Independent Vulkan compatibility proof. No secret access, signing or publishing.
+name: Halation minimum-workgroup evidence
+on:
+  push:
+    branches: ['research/vulkan-halation-workgroup']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: halation-workgroup-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  mesa:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/vulkan-halation-workgroup'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate exact shader modules and exercise both real Vulkan pipelines
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan-dev vulkan-validationlayers spirv-tools
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LOADER_DEBUG=error,warn,layer
+          export VK_VALIDATION_VALIDATE_SYNC=1
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          export LP_NUM_THREADS=4
+          mkdir -p evidence
+          python3 - <<'PYCODE'
+          import pathlib as P, re, struct, subprocess
+          gpu=P.Path('engine/spektra-core/src/main/cpp/gpu')
+          for stem, y in [('halation_scatter', 8), ('halation_scatter_128', 4)]:
+              data=(gpu/(stem+'_spv.inc')).read_text()
+              words=[int(v,16) for v in re.findall(r'0x[0-9a-fA-F]+',data)]
+              binary=P.Path('evidence')/(stem+'.spv')
+              binary.write_bytes(struct.pack('<'+'I'*len(words),*words))
+              subprocess.run(['spirv-val','--target-env','vulkan1.1',str(binary)],check=True)
+              dis=subprocess.check_output(['spirv-dis',str(binary)],text=True)
+              assert re.search(r'OpExecutionMode\s+%\w+\s+LocalSize\s+32\s+'+str(y)+r'\s+1',dis),stem
+              print(stem,len(words)*4,'validated bytes, local size 32',y,1)
+          PYCODE
+          python3 tools/perf_lab/run_halation_workgroup_ab.py --root . --out evidence --jobs 4 --full-gate | tee evidence/summary.log
+          for log in evidence/256/run.log evidence/128/run.log evidence/full128.log; do
+            grep -E 'Insert(ed)? (instance|device) layer .*VK_LAYER_KHRONOS_validation' "$log"
+            if grep -E 'Validation Error|VUID-|SYNC-HAZARD-' "$log"; then exit 1; fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: halation-workgroup-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            evidence/summary.log
+            evidence/identical.txt
+            evidence/256/run.log
+            evidence/128/run.log
+            evidence/full128.log
+          retention-days: 7

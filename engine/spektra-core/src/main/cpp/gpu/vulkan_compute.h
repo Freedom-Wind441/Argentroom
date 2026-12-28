@@ -831,6 +831,7 @@ struct HalationScatterDiagnostics {
     // Whole-frame route: staging bands uploaded (transfer granularity only).
     // Banded route (#281, reason "banded"): row bands + column bands of one blur.
     uint32_t bands = 0;
+    uint32_t workgroup_invocations = 0; // actual selected shader geometry, no inferred device name
     uint32_t dispatches = 0;
     uint32_t pass_submits = 0;  // queue submissions the compute pass was split into (#270)
     // Host-side wall clock: f64 -> f32 staging + upload copies, the pass's

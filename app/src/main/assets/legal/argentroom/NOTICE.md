@@ -66,6 +66,8 @@ Selected Vulkan host and resource-lifetime orchestration is adapted from
 - Adaptation record: `docs/research/spektrafilm-ofx-port.md`
 - Shader code adapted (modified copy, GPL-3.0-only, both copyright lines kept):
   `shaders/vulkan/SpektraHalation.comp` -> `engine/spektra-core/src/main/cpp/gpu/halation_scatter.comp`
+  The derived `halation_scatter_128.comp` variant and its embedded SPIR-V use the same
+  licensed source and arithmetic, changing only the workgroup/transpose dispatch geometry.
 
 This Android project is independent and is not endorsed by the upstream author. No official
 binary-only resources or spektrafilm OFX-exported LUTs are included.
