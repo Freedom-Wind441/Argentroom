@@ -210,6 +210,7 @@ internal object MaxRawCapture {
         var image: Image? = null
         var result: TotalCaptureResult? = null
         var shooting = false
+        var meteredLowLight = false
         var saved: File? = null
         var receipt: NativeRawReceipt? = null
         var exposurePlan = NativeExposurePlan.Neutral
@@ -400,6 +401,9 @@ internal object MaxRawCapture {
                 }
                 set(Q.CONTROL_MODE, M.CONTROL_MODE_AUTO)
                 set(Q.CONTROL_AE_MODE, M.CONTROL_AE_MODE_ON)
+                // Native full-sensor capture is only admitted with flash OFF.
+                // Do not rely on OEM capture-template flash defaults.
+                if(Q.FLASH_MODE in keys)set(Q.FLASH_MODE,M.FLASH_MODE_OFF)
                 exposurePlan.logical?.let { set(Q.CONTROL_AE_EXPOSURE_COMPENSATION,it.index) }
                 set(Q.CONTROL_AF_MODE, afMode)
                 if (trigger) set(Q.CONTROL_AF_TRIGGER, M.CONTROL_AF_TRIGGER_START)
@@ -456,9 +460,13 @@ internal object MaxRawCapture {
                 chars.get(C.SENSOR_COLOR_TRANSFORM1)!=null && chars.get(C.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)!=null
             return if(same) chars to r else null
         }
-        private fun confirmedAutoExposure(r: R): Boolean =
-            r.get(R.CONTROL_AE_MODE) == M.CONTROL_AE_MODE_ON &&
-                r.get(R.CONTROL_AE_STATE) in setOf(M.CONTROL_AE_STATE_CONVERGED,M.CONTROL_AE_STATE_LOCKED)
+        private fun aeObservation(r: R,source:C)=NativeAeObservation(
+            runCatching{r.get(R.CONTROL_AE_MODE)}.getOrNull(),
+            runCatching{r.get(R.CONTROL_AE_STATE)}.getOrNull(),
+            runCatching{r.request.get(Q.FLASH_MODE)}.getOrNull(),
+            runCatching{r.get(R.FLASH_MODE)}.getOrNull(),
+            runCatching{r.get(R.FLASH_STATE)}.getOrNull(),
+            runCatching{source.get(C.FLASH_INFO_AVAILABLE)}.getOrNull())
 
         private val captures = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: Q, r: TotalCaptureResult) = guarded {
@@ -476,13 +484,15 @@ internal object MaxRawCapture {
                             meterResult.get(R.LENS_FOCAL_LENGTH)?.let { abs(it-spec.expectedFocalMm) < .05f } != true)
                             return@guarded
                     }
+                    val logicalAe=aeObservation(r,chars)
+                    val meterAe=if(meterResult===r)logicalAe else aeObservation(meterResult,requireNotNull(physicalChars))
+                    if(logicalAe.contradictsFlashOff||meterAe.contradictsFlashOff)return@guarded stop("flash_policy")
                     if (exposurePlan.logical != null && !exposurePlan.metered(r.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
-                            confirmedAutoExposure(r))) return@guarded
+                            logicalAe.confirmedAutoExposure)) return@guarded
                     val af = meterResult.get(R.CONTROL_AF_STATE)
-                    val ae = meterResult.get(R.CONTROL_AE_STATE)
-                    if ((afMode == M.CONTROL_AF_MODE_OFF || af == M.CONTROL_AF_STATE_FOCUSED_LOCKED) &&
-                        (ae == M.CONTROL_AE_STATE_CONVERGED || ae == M.CONTROL_AE_STATE_LOCKED)) {
+                    if ((afMode == M.CONTROL_AF_MODE_OFF || af == M.CONTROL_AF_STATE_FOCUSED_LOCKED) && meterAe.settled) {
                         if (normal == null && !optics(r)) return@guarded stop("meter_optics")
+                        meteredLowLight=meterAe.flashRecommendedWithoutFlash||logicalAe.flashRecommendedWithoutFlash
                         shooting = true
                         watch("pair", 12000)
                         s.stopRepeating()
@@ -515,20 +525,26 @@ internal object MaxRawCapture {
             }
             if (cancelled.get()) return stop("cancelled")
             val reported = metadata.second
+            val logicalAe=aeObservation(r,chars)
+            val reportedAe=if(reported===r)logicalAe else aeObservation(reported,metadata.first)
             val actualExposure = if (exposurePlan.logical == null) null else exposurePlan.verified(r.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
-                confirmedAutoExposure(r),reported !== r,reported.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
-                confirmedAutoExposure(reported))
+                logicalAe.confirmedAutoExposure,reported !== r,reported.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                reportedAe.confirmedAutoExposure)
             // A genuine captured RAW still belongs to its photographer. A
             // missing/mismatched nonzero AE result blocks automatic develop,
             // not the lossless private DNG write. Its admission journal is
             // never a publication queue, including after process death.
             if (exposurePlan.logical != null && actualExposure == null) retainReason = "exposure_unconfirmed_retained"
+            // A genuine still with uncertain/contradictory flash-off evidence
+            // is also privately retained, never silently rendered/published.
+            if(holdNativeLowLightStill(meteredLowLight,logicalAe,reportedAe))retainReason="flash_unconfirmed_retained"
             // Diagnostic fields cannot invalidate a verified maximum capture.
             runCatching { reported.get(R.LENS_FOCAL_LENGTH) }.getOrNull()?.let { focal ->
                 receipt = NativeRawReceipt(RawSize(i.width,i.height), spec.cameraId,
                     if (normal != null) spec.expectedActiveId else if (logical) r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
                     i.timestamp, focal, if (Build.VERSION.SDK_INT >= 31) reported.get(R.SENSOR_PIXEL_MODE) else null,
-                    maximum = normal == null, orientation = spec.exifOrientation, sensorExposure = actualExposure)
+                    maximum = normal == null, orientation = spec.exifOrientation, sensorExposure = actualExposure,
+                    flashRecommendedWithoutFlash = reportedAe.flashRecommendedWithoutFlash)
             }
             val writer = Thread({
                 var out: File? = null

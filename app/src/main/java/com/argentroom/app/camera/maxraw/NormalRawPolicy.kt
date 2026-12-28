@@ -80,6 +80,7 @@ internal data class NativeRawReceipt(
     val timestampNs: Long, val focalMm: Float, val reportedPixelMode: Int?,
     val maximum: Boolean, val orientation: Int,
     val sensorExposure: NativeExposureIntent? = null,
+    val flashRecommendedWithoutFlash:Boolean=false,
 )
 
 internal class NormalRawRejected(val reason: String) : Exception(reason)

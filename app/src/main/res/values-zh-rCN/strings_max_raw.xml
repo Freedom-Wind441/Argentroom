@@ -28,4 +28,6 @@
     <string name="camera_native_raw_reframe">已选择兼容 RAW 镜头，请确认新取景后再按快门。</string>
     <string name="camera_native_raw_ev_unavailable">当前硬件 EV 无法确认传入原生 RAW，未自动重拍。</string>
     <string name="camera_native_raw_ev_retained">无法确认实际快门的硬件 EV；真实 RAW 已私下保留，未自动显影。</string>
+    <string name="camera_native_raw_lowlight_saved">真实 RAW 已保存，闪光灯关闭。传感器建议补光，正在显影原片。</string>
+    <string name="camera_native_raw_flash_retained">无法确认实际快门是否保持关闭闪光；真实 RAW 已私下保留，未自动显影。</string>
 </resources>

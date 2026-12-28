@@ -605,13 +605,15 @@ private fun SpCameraContent(
         observedMaxNotice = notice.first
         feedback.say(when (notice.second) {
             "saved" -> R.string.camera_max_raw_saved
+            "saved_lowlight" -> R.string.camera_native_raw_lowlight_saved
             "retained" -> R.string.camera_max_raw_retained
             "exposure_unconfirmed_retained" -> R.string.camera_native_raw_ev_retained
+            "flash_unconfirmed_retained" -> R.string.camera_native_raw_flash_retained
             "exposure_unavailable" -> R.string.camera_native_raw_ev_unavailable
             "waiting_close" -> R.string.camera_max_raw_waiting
             else -> R.string.camera_max_raw_failed
         })
-        if (notice.second != "saved" && notice.second != "waiting_close") {
+        if (notice.second !in setOf("saved","saved_lowlight","waiting_close")) {
             selectedMaxRaw=null
             autoMaxBlocked=true
         }
@@ -623,8 +625,10 @@ private fun SpCameraContent(
         observedNormalNotice=notice.first
         feedback.say(when(notice.second){
             "saved"->R.string.camera_native_raw_saved
+            "saved_lowlight" -> R.string.camera_native_raw_lowlight_saved
             "retained"->R.string.camera_max_raw_retained
             "exposure_unconfirmed_retained" -> R.string.camera_native_raw_ev_retained
+            "flash_unconfirmed_retained" -> R.string.camera_native_raw_flash_retained
             "exposure_unavailable" -> R.string.camera_native_raw_ev_unavailable
             "waiting_close"->R.string.camera_max_raw_waiting
             "memory","storage"->R.string.camera_native_raw_resource

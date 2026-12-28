@@ -28,4 +28,6 @@
     <string name="camera_native_raw_reframe">Selected a compatible RAW optic. Confirm the new framing, then press the shutter.</string>
     <string name="camera_native_raw_ev_unavailable">The selected hardware EV could not be transferred to native RAW. No automatic second exposure.</string>
     <string name="camera_native_raw_ev_retained">Hardware EV could not be verified on the still. The original RAW was kept privately, not automatically developed.</string>
+    <string name="camera_native_raw_lowlight_saved">RAW saved with flash off. Metering recommends extra light; developing the original.</string>
+    <string name="camera_native_raw_flash_retained">Flash-off could not be verified on the still. The original RAW was kept privately, not automatically developed.</string>
 </resources>

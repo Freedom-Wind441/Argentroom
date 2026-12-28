@@ -73,7 +73,13 @@ class CameraCaptureReportUiTest {
                 assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
             }
         }
+        text(R.string.capture_evidence_native_lowlight).assertDoesNotExist()
+        compose.runOnIdle { state.value=real.copy(nativeCapture=native.copy(flashRecommendedWithoutFlash=true)) }
+        text(R.string.capture_evidence_native_lowlight).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_native_lowlight)) and
+            hasText(res.getString(R.string.capture_evidence_native_lowlight_detail))).assertIsDisplayed()
         compose.runOnIdle { state.value=real.copy(nativeCapture=native.copy(sensorExposure=null)) }
+        text(R.string.capture_evidence_native_lowlight).assertDoesNotExist()
         text(R.string.capture_evidence_native_ev).assertDoesNotExist()
         text(R.string.capture_evidence_requested_ev).performScrollTo().assertIsDisplayed()
     }

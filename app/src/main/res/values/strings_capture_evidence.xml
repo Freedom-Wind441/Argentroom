@@ -59,4 +59,6 @@
     <string name="capture_evidence_native_size">Captured native RAW buffer</string>
     <string name="capture_evidence_native_ev">Same-frame hardware AE compensation</string>
     <string name="capture_evidence_requested_ev">Requested hardware AE compensation</string>
+    <string name="capture_evidence_native_lowlight">Same-frame low light</string>
+    <string name="capture_evidence_native_lowlight_detail">AE recommends extra light; flash was off.</string>
 </resources>

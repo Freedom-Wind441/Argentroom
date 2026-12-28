@@ -75,6 +75,34 @@ class NativeExposureRetentionTest {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun nativeLowLightReceiptRecoversTrueOriginalAndNeverQueuesAFlashConflict(){
+        val original=source();val before=hash(original)
+        val dir=Files.createTempDirectory("native-flash-off-retention").toFile()
+        try {
+            val capture=SpCameraCaptureFiles(dir,stem).apply { prepare();recordShutter(request) }
+            original.copyTo(capture.dng)
+            // A real file, but modeled capture-result policy: the measured
+            // actual shutter metadata is not asserted by this host fixture.
+            assertFalse(com.argentroom.app.camera.maxraw.nativeExposureAllowsDevelop(requested,verified,"flash_unconfirmed_retained"))
+            capture.retainDngOnly()
+            val reopened=SpCameraCaptureFiles(dir,stem)
+            assertNull(reopened.readQueued());assertArrayEquals(before,hash(reopened.original(true)))
+            assertArrayEquals(before,hash(original))
+            val confirmed=SpCameraCaptureFiles(dir,"Argentroom_20261228_091712_002").apply { prepare();recordShutter(request) }
+            original.copyTo(confirmed.dng)
+            val actual=native.copy(flashRecommendedWithoutFlash=true)
+            val captured=request.copy(shotSettings=snapshot.copy(nativeCapture=actual))
+            assertTrue(com.argentroom.app.camera.maxraw.nativeExposureAllowsDevelop(requested,verified,null))
+            confirmed.enqueue(captured)
+            val recovered=SpCameraCaptureFiles(dir,"Argentroom_20261228_091712_002").readQueued()
+            assertEquals(captured,recovered)
+            assertTrue(checkNotNull(recovered?.shotSettings?.nativeCapture).flashRecommendedWithoutFlash)
+            assertEquals(actual,CameraNativeEvidence.read(actual.json()))
+            assertEquals(native,CameraNativeEvidence.read(JSONObject(actual.json().toString()).put("flashRecommendedWithoutFlash","true")))
+            assertArrayEquals(before,hash(confirmed.dng))
+        }finally{dir.deleteRecursively()}
+    }
+
     @Test fun oldNeutralAndDamagedNewDiagnosticsAreClearlyDistinguished() {
         val old=snapshot.copy(shutterEvidence=choice.copy(requestedSensorExposure=null),nativeCapture=native.copy(sensorExposure=null))
         assertEquals(old,CameraShotSettings.decode(old.encode()))

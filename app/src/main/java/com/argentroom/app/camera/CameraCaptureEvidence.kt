@@ -101,6 +101,7 @@ internal data class CameraNativeEvidence(
     val raw:CaptureExtent,val cameraId:String,val physicalId:String?,
     val timestampNs:Long,val focalMm:Float,val pixelMode:Int?,val maximum:Boolean,val orientation:Int,
     val sensorExposure:NativeExposureIntent? = null,
+    val flashRecommendedWithoutFlash:Boolean=false,
 ){
     init{
         require(cameraId.length in 1..80 && (physicalId==null||physicalId.length in 1..80))
@@ -113,17 +114,18 @@ internal data class CameraNativeEvidence(
         .put("timestampNs",timestampNs).put("focalMm",focalMm.toDouble()).putNullable("pixelMode",pixelMode)
         .put("maximum",maximum).put("orientation",orientation).apply {
             sensorExposure?.let { put("sensorExposure",it.json()) }
+            if(flashRecommendedWithoutFlash)put("flashRecommendedWithoutFlash",true)
         }
     companion object{
         fun from(r:com.argentroom.app.camera.maxraw.NativeRawReceipt)=runCatching{
             CameraNativeEvidence(CaptureExtent(r.raw.width,r.raw.height),r.cameraId,r.physicalId,
-                r.timestampNs,r.focalMm,r.reportedPixelMode,r.maximum,r.orientation,r.sensorExposure)
+                r.timestampNs,r.focalMm,r.reportedPixelMode,r.maximum,r.orientation,r.sensorExposure,r.flashRecommendedWithoutFlash)
         }.getOrNull()
         fun read(j:JSONObject)=runCatching{
             CameraNativeEvidence(CaptureExtent.read(j.getJSONArray("raw")),j.getString("cameraId"),
                 if(j.isNull("physicalId"))null else j.getString("physicalId"),j.getLong("timestampNs"),
                 j.getDouble("focalMm").toFloat(),j.intOrNull("pixelMode"),j.getBoolean("maximum"),j.getInt("orientation"),
-                j.optJSONObject("sensorExposure")?.readNativeExposure())
+                j.optJSONObject("sensorExposure")?.readNativeExposure(),j.opt("flashRecommendedWithoutFlash")==true)
         }.getOrNull()
     }
 }

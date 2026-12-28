@@ -200,7 +200,8 @@ internal object MaxRawRuntime {
                         // Only a private shutter admission exists at this point;
                         // do not enqueue a public develop, even after a crash.
                         withContext(ProcessDispatchers.io) { capture.retainDngOnly() }
-                        notices.value = ++noticeSequence to "exposure_unconfirmed_retained"
+                        notices.value = ++noticeSequence to (if(result.reason=="flash_unconfirmed_retained")
+                            "flash_unconfirmed_retained" else "exposure_unconfirmed_retained")
                         return@launch
                     }
                     if (mode is NativeRawMode.Normal && owner.cancelled.get()) {
@@ -213,7 +214,9 @@ internal object MaxRawRuntime {
                         SpCameraDevelop.submit(app, capture, captured, useDng = true, appOnly = appOnly,
                             dedicatedRawOnly = true) != null
                     }
-                    notices.value = ++noticeSequence to if (submitted) "saved" else "retained"
+                    notices.value = ++noticeSequence to if (submitted)
+                        (if(result.receipt?.flashRecommendedWithoutFlash==true)"saved_lowlight" else "saved")
+                    else "retained"
                 } else {
                     // An adapter error can follow a completed private write.
                     // Recover only using its sealed receipt; don't publish a

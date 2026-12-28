@@ -59,4 +59,6 @@
     <string name="capture_evidence_native_size">实际捕获 RAW 像素阵列</string>
     <string name="capture_evidence_native_ev">同帧硬件 AE 补偿</string>
     <string name="capture_evidence_requested_ev">请求的硬件 AE 补偿</string>
+    <string name="capture_evidence_native_lowlight">同帧低照测光</string>
+    <string name="capture_evidence_native_lowlight_detail">传感器建议补光；实际保持关闭闪光。</string>
 </resources>

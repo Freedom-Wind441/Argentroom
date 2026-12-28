@@ -90,6 +90,8 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
                 else->stringResource(R.string.capture_evidence_unknown)})
         add(stringResource(R.string.capture_evidence_native_focal),"${native.focalMm.decimal()} mm")
         native.sensorExposure?.let { add(stringResource(R.string.capture_evidence_native_ev),"${formatEv(it.ev.toFloat())} EV") }
+        if(native.flashRecommendedWithoutFlash)add(stringResource(R.string.capture_evidence_native_lowlight),
+            stringResource(R.string.capture_evidence_native_lowlight_detail))
     }
     report.fallback.label()?.let{
         add(stringResource(R.string.capture_evidence_fallback),stringResource(it))
