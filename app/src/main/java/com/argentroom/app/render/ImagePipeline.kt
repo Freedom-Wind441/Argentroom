@@ -852,7 +852,8 @@ private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX,
     // Both the primary and fallback gain JPEG must come from ONE immutable
     // compressed snapshot, never a second independently reopened provider
     // image. This exceptional copy is capped and only for recognized XMP/MPF.
-    val snapshot=if(Build.VERSION.SDK_INT>=34&&attemptHdr&&header.location!=null){
+    val snapshot=if(Build.VERSION.SDK_INT>=34&&attemptHdr&&
+        (header.location!=null||Build.VERSION.SDK_INT<36&&header.advertised&&header.mpfAux!=null)){
         JpegGainMapFallback.snapshot(ctx,uri,isCancelled)
     }else null
     if(snapshot!=null){
@@ -874,8 +875,18 @@ private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX,
         ?: error("Could not decode image")
     val ownedGain=try{
         if(isCancelled())throw CancellationException()
-        if(Build.VERSION.SDK_INT>=34&&snapshot!=null&&!decoded.hasGainmap()&&
-            bounds.outColorSpace!=null&&bounds.outColorSpace==decoded.colorSpace)
+        if(Build.VERSION.SDK_INT>=34&&decoded.hasGainmap()&&Build.VERSION.SDK_INT<36&&
+            (!attemptHdr||snapshot==null||!JpegGainMapFallback.nativeForwardBaseGamut(snapshot,header))){
+            // Actual framework gain exists, but these API levels cannot tell
+            // its direction/alternative gamut. Keep the colour-managed
+            // primary and report the unsupported gain rather than pretending
+            // to have reconstructed a correctly labelled HDR source.
+            header=header.copy(advertised=true)
+            decoded.gainmap=null
+        }
+        if(Build.VERSION.SDK_INT>=34&&attemptHdr&&snapshot!=null&&!decoded.hasGainmap()&&
+            bounds.outColorSpace!=null&&bounds.outColorSpace==decoded.colorSpace&&
+            JpegGainMapFallback.nativeForwardBaseGamut(snapshot,header))
             JpegGainMapFallback.attach(snapshot,header,decoded) else null
     }catch(failure:Throwable){decoded.recycle();throw failure}
     timings?.recoveredJpegGainMap=ownedGain!=null

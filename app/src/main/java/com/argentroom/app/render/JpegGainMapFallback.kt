@@ -34,6 +34,7 @@ internal object JpegGainMapFallback {
     private const val ITEM_NS="http://ns.google.com/photos/1.0/container/item/"
     private const val CONTAINER_NS="http://ns.google.com/photos/1.0/container/"
     private const val HDR_NS="http://ns.adobe.com/hdr-gain-map/1.0/"
+    private val EXTENDED_XMP="http://ns.adobe.com/xmp/extension/\u0000".encodeToByteArray()
     private val ISO="urn:iso:std:iso:ts:21496:-1\u0000".encodeToByteArray()
     private val MPF=byteArrayOf(0x4d,0x50,0x46,0)
     private val ICC="ICC_PROFILE\u0000".encodeToByteArray()
@@ -42,6 +43,8 @@ internal object JpegGainMapFallback {
         val advertised:Boolean=false,val location:Location?=null,
         val scalarXmp:String?=null,val componentCount:Int?=null,
         val containsIcc:Boolean=false,val containsIso:Boolean=false,
+        val mpfAux:Location?=null,val isoPayload:ByteArray?=null,
+        val containsExtendedXmp:Boolean=false,
     )
 
     private class Reader(val stream:InputStream){
@@ -73,7 +76,7 @@ internal object JpegGainMapFallback {
         return runCatching{
         val r=Reader(input);if(r.u8()!=255||r.u8()!=216)return Header()
         var location:Location?=null;var mpfSeen=false
-        var xmp:String?=null;var components:Int?=null;var icc=false;var iso=false
+        var xmp:String?=null;var components:Int?=null;var icc=false;var iso:ByteArray?=null;var extendedXmp=false
         while(true){
             require(r.u8()==255);var marker=r.u8();while(marker==255)marker=r.u8()
             if(marker==0xda||marker==0xd9)break
@@ -83,6 +86,7 @@ internal object JpegGainMapFallback {
             val sof=marker in 0xc0..0xcf&&marker !in listOf(0xc4,0xc8,0xcc)
             if(marker==0xe1||marker==0xe2||sof){
                 val data=r.data(n)
+                if(marker==0xe1&&data.begins(EXTENDED_XMP))extendedXmp=true
                 if(marker==0xe1&&data.begins(XMP)){
                     val value=data.copyOfRange(XMP.size,data.size).decodeToString(throwOnInvalidSequence=true)
                     if(value.contains(HDR_NS)){
@@ -93,7 +97,11 @@ internal object JpegGainMapFallback {
                 }
                 if(marker==0xe2){
                     if(data.begins(ICC))icc=true
-                    if(data.begins(ISO)){advertised=true;iso=true}
+                    if(data.begins(ISO)){
+                        advertised=true
+                        require(iso==null){"duplicate ISO gain metadata"}
+                        iso=data.copyOfRange(ISO.size,data.size)
+                    }
                     if(data.begins(MPF)){
                         require(!mpfSeen){"duplicate MPF"}
                         mpfSeen=true;location=parseMpf(data,start)
@@ -108,8 +116,8 @@ internal object JpegGainMapFallback {
         // Only an explicitly declared gain-map auxiliary may be interpreted.
         // A random MPO second image or ISO-only metadata is not this subset.
         val primaryXmp=xmp
-        val selected=location.takeIf{!iso&&advertised&&primaryXmp!=null&&declaredGainSize(primaryXmp)==it?.size}
-        Header(advertised,selected,xmp,components,icc,iso)
+        val selected=location.takeIf{iso==null&&advertised&&primaryXmp!=null&&declaredGainSize(primaryXmp)==it?.size}
+        Header(advertised,selected,xmp,components,icc,iso!=null,location,iso,extendedXmp)
         }.getOrElse{Header(advertised=advertised)}
     }
 
@@ -129,12 +137,19 @@ internal object JpegGainMapFallback {
     private fun declaredGainSize(xmp:String):Int?=runCatching{
         val parser=xmlParser(xmp)
         val items=ArrayList<Pair<String,Int?>>(2)
-        var version:String?=null
+        var version:String?=null;var direction:String?=null
         var directoryDepth=0;var directories=0
         while(parser.eventType!=XmlPullParser.END_DOCUMENT){
             require(parser.depth<=32&&parser.eventType!=XmlPullParser.DOCDECL&&parser.eventType!=XmlPullParser.ENTITY_REF)
             if(parser.eventType==XmlPullParser.START_TAG){
-                parser.getAttributeValue(HDR_NS,"Version")?.let{require(version==null);version=it}
+                require(parser.namespace!=HDR_NS)
+                for(i in 0 until parser.attributeCount)if(parser.getAttributeNamespace(i)==HDR_NS){
+                    when(parser.getAttributeName(i)){
+                        "Version"->{require(version==null);version=parser.getAttributeValue(i)}
+                        "BaseRenditionIsHDR"->{require(direction==null);direction=parser.getAttributeValue(i)}
+                        else->error("unexpected primary gain metadata")
+                    }
+                }
                 if(parser.namespace==CONTAINER_NS&&parser.name=="Directory"){
                     require(++directories==1);directoryDepth=parser.depth
                 }
@@ -148,7 +163,7 @@ internal object JpegGainMapFallback {
             }else if(parser.eventType==XmlPullParser.END_TAG&&parser.depth==directoryDepth){directoryDepth=0}
             parser.nextToken()
         }
-        require(version=="1.0"&&items.size==2&&directories==1&&items[0].first=="Primary"&&
+        require(version=="1.0"&&direction?.lowercase() in listOf(null,"false")&&items.size==2&&directories==1&&items[0].first=="Primary"&&
             (items[0].second==null||items[0].second==0)&&items[1].first=="GainMap")
         requireNotNull(items[1].second).also{require(it in 4..MAX_GAIN_BYTES)}
     }.getOrNull()
@@ -256,6 +271,43 @@ internal object JpegGainMapFallback {
         if(result.capMax<=1.001f||result.rMax<=1.001f&&result.rMin>=.999f)return null
         result
     }.getOrNull()
+
+    /**
+     * On API 34–35 the framework Gainmap exposes neither direction nor the
+     * alternative rendition chromaticities. Require a compatible source
+     * declaration from the SAME compressed bytes decoded by the codec. This
+     * does not establish that a gain plane actually decoded: the caller also
+     * has to successfully extract the framework plane, or repair the
+     * strictly supported legacy grayscale subset below.
+     */
+    fun nativeForwardBaseGamut(source:ByteArray,header:Header):Boolean=runCatching{
+        val loc=header.mpfAux?:return false
+        require(header.advertised)
+        val start=loc.offset.toInt()
+        require(start>=2&&loc.offset+loc.size==source.size.toLong())
+        require(source[start-2]==0xff.toByte()&&source[start-1]==0xd9.toByte())
+        require(source[start]==0xff.toByte()&&source[start+1]==0xd8.toByte()&&
+            source[source.size-2]==0xff.toByte()&&source.last()==0xd9.toByte())
+        val aux=inspect(java.io.ByteArrayInputStream(source,start,loc.size))
+        require(aux.componentCount in listOf(1,3)&&!aux.containsExtendedXmp)
+        if(header.containsIso||aux.containsIso){
+            require(GainmapIsoContract.primary(header.isoPayload))
+            val count=GainmapIsoContract.forwardBaseChannels(aux.isoPayload)?:return false
+            // Three-channel gain cannot be reconstructed from a mono JPEG.
+            require(count==1||aux.componentCount==3)
+            // If both formats are present, neither can contradict the other.
+            // The official ISO writer can preserve the original auxiliary
+            // XMP even when it removes the primary's legacy directory.
+            // Validate whichever declarations actually survive, do not
+            // invent a missing legacy document or disregard a contradiction.
+            if(header.scalarXmp!=null)require(declaredGainSize(header.scalarXmp)==loc.size)
+            if(aux.scalarXmp!=null)require(scalar(aux.scalarXmp)!=null&&!aux.containsIcc)
+        }else{
+            require(header.location==loc&&aux.scalarXmp!=null&&scalar(aux.scalarXmp)!=null)
+            require(!aux.containsIcc)
+        }
+        true
+    }.getOrDefault(false)
 
     /** Read only the authenticated location from the same immutable source bytes;
      * never parse another image as the primary or inflate its bytes. */

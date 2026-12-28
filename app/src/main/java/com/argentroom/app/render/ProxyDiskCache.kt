@@ -36,7 +36,7 @@ import java.security.MessageDigest
  * a miss: a corrupt, truncated or foreign file is deleted and the source decoded normally.
  */
 internal object ProxyDiskCache {
-    internal const val FORMAT_VERSION = 2
+    internal const val FORMAT_VERSION = 3
     // Keep one bounded LRU storage bucket across header revisions. Old
     // format keys cannot alias new ones and their bytes remain trim-able.
     private const val DIR_NAME = "proxy-cache-v1"

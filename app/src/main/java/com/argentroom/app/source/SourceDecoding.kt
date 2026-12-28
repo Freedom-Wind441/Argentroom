@@ -394,7 +394,11 @@ internal suspend fun decodeSourceRequestDiskCached(
             // Blocking and non-throwing: no cancellation point between the decode and return.
             // A memory-degraded RAW decode is smaller than its key promises; storing it would
             // pin the low-resolution proxy for every later open, so it is used but not kept.
-            if (key != null && !decoded.memoryDegraded) {
+            // A refused gain plane can also be a transient compressed
+            // snapshot/heap-budget refusal. Never pin that compatible-base
+            // fallback in the durable proxy cache as if HDR had decoded.
+            if (key != null && !decoded.memoryDegraded &&
+                decoded.jpegHdrEvidence != JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP) {
                 ProxyDiskCache.write(ctx, key, decoded.image, decoded.usedPlatformFallback,decoded.jpegHdrEvidence)
             }
             decoded

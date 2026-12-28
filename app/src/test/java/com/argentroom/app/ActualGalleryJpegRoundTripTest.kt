@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app
+
+import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import com.argentroom.app.editor.SourceRotation
+import com.argentroom.app.editor.prepareIncomingImage
+import com.argentroom.app.export.*
+import com.argentroom.app.look.*
+import com.argentroom.app.render.*
+import com.argentroom.app.source.*
+import com.argentroom.engine.ColorSpace
+import com.argentroom.engine.SpektraEngine
+import java.io.File
+import java.io.FileNotFoundException
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
+
+/** Real photo bytes -> production import and recipe store -> cache/reopen ->
+ * actual Kotlin/JNI CPU optical engine -> production JPEG MediaStore writer.
+ * The file-backed providers emulate Android storage only, not optical results.
+ * Renderer is the actual host build of Android's spektra_jni.cpp and C++ list;
+ * Android Bitmap JNI hardware ingress and phone performance remain untested. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ActualGalleryJpegRoundTripTest {
+    private fun sha(file:File)=sha(ByteBuffer.wrap(file.readBytes()))
+    private fun sha(data:ByteBuffer):String{
+        val digest=MessageDigest.getInstance("SHA-256");digest.update(data.duplicate())
+        return digest.digest().joinToString(""){"%02x".format(it)}
+    }
+    private fun request(ctx:Application,uri:Uri,s:ParamsState,rotation:SourceRotation)=
+        SourceDecodeRequest(ctx,uri,SourceKind.PHOTO,false,s.rawWhiteBalance,s.rawTemperature,s.rawTint,
+            rotation,s.creativeWbTemp,s.creativeWbTint,s.balanceToFilmStock,s.filmProfile,
+            straightenDegrees=s.straightenDegrees,jpegBaseOnly=s.cameraJpegBaseOnly)
+    private fun cacheRequest(r:SourceDecodeRequest,edge:Int)=DecodedSourceCache.Request(
+        r.uri.toString(),r.kind.name,r.authorizationRequired,r.rawWhiteBalance,r.rawTemperature,r.rawTint,
+        r.creativeTemp,r.creativeTint,r.filmProfile.takeIf{r.balanceToFilmStock}.orEmpty(),r.rotation.degrees,edge,
+        straightenDegrees=r.straightenDegrees,jpegBaseOnly=r.jpegBaseOnly)
+    private fun <T:ContentProvider> attach(ctx:Application,authority:String,p:T):T{
+        p.attachInfo(ctx,ProviderInfo().apply{this.authority=authority})
+        ShadowContentResolver.registerProviderInternal(authority,p);return p
+    }
+
+    @Test fun twoActualOrdinaryJpegsImportReopenAndPublishWithRealOpticalEngine()=runBlocking {
+        val folder=System.getenv("ARGENTROOM_JPEG_SOURCE_CONTRACT")
+        val assets=System.getenv("ARGENTROOM_JPEG_HOST_ENGINE_ASSETS")
+        assumeTrue("real fixtures and actual native host JNI not requested",folder!=null&&assets!=null)
+        val ctx=RuntimeEnvironment.getApplication()
+        val records=listOf(
+            Triple("indoor-0006.jpg","b115870ca7b9b9607c1b5266fea4e3f29e3cceefb9ed6833cd48bfa2ddee8137","fujifilm_velvia_100"),
+            Triple("scene-0043.jpg","2b5a500bcd7d37ec9d20e748eb9f824116d77d6e9ae79c2c17eae3dacf689c0a","kodak_portra_400"),
+        )
+        SpektraEngine(checkNotNull(assets)).use{engine->
+            val profiles=engine.listProfiles()
+            for((index,record) in records.withIndex()){
+                val (name,expectedSha,film)=record;val file=File(checkNotNull(folder),name)
+                assertEquals(expectedSha,sha(file));assertTrue(film in profiles)
+                val authority="jpeg-fixture-$index";val source=Uri.parse("content://$authority/photo")
+                val provider=attach(ctx,authority,Original(file))
+                val streams=AtomicInteger()
+                shadowOf(ctx.contentResolver).registerInputStreamSupplier(source){streams.incrementAndGet();file.inputStream()}
+                val imported=prepareIncomingImage(ctx,source,preferOriginal=true){true}
+                assertEquals(source,imported.source);assertEquals(SourceFileKind.PHOTO,imported.metadata.kind)
+                assertFalse(imported.copied||imported.copyFailed)
+                val sourceKey=checkNotNull(Recipes.keyFor(source))
+                val state=ParamsState().apply{
+                    filmProfile=film;crop=false;cameraJpegBaseOnly=false;outputColorSpace=ColorSpace.SRGB
+                    grainActive=false;creativeWbTemp=18f;creativeWbTint=-9f;balanceToFilmStock=false
+                    exposureCompensationEv=.25f
+                }
+                val rotation=if(index==0)SourceRotation.CW90 else SourceRotation.NONE
+                val recipeJson=Presets.toJsonString(state)
+                assertTrue(Recipes.saveJson(ctx,sourceKey,recipeJson,name,rotation.degrees))
+                val edge=1024
+                val r=request(ctx,source,state,rotation);val k=cacheRequest(r,edge)
+                val cacheKey=checkNotNull(ProxyDiskCache.keyFor(ctx,source,k))
+                // Unique source URI and a fresh run; no hidden pre-fixture cache.
+                assertNull(ProxyDiskCache.read(ctx,cacheKey))
+                val coldStreams=streams.get();val coldFds=provider.opens.get()
+                val coldStart=System.nanoTime()
+                val cold=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+                val coldMs=(System.nanoTime()-coldStart)/1_000_000
+                val firstCodecStreams=streams.get()-coldStreams;val firstFds=provider.opens.get()-coldFds
+                assertTrue(firstCodecStreams>=2)
+                val (decodedSha,renderedSha,previewMillis)=cold.image.use{linear->
+                    assertEquals(JpegHdrInputEvidence.NO_GAIN_MAP,cold.jpegHdrEvidence)
+                    assertFalse(cold.usedPlatformFallback||cold.memoryDegraded)
+                    val sourceDigest=linear.acquireDataLease().use{sha(it.data)}
+                    val t=System.nanoTime()
+                    val previewDigest=engine.simulatePreview(linear,state.toParams(previewMaxSizeOverride=edge)).use{result->
+                        result.acquireDataLease().use{sha(it.data)}
+                    }
+                    Triple(sourceDigest,previewDigest,(System.nanoTime()-t)/1_000_000)
+                }
+                assertNotNull(ProxyDiskCache.read(ctx,cacheKey)?.also{it.image.close()})
+                // Fresh state from the same real on-disk recipe, and no live in-memory proxy.
+                val reopened=ParamsState()
+                val read=Recipes.loadResult(ctx,sourceKey,reopened)
+                assertEquals(RecipeLoadResult.Loaded(rotation),read)
+                assertEquals(recipeJson,Presets.toJsonString(reopened))
+                val restoredRequest=request(ctx,source,reopened,rotation)
+                assertEquals(k,cacheRequest(restoredRequest,edge))
+                val warmStreams=streams.get();val warmFds=provider.opens.get()
+                val warmStart=System.nanoTime()
+                val warm=decodeSourceRequestDiskCached(restoredRequest,k,edge,Dispatchers.Default)
+                val warmMs=(System.nanoTime()-warmStart)/1_000_000
+                val warmCodecStreams=streams.get()-warmStreams;val warmFdCount=provider.opens.get()-warmFds
+                assertEquals("no pixel decoder stream on verified disk proxy hit",0,warmCodecStreams)
+                assertEquals(JpegHdrInputEvidence.NO_GAIN_MAP,warm.jpegHdrEvidence)
+                var warmPreviewMs=0L
+                warm.image.use{linear->
+                    assertEquals(decodedSha,linear.acquireDataLease().use{sha(it.data)})
+                    val begin=System.nanoTime()
+                    engine.simulatePreview(linear,reopened.toParams(previewMaxSizeOverride=edge)).use{result->
+                        assertEquals(renderedSha,result.acquireDataLease().use{sha(it.data)})
+                    }
+                    warmPreviewMs=(System.nanoTime()-begin)/1_000_000
+                }
+                assertEquals(expectedSha,sha(file))
+                val row=File(ctx.cacheDir,"ordinary-roundtrip-$index.jpg")
+                val gallery=attach(ctx,MediaStore.AUTHORITY,Gallery(row,100L+index))
+                shadowOf(ctx.contentResolver).apply{
+                    registerOutputStreamSupplier(gallery.uri){row.outputStream()}
+                    registerInputStreamSupplier(gallery.uri){row.inputStream()}
+                }
+                val listed=resolveBatchSources(ctx,listOf(source)).single()
+                assertEquals(SourceKind.PHOTO,listed.kind);assertEquals(source,listed.uri)
+                var decodedWidth=0;var decodedHeight=0
+                val exportSource=listed.copy(onDecodedGeometry={decodedWidth=it.decoded.width;decodedHeight=it.decoded.height})
+                val exportStart=System.currentTimeMillis()
+                val exportStreams=streams.get()
+                val outcome=runBatchExport(ctx,engine,listOf(exportSource),
+                    BatchEditSource.OwnEdits{ownEditFor(Recipes.peek(ctx,sourceKey),profiles){_,_->}},
+                    ExportOptions(ExportFormat.JPEG,95,ExportSize.FULL,0,"roundtrip-$index",renderMode=ExportRenderMode.EXACT),
+                    false,exportStart,BatchExportProgress(index.toLong()+1,1,0,0,null,false),
+                    fastNoiseOverride=false)
+                assertTrue(outcome.toString(),outcome is ExportTerminalOutcome.Success)
+                assertEquals(1,gallery.inserts);assertEquals(1,gallery.publishes)
+                assertEquals(4048,decodedWidth);assertEquals(3036,decodedHeight)
+                val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                BitmapFactory.decodeFile(row.absolutePath,bounds)
+                assertEquals(4048,bounds.outWidth);assertEquals(3036,bounds.outHeight)
+                assertEquals(expectedSha,sha(file));assertNotEquals(expectedSha,sha(row))
+                assertEquals(recipeJson,Presets.toJsonString(ParamsState().also{assertTrue(Recipes.load(ctx,sourceKey,it))}))
+                val line="ACTUAL_JPEG_ROUNDTRIP $name source_sha=$expectedSha film=$film cold_ms=$coldMs cold_codec_streams=$firstCodecStreams cold_fds=$firstFds warm_ms=$warmMs warm_codec_streams=$warmCodecStreams warm_fds=$warmFdCount native_preview_cold_ms=$previewMillis native_preview_warm_ms=$warmPreviewMs full_export_ms=${System.currentTimeMillis()-exportStart} export_source_streams=${streams.get()-exportStreams} decoded_sha=$decodedSha preview_sha=$renderedSha exported_sha=${sha(row)} output_bytes=${row.length()} geometry=${bounds.outWidth}x${bounds.outHeight}"
+                println(line)
+                System.getenv("ARGENTROOM_JPEG_SOURCE_EVIDENCE")?.let{File(it).appendText(line+"\n")}
+            }
+        }
+    }
+
+    private class Original(private val file:File):ContentProvider(){
+        val opens=AtomicInteger()
+        override fun onCreate()=true
+        override fun getType(uri:Uri)="image/jpeg"
+        override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
+            val cols=projection?:arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"last_modified")
+            return MatrixCursor(cols).apply{addRow(cols.map{when(it){
+                OpenableColumns.DISPLAY_NAME->file.name;OpenableColumns.SIZE->file.length()
+                "last_modified","date_modified"->file.lastModified();else->null
+            }}.toTypedArray())}
+        }
+        override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{
+            if(mode!="r")throw FileNotFoundException("readonly source")
+            opens.incrementAndGet()
+            return ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        override fun insert(uri:Uri,values:ContentValues?):Uri?=error("readonly source")
+        override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?)=error("readonly source")
+        override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?)=error("readonly source")
+    }
+    private class Gallery(private val row:File,private val id:Long):ContentProvider(){
+        val uri:Uri=Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,id.toString())
+        var inserts=0;var publishes=0;var pending:Int?=null
+        override fun onCreate()=true
+        override fun getType(uri:Uri)="image/jpeg"
+        override fun insert(uri:Uri,values:ContentValues?):Uri{
+            check(values?.getAsInteger(MediaStore.Images.Media.IS_PENDING)==1)
+            pending=1;inserts++;return this.uri
+        }
+        override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
+            val cols=projection?:arrayOf(MediaStore.Images.Media._ID,MediaStore.Images.Media.IS_PENDING)
+            return MatrixCursor(cols).apply{
+                if(pending!=null&&(uri==this@Gallery.uri||pending==1))
+                    addRow(cols.map{when(it){
+                        MediaStore.Images.Media._ID->id;MediaStore.Images.Media.IS_PENDING->pending
+                        OpenableColumns.SIZE->row.length();else->null
+                    }}.toTypedArray())
+            }
+        }
+        override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?):Int{
+            check(values?.getAsInteger(MediaStore.Images.Media.IS_PENDING)==0&&pending==1)
+            pending=0;publishes++;return 1
+        }
+        override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int{
+            check(pending==1);pending=null;row.delete();return 1
+        }
+    }
+}
