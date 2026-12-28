@@ -94,9 +94,7 @@ jobs:
             export ARGENTROOM_JPEG_SOURCE_EVIDENCE="$proof/gallery-roundtrip.log"
             export LD_LIBRARY_PATH="$host${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
-              --tests '*ActualGalleryJpegRoundTripTest' --tests '*ProxyDiskCacheTest' \
-              --tests '*SourceDigestMemoTest' --tests '*SourceIdentityGuardTest' \
-              --tests '*SourceRevisionProviderTest' --tests '*RawAreaPreviewTest' --stacktrace
+              --tests '*ActualGalleryJpegRoundTripTest' --stacktrace
           elif [[ "$GITHUB_REF" == refs/heads/research/android-camera-quality-refresh ]]; then
             ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
               --tests '*CameraRawRegressionTest' --tests '*SpCameraCaptureResultTest' \

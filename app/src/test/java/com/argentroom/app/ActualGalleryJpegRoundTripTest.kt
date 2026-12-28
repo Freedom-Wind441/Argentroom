@@ -44,7 +44,7 @@ import org.robolectric.shadows.ShadowContentResolver
  * Renderer is the actual host build of Android's spektra_jni.cpp and C++ list;
  * Android Bitmap JNI hardware ingress and phone performance remain untested. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk=[35])
+@Config(sdk=[35],shadows=[ActualFixtureFstatShadow::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ActualGalleryJpegRoundTripTest {
     private fun sha(file:File)=sha(ByteBuffer.wrap(file.readBytes()))
@@ -97,6 +97,11 @@ class ActualGalleryJpegRoundTripTest {
                 assertTrue(Recipes.saveJson(ctx,sourceKey,recipeJson,name,rotation.degrees))
                 val edge=1024
                 val r=request(ctx,source,state,rotation);val k=cacheRequest(r,edge)
+                ctx.contentResolver.openFileDescriptor(source,"r")!!.use{fd->
+                    val observed=android.system.Os.fstat(fd.fileDescriptor)
+                    assertTrue(observed.st_dev!=0L&&observed.st_ino!=0L)
+                    assertEquals(file.length(),observed.st_size)
+                }
                 val cacheKey=checkNotNull(ProxyDiskCache.keyFor(ctx,source,k))
                 // Unique source URI and a fresh run; no hidden pre-fixture cache.
                 assertNull(ProxyDiskCache.read(ctx,cacheKey))
@@ -292,7 +297,31 @@ class ActualGalleryJpegRoundTripTest {
         }finally{file.delete()}
     }
 
-    private class Original(private val file:File):ContentProvider(){
+    @Test fun absentDescriptorEvidenceCannotAuthorizePersistentReuse()=runBlocking{
+        val folder=System.getenv("ARGENTROOM_JPEG_SOURCE_CONTRACT")
+        assumeTrue("real licensed fixture not requested",folder!=null)
+        val ctx=RuntimeEnvironment.getApplication()
+        val file=File(checkNotNull(folder),"indoor-0006.jpg")
+        val uri=Uri.parse("content://proxy-no-stat/photo")
+        attach(ctx,"proxy-no-stat",Original(file,registerFstat=false))
+        shadowOf(ctx.contentResolver).registerInputStreamSupplier(uri){file.inputStream()}
+        ctx.contentResolver.openFileDescriptor(uri,"r")!!.use{fd->
+            val observed=android.system.Os.fstat(fd.fileDescriptor)
+            // Locked Robolectric 4.17's ShadowLinux.fstat delegates to stat(null).
+            assertEquals(0L,observed.st_dev);assertEquals(0L,observed.st_ino)
+        }
+        val r=request(ctx,uri,ParamsState(),SourceRotation.NONE)
+        val k=cacheRequest(r,768)
+        assertNull(SourceDigests.of(ctx,uri));assertNull(ProxyDiskCache.keyFor(ctx,uri,k))
+        val first=decodeSourceRequestDiskCached(r,k,768,Dispatchers.Default)
+        assertFalse(first.persistentProxyHit)
+        val a=first.image.use{it.acquireDataLease().use{lease->sha(lease.data)}}
+        val second=decodeSourceRequestDiskCached(r,k,768,Dispatchers.Default)
+        assertFalse(second.persistentProxyHit)
+        second.image.use{assertEquals(a,it.acquireDataLease().use{lease->sha(lease.data)})}
+    }
+
+    private class Original(private val file:File,private val registerFstat:Boolean=true):ContentProvider(){
         val opens=AtomicInteger()
         override fun onCreate()=true
         override fun getType(uri:Uri)="image/jpeg"
@@ -306,7 +335,9 @@ class ActualGalleryJpegRoundTripTest {
         override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{
             if(mode!="r")throw FileNotFoundException("readonly source")
             opens.incrementAndGet()
-            return ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)
+            return ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY).also{
+                if(registerFstat)ActualFixtureFstatShadow.register(it)
+            }
         }
         override fun insert(uri:Uri,values:ContentValues?):Uri?=error("readonly source")
         override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?)=error("readonly source")
