@@ -186,6 +186,15 @@ target_compile_definitions(sfraw_raw_area_preview_test PRIVATE USE_ZLIB=1 USE_JP
 target_compile_options(sfraw_raw_area_preview_test PRIVATE -fno-fast-math -ffp-contract=off)
 target_link_libraries(sfraw_raw_area_preview_test PRIVATE sfraw_public_api_test_support)
 
+# Isolated actual same-source direct-area row experiment, no product JNI flag.
+add_executable(sfraw_direct_processed_area_rows_test test_direct_processed_area_rows.cpp
+               "${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/raw_decoder.cpp")
+target_include_directories(sfraw_direct_processed_area_rows_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../main/cpp")
+target_compile_definitions(sfraw_direct_processed_area_rows_test PRIVATE SFRAW_TESTING=1 USE_ZLIB=1 USE_JPEG=1)
+target_compile_options(sfraw_direct_processed_area_rows_test PRIVATE -fno-fast-math -ffp-contract=off)
+target_link_libraries(sfraw_direct_processed_area_rows_test PRIVATE sfraw_public_api_test_support)
+
+
 # Lossy-JPEG DNG (Compression 0x884C) through the production wrapper and the
 # pinned libjpeg-turbo, including LibRaw patch 0026's hostile-tile gates.
 add_executable(sfraw_lossy_dng_test

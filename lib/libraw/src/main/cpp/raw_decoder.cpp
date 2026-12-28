@@ -69,6 +69,9 @@ std::atomic<void*> g_libraw_progress_context{nullptr};
 using LibRawOpenAttemptObserver = void (*)(void*);
 std::atomic<LibRawOpenAttemptObserver> g_libraw_open_attempt_observer{nullptr};
 std::atomic<void*> g_libraw_open_attempt_context{nullptr};
+using ProcessedAreaRowObserver = void (*)(void*);
+std::atomic<ProcessedAreaRowObserver> g_processed_area_row_observer{nullptr};
+std::atomic<void*> g_processed_area_row_context{nullptr};
 }  // namespace
 
 void setLibRawProgressObserverForTest(LibRawProgressObserver observer,
@@ -96,6 +99,19 @@ void notifyLibRawOpenAttemptForTest() noexcept {
         g_libraw_open_attempt_observer.load(std::memory_order_acquire);
     if (observer != nullptr) {
         observer(g_libraw_open_attempt_context.load(std::memory_order_relaxed));
+    }
+}
+void setProcessedAreaRowObserverForTest(
+        ProcessedAreaRowObserver observer, void* context) noexcept {
+    g_processed_area_row_context.store(context, std::memory_order_relaxed);
+    g_processed_area_row_observer.store(observer, std::memory_order_release);
+}
+
+void notifyProcessedAreaRowForTest() noexcept {
+    const auto observer =
+        g_processed_area_row_observer.load(std::memory_order_acquire);
+    if (observer != nullptr) {
+        observer(g_processed_area_row_context.load(std::memory_order_relaxed));
     }
 }
 }  // namespace sfraw::test
@@ -2774,6 +2790,48 @@ public:
         imgdata.rawdata.float3_image = nullptr;
         imgdata.rawdata.float4_image = nullptr;
     }
+
+    // A deliberately narrow alternative reader for EXACT AREA PREVIEW ONLY.
+    // LibRaw 0.22.2's copy_mem_image() applies its output curve to imgdata.image
+    // after preparing a linear no-auto-bright histogram curve. Use the actual
+    // protected LibRaw gamma_curve routine; do not assume the curve is identity.
+    // Require the same geometry and precision as its public get_mem_image_format.
+    bool prepareProcessedAreaRows(int w,int h,int colors,int bits) {
+        const auto& s=imgdata.sizes;
+        const auto& p=imgdata.params;
+        if (!imgdata.image || colors!=3 || bits!=16 || !p.no_auto_bright ||
+            p.output_bps!=16 || p.gamm[0]!=1. || p.gamm[1]!=1. || p.bright!=1.f ||
+            s.flip<0 || s.flip>7 ||
+            (imgdata.progress_flags & LIBRAW_PROGRESS_THUMB_MASK) < LIBRAW_PROGRESS_PRE_INTERPOLATE ||
+            s.width==0 || s.height==0 ||
+            w!=((s.flip&4)?s.height:s.width) || h!=((s.flip&4)?s.width:s.height)) return false;
+        if(libraw_internal_data.output_data.histogram)
+            gamma_curve(p.gamm[0],p.gamm[1],2,0x10000);
+        return true;
+    }
+
+    // Same 16-bit RGB sample ordering as copy_mem_image's public format.
+    // The full-size postprocessed image remains owned by this LibRaw instance;
+    // no raw input write, memory transfer, aliasing, or additional packed bitmap.
+    bool processedLinearRgbRow(int y,int x0,int count,float* out) const noexcept {
+        const auto& s=imgdata.sizes;
+        const int w=(s.flip&4)?s.height:s.width;
+        const int h=(s.flip&4)?s.width:s.height;
+        if(!imgdata.image||!out||y<0||y>=h||x0<0||count<=0||count>w||x0>w-count)return false;
+        constexpr float scale=1.f/65535.f;
+        for(int x=0;x<count;++x) {
+            int iy=y,ix=x0+x;
+            if(s.flip&4)std::swap(iy,ix);
+            if(s.flip&2)iy=static_cast<int>(s.height)-1-iy;
+            if(s.flip&1)ix=static_cast<int>(s.width)-1-ix;
+            if(iy<0||ix<0||iy>=s.height||ix>=s.width)return false;
+            const auto& rgb=imgdata.image[static_cast<size_t>(iy)*s.width+ix];
+            for(int c=0;c<3;++c)out[static_cast<size_t>(x)*3+c]=
+                static_cast<float>(imgdata.color.curve[rgb[c]])*scale;
+        }
+        return true;
+    }
+
 };
 
 bool decoderCurveMatchesSelectedTable(const LibRaw& raw,
@@ -2955,50 +3013,63 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
     // The bitmap below is made from imgdata.image alone.
     raw.releaseRawStore();
 
-    int status = LIBRAW_SUCCESS;
-    libraw_processed_image_t* img = raw.dcraw_make_mem_image(&status);
-    mMemImg = phaseMs();
-    if (status == LIBRAW_CANCELLED_BY_CALLBACK) {
-        if (img) LibRaw::dcraw_clear_mem(img);
-        return cancellationFailure(status);
-    }
-    if (img == nullptr || status != LIBRAW_SUCCESS) {
-        if (img) LibRaw::dcraw_clear_mem(img);
-        result.librawCode = status;
-        result.status = isMemoryLimitFailure(status)
-            ? SFRAW_ERR_NO_MEMORY
-            : SFRAW_ERR_PROCESS;
-        result.error = std::string("LibRaw dcraw_make_mem_image() failed: ") +
-                       libraw_strerror(status);
-        return result;
+    // The full output and every unqualified geometry retain the established
+    // LibRaw public processed bitmap. The experiment only admits a smaller
+    // exact-area proxy using the identical already-developed source pixels.
+    int bitmapW=0,bitmapH=0,bitmapColors=0,bitmapBits=0;
+    bool directAreaRows=false;
+    if(options.directProcessedAreaRows && options.areaPreview && options.maxLongEdge>0 &&
+       options.maxLongEdge<=8192 && options.chromaNoiseReduction==0.f) {
+        raw.get_mem_image_format(&bitmapW,&bitmapH,&bitmapColors,&bitmapBits);
+        if(bitmapW>0&&bitmapH>0&&
+           !pixelProductExceeds(static_cast<uint64_t>(bitmapW),static_cast<uint64_t>(bitmapH),pixelLimit)) {
+            const auto candidateCrop=rawcrop::insetCropForBitmap(inset,bitmapW,bitmapH);
+            const int w=candidateCrop.active?candidateCrop.width:bitmapW;
+            const int h=candidateCrop.active?candidateCrop.height:bitmapH;
+            if(w>0&&h>0&&w<=32768&&h<=32768&&std::max(w,h)>options.maxLongEdge)
+                directAreaRows=raw.prepareProcessedAreaRows(bitmapW,bitmapH,bitmapColors,bitmapBits);
+        }
     }
     auto clearImage = [](libraw_processed_image_t* owned) {
         if (owned != nullptr) LibRaw::dcraw_clear_mem(owned);
     };
-    std::unique_ptr<libraw_processed_image_t, decltype(clearImage)> image(
-        img, clearImage);
-    // The processed bitmap holds everything the float copy reads.
-    raw.free_image();
-    if (cancellationRequested(options)) return cancellationFailure();
-    if (image->type != LIBRAW_IMAGE_BITMAP || image->colors != 3 ||
-        (image->bits != 8 && image->bits != 16)) {
-        result.status = SFRAW_ERR_FORMAT;
-        result.error =
-            "unexpected LibRaw image format (expected 8/16-bit 3-channel bitmap)";
+    std::unique_ptr<libraw_processed_image_t, decltype(clearImage)> image(nullptr,clearImage);
+    if(!directAreaRows) {
+        int status=LIBRAW_SUCCESS;
+        libraw_processed_image_t* img=raw.dcraw_make_mem_image(&status);
+        if(status==LIBRAW_CANCELLED_BY_CALLBACK) {
+            if(img)LibRaw::dcraw_clear_mem(img);
+            return cancellationFailure(status);
+        }
+        if(img==nullptr||status!=LIBRAW_SUCCESS) {
+            if(img)LibRaw::dcraw_clear_mem(img);
+            result.librawCode=status;
+            result.status=isMemoryLimitFailure(status)?SFRAW_ERR_NO_MEMORY:SFRAW_ERR_PROCESS;
+            result.error=std::string("LibRaw dcraw_make_mem_image() failed: ")+libraw_strerror(status);
+            return result;
+        }
+        image.reset(img);
+        raw.free_image();
+        if(image->type!=LIBRAW_IMAGE_BITMAP){result.status=SFRAW_ERR_FORMAT;result.error="unexpected LibRaw image type";return result;}
+        bitmapW=image->width;bitmapH=image->height;bitmapColors=image->colors;bitmapBits=image->bits;
+    }
+    mMemImg=phaseMs();
+    if(cancellationRequested(options))return cancellationFailure();
+    if(bitmapColors!=3||(bitmapBits!=8&&bitmapBits!=16)){
+        result.status=SFRAW_ERR_FORMAT;
+        result.error="unexpected LibRaw image format (expected 8/16-bit 3-channel bitmap)";
         return result;
     }
-    if (image->bits < result.descriptor.effectiveBitsPerSample ||
+    if (bitmapBits < result.descriptor.effectiveBitsPerSample ||
         (result.descriptor.packing == RawPacking::LinearizedLossless &&
-         image->bits != 16)) {
+         bitmapBits != 16)) {
         result.status = SFRAW_ERR_PRECISION_METADATA;
         result.error =
             "LibRaw processed bitmap precision would truncate the effective RAW range";
         return result;
     }
-    result.descriptor.processedBitsPerSample = image->bits;
+    result.descriptor.processedBitsPerSample = bitmapBits;
 
-    const int bitmapW = image->width;
-    const int bitmapH = image->height;
     if (bitmapW <= 0 || bitmapH <= 0 ||
         pixelProductExceeds(static_cast<uint64_t>(bitmapW),
                             static_cast<uint64_t>(bitmapH),
@@ -3016,18 +3087,18 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
     const std::size_t fullPixels =
         static_cast<std::size_t>(bitmapW) * static_cast<std::size_t>(bitmapH);
     const std::size_t bytesPerSample =
-        image->bits == 16 ? sizeof(std::uint16_t) : sizeof(std::uint8_t);
+        bitmapBits == 16 ? sizeof(std::uint16_t) : sizeof(std::uint8_t);
     if (fullPixels > std::numeric_limits<std::size_t>::max() / 3U ||
         fullPixels * 3U > std::numeric_limits<std::size_t>::max() / bytesPerSample ||
-        static_cast<std::size_t>(image->data_size) <
-            fullPixels * 3U * bytesPerSample) {
+        (image && static_cast<std::size_t>(image->data_size) <
+            fullPixels * 3U * bytesPerSample)) {
         result.status = SFRAW_ERR_FORMAT;
         result.error = "LibRaw processed bitmap has a truncated/overflowing stride";
         return result;
     }
-    const auto* src16 = reinterpret_cast<const uint16_t*>(image->data);
-    const auto* src8 = reinterpret_cast<const uint8_t*>(image->data);
-    const float processedScale = image->bits == 16
+    const auto* src16=image?reinterpret_cast<const uint16_t*>(image->data):nullptr;
+    const auto* src8=image?reinterpret_cast<const uint8_t*>(image->data):nullptr;
+    const float processedScale = bitmapBits == 16
         ? (1.0f / 65535.0f)
         : (1.0f / 255.0f);
 
@@ -3057,6 +3128,9 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
     const bool area = options.areaPreview && options.maxLongEdge > 0 &&
         options.maxLongEdge <= 8192 && step > 1 &&
         options.chromaNoiseReduction == 0.0f && fullW <= 32768 && fullH <= 32768;
+    if(directAreaRows&&!area){
+        result.status=SFRAW_ERR_FORMAT;result.error="invalid prepared area geometry";return result;
+    }
     if (area) {
         // The actual usable, precision-validated processed bitmap is the
         // source. Do not select spaced pixels first: all contributing pixels
@@ -3065,11 +3139,19 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
         // with only one source row and one output-row accumulator resident.
         const auto loadRow = [&](int iy, float* row, size_t count) {
             if (count != static_cast<size_t>(fullW)*3U || cancellationRequested(options)) return false;
+            if(directAreaRows) {
+                if(!raw.processedLinearRgbRow(cropY+iy,cropX,fullW,row))return false;
+#if defined(SFRAW_TESTING)
+                sfraw::test::notifyProcessedAreaRowForTest();
+#endif
+                return applyAcesWhiteBalance(row,static_cast<size_t>(fullW),options) &&
+                    aces2065ToProPhotoRGBImpl(row,static_cast<size_t>(fullW),options.cancelFlag);
+            }
             const size_t srow = (static_cast<size_t>(cropY)+static_cast<size_t>(iy))*bitmapW+
                 static_cast<size_t>(cropX);
             for(int x=0;x<fullW;++x) {
                 const size_t si=(srow+static_cast<size_t>(x))*3U, di=static_cast<size_t>(x)*3U;
-                if(image->bits==16) {
+                if(bitmapBits==16) {
                     row[di]=static_cast<float>(src16[si])*processedScale;
                     row[di+1]=static_cast<float>(src16[si+1])*processedScale;
                     row[di+2]=static_cast<float>(src16[si+2])*processedScale;
@@ -3090,6 +3172,8 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
             failed.error="invalid exact RAW preview area geometry";return failed;
         }
         result.previewAreaApplied = true;
+        result.directProcessedAreaRowsApplied=directAreaRows;
+        if(directAreaRows)raw.free_image();
         image.reset();
         mCopy = phaseMs(); // includes the row-based WB/color/area work
     } else {
@@ -3101,7 +3185,7 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
             for (int ox = 0; ox < ow; ++ox) {
                 const size_t si = (srow + static_cast<size_t>(ox) * step) * 3;
                 const size_t di = (static_cast<size_t>(oy) * ow + ox) * 3;
-                if (image->bits == 16) {
+                if (bitmapBits == 16) {
                     result.rgb[di] = static_cast<float>(src16[si]) * processedScale;
                     result.rgb[di + 1] =
                         static_cast<float>(src16[si + 1]) * processedScale;
@@ -3150,7 +3234,8 @@ DecodeResult finishDecode(DecodeLibRaw& raw, const DecodeOptions& options,
     __android_log_print(ANDROID_LOG_INFO, "sfraw",
         "decoded %dx%d (halfSize=%d) -> %dx%d (maxLongEdge=%d, step=%d, sampling=%s)",
         fullW, fullH, options.halfSize ? 1 : 0, ow, oh, options.maxLongEdge, step,
-        result.previewAreaApplied ? "exact-area" : (step>1 ? "nearest-step" : "full-grid"));
+        result.directProcessedAreaRowsApplied ? "exact-area-native-rows" :
+        (result.previewAreaApplied ? "exact-area" : (step>1 ? "nearest-step" : "full-grid")));
     __android_log_print(ANDROID_LOG_INFO, "sfraw",
         "decode phases ms: io=%.3f open=%.3f unpack=%.3f process=%.3f "
         "memimg=%.3f output_alloc=%.3f copy=%.3f adapt=%.3f colour=%.3f "

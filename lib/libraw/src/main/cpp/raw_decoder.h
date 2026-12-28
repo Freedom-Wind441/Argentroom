@@ -115,6 +115,11 @@ struct DecodeOptions {
     // source footprint after per-source-pixel color conversion instead of
     // selecting one pixel per integer step. Off by default; no export use.
     bool areaPreview = false;
+    // Use native developed rows instead of the second full RGB bitmap only
+    // for an explicitly requested, qualified exact-area preview. Android's
+    // existing opt-in requests this only with full-resolution demosaic; other
+    // platforms/default/export/half-size remain the legacy representation.
+    bool directProcessedAreaRows = false;
 };
 
 // Stable decode status codes. These cross to Kotlin (RawDecoder.DecodeStatus)
@@ -399,6 +404,7 @@ struct DecodeResult {
     // Actual algorithm evidence (not a requested setting). The ordinary
     // descriptor's subsample step remains the nominal output grid factor.
     bool previewAreaApplied = false;
+    bool directProcessedAreaRowsApplied = false;
 };
 
 // Decode from an in-memory RAW/DNG buffer (e.g. a SAF InputStream read fully).

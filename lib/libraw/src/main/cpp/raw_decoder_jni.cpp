@@ -147,6 +147,10 @@ argentroom::DecodeOptions readOptions(
     options.maxLongEdge = maxLongEdge > 0 ? maxLongEdge : 0;
     options.hotPixelCorrection = hotPixels != JNI_FALSE;
     options.areaPreview = areaPreview;
+    // The already opt-in exact-area preview is numerically identical with
+    // direct developed rows on the full native-resolution route. Half-size
+    // showed no memory benefit, and export/nearest modes never request area.
+    options.directProcessedAreaRows = areaPreview && !options.halfSize;
     // NaN and negatives are off; above 100 is clamped by the filter itself.
     options.chromaNoiseReduction =
         std::isfinite(chromaNoise) && chromaNoise > 0.0f ? chromaNoise : 0.0f;
