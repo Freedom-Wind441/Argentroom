@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Independent opt-in input experiment. No IPA archive, signing, store or release.
+name: Apple HEIF SDR input and precision proof
+on:
+  push:
+    branches: ['research/apple-heif-sdr-proof']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apple:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-heif-sdr-proof'
+    runs-on: macos-26
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare pinned native Apple engine and independent tiny HEIF files
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          command -v cmake || brew install cmake
+          command -v ninja || brew install ninja
+          bash platform/apple/prepare-assets.sh
+          mkdir -p platform/apple/build
+          python3 platform/apple/prepare-test-heif.py | tee platform/apple/build/heif-fixtures.log
+          bash platform/apple/build-native.sh
+          cd platform/apple
+          xcodegen generate
+      - name: Actual Swift and native simulator build
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          mkdir -p build
+          xcrun simctl list devices available -j > build/devices.json
+          DEVICE="$(python3 -c 'import json;d=json.load(open("build/devices.json"))["devices"];print(next(x["udid"] for k in sorted(d,reverse=True) for x in d[k] if "iOS" in k and "iPhone" in x["name"] and x.get("isAvailable",False)))')"
+          printf '%s\n' "$DEVICE" > build/heif-device.txt
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild build-for-testing -project Argentroom.xcodeproj -scheme Argentroom \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO | tee build/heif-build.log
+          SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
+          test -n "$SIM_APP"; python3 verify-bundle.py "$SIM_APP"
+      - name: Real ImageIO HEIF primary ICC and 10-bit, actual spectral rendering and old JPEG regression
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          DEVICE="$(cat build/heif-device.txt)"
+          xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
+            -resultBundlePath build/HEIFTests.xcresult -parallel-testing-enabled NO \
+            -only-testing:ArgentroomTests/HEIFColorProofTests \
+            -only-testing:ArgentroomTests/JPEGColorTests \
+            CODE_SIGNING_ALLOWED=NO | tee build/heif-test.log
+      - name: Save actual test evidence
+        if: always()
+        run: |
+          cd platform/apple
+          if test -d build/HEIFTests.xcresult; then
+            xcrun xcresulttool get test-results summary --path build/HEIFTests.xcresult > build/heif-test-summary.json || true
+          fi
+          if test -s build/heif-device.txt; then
+            xcrun simctl shutdown "$(cat build/heif-device.txt)" || true
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: apple-heif-sdr-proof-${{ github.sha }}
+          path: |
+            platform/apple/build/heif-*.log
+            platform/apple/build/heif-*.txt
+            platform/apple/build/heif-test-summary.json
+            platform/apple/build/devices.json
+          retention-days: 7
+          if-no-files-found: warn

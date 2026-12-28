@@ -84,7 +84,7 @@ final class JPEGLinear: @unchecked Sendable {
         preparedRotation=rotation
     }
 
-    fileprivate init(_ cg: CGImage) throws {
+    fileprivate init(_ cg: CGImage,verifyOpaque:Bool=false) throws {
         let w = cg.width, h = cg.height
         guard let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
               let buffer = calloc(w*h, 16) else { throw StudioError.invalidImage }
@@ -108,6 +108,17 @@ final class JPEGLinear: @unchecked Sendable {
             ctx.flush()
         }
         try Task.checkCancellation()
+        if verifyOpaque{
+            // Do not treat premultiplied transparent colour as an opaque
+            // linear input. Some decoders supply a redundant alpha channel.
+            for i in 0..<(w*h){
+                if (i & 8191)==0{try Task.checkCancellation()}
+                let a=floats[i*4+3]
+                guard a.isFinite,abs(a-1)<=0.000001 else{
+                    throw StudioError.native("HEIF 不是完全不透明的 SDR 照片。")
+                }
+            }
+        }
         guard ar_pack_linear_romm(floats, w*h*4) == 0 else { throw StudioError.invalidImage }
         // The Quartz context has ended. Only the packed 12-byte RGB prefix
         // remains live; relinquish its unused fourth-component tail. realloc
@@ -140,12 +151,30 @@ enum JPEGInput: Sendable {
     case linear(JPEGLinear)
 }
 
-/// pixels is always the SDR sRGB reference. Only imported JPEGs have a separate input route.
+// This independent proof changes no existing project or production call site.
+// An explicit HEIF request means the *SDR representation*, not HDR expansion
+// or scene-linear recovery. Source bytes stay unchanged.
+enum HEIFIngressMode:Sendable{
+    case legacy
+    case managedSDRRepresentation
+}
+
+struct HEIFIngressReceipt:Sendable,Equatable{
+    let primaryIndex:Int
+    let sourceBits:Int?
+    let decodedBits:Int
+    let profileName:String
+    let decodedHeadroom:Float?
+    let isLinear:Bool
+}
+
+/// pixels is always the SDR sRGB reference. A managed photo has a separate input route.
 struct Raster: Sendable {
     let pixels: Data
     let width: Int
     let height: Int
     private(set) var jpegInput: JPEGInput? = nil
+    private(set) var heifReceipt:HEIFIngressReceipt? = nil
     var isManagedLinearInput:Bool{jpegInput != nil}
     var renderInputAvailable:Bool{
         if case let .linear(frame)?=jpegInput{return frame.available}
@@ -169,11 +198,17 @@ struct Raster: Sendable {
 
     static func decode(_ data: Data, pixelCeiling: Int, edgeCeiling: Int,
                        crop:NativeCrop?=nil,preview:Bool=false,includeReference:Bool=true,
-                       rotation:Int=0) throws -> Raster {
+                       rotation:Int=0,heifMode:HEIFIngressMode = .legacy) throws -> Raster {
         guard [0,90,180,270].contains(rotation) else{throw StudioError.invalidImage}
         let manualSwap=rotation==90 || rotation==270
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else{throw StudioError.invalidImage}
+        let type=CGImageSourceGetType(source).map{$0 as String}
+        let knownHEIF=type==UTType.heic.identifier || type==UTType.heif.identifier
+        let useHEIF:Bool
+        switch heifMode{case .legacy:useHEIF=false;case .managedSDRRepresentation:useHEIF=knownHEIF}
+        let index=useHEIF ? CGImageSourceGetPrimaryImageIndex(source):0
+        guard index>=0,index<CGImageSourceGetCount(source),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int,
               w > 0, h > 0, pixelCeiling > 0, edgeCeiling > 0 else { throw StudioError.invalidImage }
@@ -193,15 +228,35 @@ struct Raster: Sendable {
         }
         var maxEdge = max(1, Int((Double(max(w,h)) * ratio).rounded(.down)))
         func thumbnail(_ edge:Int)->CGImage?{
-            let settings: [CFString: Any] = [
+            var settings: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: edge,
                 kCGImageSourceShouldCacheImmediately: true
             ]
-            return CGImageSourceCreateThumbnailAtIndex(source,0,settings as CFDictionary)
+            if useHEIF{
+                // Both ImageIO API symbols are available on the iOS 17 deployment
+                // target. Never request adaptive HDR or display headroom here.
+                settings[kCGImageSourceDecodeRequest] = kCGImageSourceDecodeToSDR
+                settings[kCGImageSourceShouldAllowFloat] = true
+            }
+            return CGImageSourceCreateThumbnailAtIndex(source,index,settings as CFDictionary)
         }
         guard var cg=thumbnail(maxEdge)else{throw StudioError.invalidImage}
+        // Some ImageIO versions reduce a >8-bit thumbnail to bytes even at its
+        // full dimensions. A small, naturally upright source can be decoded
+        // directly without another full-resolution large image or losing EXIF.
+        if useHEIF,crop==nil,ratio==1,w<=2_000_000/h,
+            ((props[kCGImagePropertyOrientation] as? Int) ?? 1)==1,
+            ((props[kCGImagePropertyDepth] as? Int) ?? 0)>8,cg.bitsPerComponent<=8,
+            let full=CGImageSourceCreateImageAtIndex(source,index,[
+                kCGImageSourceDecodeRequest:kCGImageSourceDecodeToSDR,
+                kCGImageSourceShouldAllowFloat:true,
+                kCGImageSourceShouldCacheImmediately:true
+            ] as CFDictionary),full.width==cg.width,full.height==cg.height,
+            full.bitsPerComponent>cg.bitsPerComponent{
+            cg=full
+        }
         if let crop{
             func fits(_ image:CGImage)->Bool{
                 guard let rect=crop.rect(width:manualSwap ? image.height:image.width,height:manualSwap ? image.width:image.height)else{return false}
@@ -220,15 +275,43 @@ struct Raster: Sendable {
             }
             guard fits(cg)else{throw StudioError.invalidImage}
         }
-        guard let type = CGImageSourceGetType(source), type as String == UTType.jpeg.identifier else {
+        guard type==UTType.jpeg.identifier || useHEIF else {
             return try fromCGImage(cg)
         }
         try Task.checkCancellation()
         guard cg.width > 0, cg.height > 0, cg.width <= 24_000_000 / cg.height,
               let profile = cg.colorSpace else { throw StudioError.invalidImage }
+        var decodedHeadroom:Float?
+        var verifyOpaque=false
+        if useHEIF{
+            // The explicit route is for opaque real SDR representations. The
+            // legacy path remains available for unsupported alpha or colour.
+            let opaqueLayout = cg.alphaInfo == .none || cg.alphaInfo == .noneSkipFirst ||
+                               cg.alphaInfo == .noneSkipLast
+            let sourceHasAlpha=props[kCGImagePropertyHasAlpha] as? Bool
+            guard profile.model == .rgb,sourceHasAlpha != true,
+                  profile.name != nil || profile.copyICCData() != nil,
+                  cg.bitsPerComponent>=8,cg.bitsPerComponent<=32 else{
+                throw StudioError.native("HEIF 的透明通道或色彩表示不支持当前 SDR 线性输入。")
+            }
+            verifyOpaque = !opaqueLayout
+            if ((props[kCGImagePropertyDepth] as? Int) ?? 0)>8,cg.bitsPerComponent<=8{
+                throw StudioError.native("系统仅返回 8-bit HEIF 代理；当前不支持保留此文件的高位深 SDR 输入。")
+            }
+            if #available(iOS 18.0, *){
+                let h=cg.contentHeadroom
+                guard h.isFinite,h<=1.001 else{
+                    throw StudioError.native("系统未返回 SDR 表示，未将此 HEIF 当作 SDR 线性照片。")
+                }
+                // 0 is an unknown headroom, not a verified value of 1.
+                if h>0{decodedHeadroom=h}
+            }
+        }
         // Estimate remaining ingress allocations only. ImageIO has already decoded cg.
         let n = cg.width * cg.height
-        let isSRGB = profile.name.map { CFEqual($0, CGColorSpace.sRGB) } ?? false
+        let namedSRGB = profile.name.map { CFEqual($0, CGColorSpace.sRGB) } ?? false
+        // A verified >8bit SDR raster must never be quantized through the byte route.
+        let isSRGB = namedSRGB && (!useHEIF || (cg.bitsPerComponent==8 && !verifyOpaque))
         let needed = UInt64(n * (isSRGB ? 16 : 20))
         #if !targetEnvironment(simulator)
         guard needed <= UInt64(os_proc_available_memory()) / 2 else {
@@ -239,13 +322,19 @@ struct Raster: Sendable {
         // reference bytes ARE the render input in that case. A wide JPEG
         // uses immutable managed linear RGB exclusively; an export/proof
         // may explicitly omit the unused SDR reference, never substituting it.
+        let receipt:HEIFIngressReceipt? = useHEIF ? HEIFIngressReceipt(
+            primaryIndex:index,sourceBits:props[kCGImagePropertyDepth] as? Int,
+            decodedBits:cg.bitsPerComponent,profileName:profile.name.map{$0 as String} ?? "ICC RGB",
+            decodedHeadroom:decodedHeadroom,isLinear:!isSRGB):nil
         if isSRGB {
-            var reference=try fromCGImage(cg);reference.jpegInput = .srgb;return reference
+            var reference=try fromCGImage(cg);reference.jpegInput = .srgb;reference.heifReceipt=receipt
+            return reference
         }
         var ingress:Raster
         if includeReference{ingress=try fromCGImage(cg)}
         else{ingress=Raster(pixels:Data(),width:cg.width,height:cg.height)}
-        ingress.jpegInput = .linear(try JPEGLinear(cg))
+        ingress.jpegInput = .linear(try JPEGLinear(cg,verifyOpaque:verifyOpaque))
+        ingress.heifReceipt=receipt
         return ingress
     }
 
