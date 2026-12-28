@@ -51,10 +51,22 @@ internal object FreshCompanionJpeg {
             // HAL Exif rotation if present, otherwise use packet rotation.
             // This proof rejects a contradictory nonzero orientation and all
             // mirrored input (the product's front path is untouched).
-            require(!exif.isFlipped)
+            if(exif.isFlipped)return Outcome.Refused("mirrored-rear-companion",file)
+            val oldTag=exif.getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_UNDEFINED)
+            if(oldTag !in listOf(0,1,3,6,8))return Outcome.Refused("invalid-exif-orientation",file)
             val old=exif.rotationDegrees
-            require(old in listOf(0,90,180,270)&& (old==0||old==rotation))
-            if(old==0&&rotation!=0){exif.rotate(rotation);exif.saveAttributes()}
+            if(old !in listOf(0,90,180,270)||(old!=0&&old!=rotation))
+                return Outcome.Refused("contradictory-exif-orientation",file)
+            if(old==0&&rotation!=0){
+                // AndroidX ExifInterface.rotate() leaves an existing
+                // UNDEFINED (0) tag undefined, unlike CameraX FileUtil's
+                // own rotate wrapper. This commonly occurs on an otherwise
+                // valid JPEG without an Exif segment. Set the exact proven
+                // rear callback's right-angle orientation instead.
+                val desired=when(rotation){90->6;180->3;270->8;else->1}
+                exif.setAttribute(ExifInterface.TAG_ORIENTATION,desired.toString())
+                exif.saveAttributes()
+            }
             RandomAccessFile(file,"rw").use{it.fd.sync()}
             if(cancelled())throw java.util.concurrent.CancellationException()
             val finalExif=ExifInterface(file)

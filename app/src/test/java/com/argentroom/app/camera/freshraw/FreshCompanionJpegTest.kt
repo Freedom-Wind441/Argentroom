@@ -55,10 +55,11 @@ class FreshCompanionJpegTest {
     }
     @Test fun alreadyOrientedHalJpegIsNotRotatedOrRewrittenAgain()=directory{dir->
         val original=File(dir,"source.jpg").apply{writeBytes(actualJpegFixture())}
-        ExifInterface(original).also{it.rotate(90);it.saveAttributes()}
+        ExifInterface(original).also{it.setAttribute(ExifInterface.TAG_ORIENTATION,"6");it.saveAttributes()}
+        assertEquals(90,ExifInterface(original).rotationDegrees)
         val bytes=original.readBytes();val stage=stage(dir,"already")
         val good=FreshCompanionJpeg.writeEncoded(ByteBuffer.wrap(bytes),81,53,100,90,stage)
-        assertTrue(good is FreshCompanionJpeg.Outcome.Complete)
+        assertTrue("$good",good is FreshCompanionJpeg.Outcome.Complete)
         assertArrayEquals(bytes,(good as FreshCompanionJpeg.Outcome.Complete).file.readBytes())
         val wrong=stage(dir,"wrong")
         assertTrue(FreshCompanionJpeg.writeEncoded(ByteBuffer.wrap(bytes),81,53,101,180,wrong) is FreshCompanionJpeg.Outcome.Refused)
@@ -73,7 +74,8 @@ class FreshCompanionJpegTest {
         assertTrue(FreshCompanionJpeg.writeEncoded(ByteBuffer.wrap(source.copyOf(source.size-2)),81,53,2,0,malformed) is FreshCompanionJpeg.Outcome.Refused)
         assertFalse(malformed.occupied())
         val original=File(dir,"mirrored.jpg").apply{writeBytes(source)}
-        ExifInterface(original).also{it.flipHorizontally();it.saveAttributes()}
+        ExifInterface(original).also{it.setAttribute(ExifInterface.TAG_ORIENTATION,"2");it.saveAttributes()}
+        assertTrue(ExifInterface(original).isFlipped)
         val mirror=stage(dir,"mirror")
         assertTrue(FreshCompanionJpeg.writeEncoded(ByteBuffer.wrap(original.readBytes()),81,53,3,0,mirror) is FreshCompanionJpeg.Outcome.Refused)
         assertFalse(mirror.destination.exists());assertFalse(mirror.seal.exists())
