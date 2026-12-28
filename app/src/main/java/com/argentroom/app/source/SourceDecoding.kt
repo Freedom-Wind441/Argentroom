@@ -11,6 +11,7 @@ package com.argentroom.app.source
 import com.argentroom.app.*
 import com.argentroom.app.diagnostics.*
 import com.argentroom.app.editor.*
+import com.argentroom.app.export.ExportSourceChangedException
 import com.argentroom.app.look.*
 import com.argentroom.app.render.*
 import android.content.Context
@@ -66,6 +67,8 @@ internal data class SourceDecodeResult(
     /** The RAW OOM ladder returned a smaller decode than requested (#288: never persist it). */
     val memoryDegraded: Boolean = false,
     val jpegHdrEvidence:JpegHdrInputEvidence=JpegHdrInputEvidence.UNKNOWN,
+    /** Diagnostics only: an actual validated disk hit, not a decoder invocation. */
+    val persistentProxyHit:Boolean=false,
 )
 
 /**
@@ -380,28 +383,40 @@ internal suspend fun decodeSourceRequestDiskCached(
         context = io,
         dispose = { result: SourceDecodeResult -> result.image.close() },
     ) {
-        val key = ProxyDiskCache.keyFor(ctx, uri, cacheRequest)
+        val job=currentCoroutineContext()[Job]
+        val isCancelled={job?.isActive==false}
+        fun identity()=ProxyDiskCache.keyFor(ctx,uri,cacheRequest,isCancelled)
+        val key = identity()
         val startNs = System.nanoTime()
         val hit = key?.let { ProxyDiskCache.read(ctx, it) }
         if (hit != null) {
-            Diag.i(
-                "proxy disk cache hit ${hit.image.width}x${hit.image.height} " +
-                    "ms=${(System.nanoTime() - startNs) / 1_000_000L}",
-            )
-            SourceDecodeResult(hit.image, hit.usedPlatformFallback,jpegHdrEvidence=hit.jpegHdrEvidence)
+            // A source replaced while a proxy is read must not publish the
+            // old photo. Cancellation or failure disposes the owned buffer.
+            disposeOnFailure(hit,{it.image.close()}){
+                if(identity()!=key)throw ExportSourceChangedException()
+                Diag.i(
+                    "proxy disk cache hit ${hit.image.width}x${hit.image.height} " +
+                        "ms=${(System.nanoTime() - startNs) / 1_000_000L}",
+                )
+                SourceDecodeResult(hit.image, hit.usedPlatformFallback,jpegHdrEvidence=hit.jpegHdrEvidence,
+                    persistentProxyHit=true)
+            }
         } else {
             val decoded = decodeSourceRequest(request, maxEdge, io)
-            // Blocking and non-throwing: no cancellation point between the decode and return.
-            // A memory-degraded RAW decode is smaller than its key promises; storing it would
-            // pin the low-resolution proxy for every later open, so it is used but not kept.
-            // A refused gain plane can also be a transient compressed
-            // snapshot/heap-budget refusal. Never pin that compatible-base
-            // fallback in the durable proxy cache as if HDR had decoded.
-            if (key != null && !decoded.memoryDegraded &&
-                decoded.jpegHdrEvidence != JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP) {
-                ProxyDiskCache.write(ctx, key, decoded.image, decoded.usedPlatformFallback,decoded.jpegHdrEvidence)
+            disposeOnFailure(decoded,{it.image.close()}){
+                // A provider with an unconfirmable identity is decoded
+                // normally but never persisted. A previously confirmed source
+                // that changes or disappears during decode must not publish
+                // under either the old URI recipe or its content hash.
+                if(key!=null&&identity()!=key)throw ExportSourceChangedException()
+                // Never persist memory-degraded RAW or a transient refusal
+                // of a genuine gain plane under the requested full key.
+                if (key != null && !decoded.memoryDegraded &&
+                    decoded.jpegHdrEvidence != JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP) {
+                    ProxyDiskCache.write(ctx, key, decoded.image, decoded.usedPlatformFallback,decoded.jpegHdrEvidence)
+                }
+                decoded
             }
-            decoded
         }
     }
 }

@@ -104,8 +104,11 @@ class ActualGalleryJpegRoundTripTest {
                 val coldStart=System.nanoTime()
                 val cold=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
                 val coldMs=(System.nanoTime()-coldStart)/1_000_000
-                val firstCodecStreams=streams.get()-coldStreams;val firstFds=provider.opens.get()-coldFds
-                assertTrue(firstCodecStreams>=2)
+                val firstInputStreams=streams.get()-coldStreams;val firstFds=provider.opens.get()-coldFds
+                assertFalse(cold.persistentProxyHit)
+                // Arbitrary provider: two complete identity reads, plus
+                // actual EXIF/bounds/pixel decode streams.
+                assertTrue(firstInputStreams>=5)
                 val (decodedSha,renderedSha,previewMillis)=cold.image.use{linear->
                     assertEquals(JpegHdrInputEvidence.NO_GAIN_MAP,cold.jpegHdrEvidence)
                     assertFalse(cold.usedPlatformFallback||cold.memoryDegraded)
@@ -128,8 +131,12 @@ class ActualGalleryJpegRoundTripTest {
                 val warmStart=System.nanoTime()
                 val warm=decodeSourceRequestDiskCached(restoredRequest,k,edge,Dispatchers.Default)
                 val warmMs=(System.nanoTime()-warmStart)/1_000_000
-                val warmCodecStreams=streams.get()-warmStreams;val warmFdCount=provider.opens.get()-warmFds
-                assertEquals("no pixel decoder stream on verified disk proxy hit",0,warmCodecStreams)
+                val warmInputStreams=streams.get()-warmStreams;val warmFdCount=provider.opens.get()-warmFds
+                assertTrue("actual validated disk proxy hit",warm.persistentProxyHit)
+                // This unversioned external provider must be hashed before
+                // and after the hit. No separate EXIF, bounds or pixel
+                // decoder is invoked. Do not count hashes as codec work.
+                assertEquals("only two identity reads on disk proxy hit",2,warmInputStreams)
                 assertEquals(JpegHdrInputEvidence.NO_GAIN_MAP,warm.jpegHdrEvidence)
                 var warmPreviewMs=0L
                 warm.image.use{linear->
@@ -150,7 +157,12 @@ class ActualGalleryJpegRoundTripTest {
                 val listed=resolveBatchSources(ctx,listOf(source)).single()
                 assertEquals(SourceKind.PHOTO,listed.kind);assertEquals(source,listed.uri)
                 var decodedWidth=0;var decodedHeight=0
-                val exportSource=listed.copy(onDecodedGeometry={decodedWidth=it.decoded.width;decodedHeight=it.decoded.height})
+                var stageBytes=0L;var stageSha:String?=null;var reserved:Uri?=null
+                var encodedGeometry:com.argentroom.app.camera.CaptureExtent?=null
+                val exportSource=listed.copy(
+                    onDecodedGeometry={decodedWidth=it.decoded.width;decodedHeight=it.decoded.height},
+                    onPrepared={bytes,digest->stageBytes=bytes;stageSha=digest},
+                    onReserved={reserved=it},onEncodedGeometry={encodedGeometry=it})
                 val exportStart=System.currentTimeMillis()
                 val exportStreams=streams.get()
                 val outcome=runBatchExport(ctx,engine,listOf(exportSource),
@@ -158,19 +170,97 @@ class ActualGalleryJpegRoundTripTest {
                     ExportOptions(ExportFormat.JPEG,95,ExportSize.FULL,0,"roundtrip-$index",renderMode=ExportRenderMode.EXACT),
                     false,exportStart,BatchExportProgress(index.toLong()+1,1,0,0,null,false),
                     fastNoiseOverride=false)
-                assertTrue(outcome.toString(),outcome is ExportTerminalOutcome.Success)
-                assertEquals(1,gallery.inserts);assertEquals(1,gallery.publishes)
+                val diagnostic=org.robolectric.shadows.ShadowLog.getLogsForTag("Spektra").takeLast(35).joinToString("\n")
+                assertTrue("$outcome staged=$stageBytes reserved=$reserved inserts=${gallery.inserts} publishes=${gallery.publishes} deletes=${gallery.deletes} queries=${gallery.queries}\n$diagnostic",
+                    outcome is ExportTerminalOutcome.Success)
+                assertEquals(1,gallery.inserts);assertEquals(1,gallery.publishes);assertEquals(0,gallery.deletes)
+                assertEquals(gallery.uri,reserved)
+                assertEquals(gallery.uri.toString(),(outcome as ExportTerminalOutcome.Success).publishedUri)
+                assertEquals(row.length(),stageBytes);assertEquals(sha(row),stageSha)
+                assertEquals(com.argentroom.app.camera.CaptureExtent(4048,3036),encodedGeometry)
                 assertEquals(4048,decodedWidth);assertEquals(3036,decodedHeight)
                 val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 BitmapFactory.decodeFile(row.absolutePath,bounds)
                 assertEquals(4048,bounds.outWidth);assertEquals(3036,bounds.outHeight)
                 assertEquals(expectedSha,sha(file));assertNotEquals(expectedSha,sha(row))
                 assertEquals(recipeJson,Presets.toJsonString(ParamsState().also{assertTrue(Recipes.load(ctx,sourceKey,it))}))
-                val line="ACTUAL_JPEG_ROUNDTRIP $name source_sha=$expectedSha film=$film cold_ms=$coldMs cold_codec_streams=$firstCodecStreams cold_fds=$firstFds warm_ms=$warmMs warm_codec_streams=$warmCodecStreams warm_fds=$warmFdCount native_preview_cold_ms=$previewMillis native_preview_warm_ms=$warmPreviewMs full_export_ms=${System.currentTimeMillis()-exportStart} export_source_streams=${streams.get()-exportStreams} decoded_sha=$decodedSha preview_sha=$renderedSha exported_sha=${sha(row)} output_bytes=${row.length()} geometry=${bounds.outWidth}x${bounds.outHeight}"
+                val line="ACTUAL_JPEG_ROUNDTRIP $name source_sha=$expectedSha film=$film cold_ms=$coldMs cold_input_streams=$firstInputStreams cold_fds=$firstFds warm_ms=$warmMs warm_input_streams=$warmInputStreams warm_pixel_decoder_streams=0 warm_fds=$warmFdCount native_preview_cold_ms=$previewMillis native_preview_warm_ms=$warmPreviewMs full_export_ms=${System.currentTimeMillis()-exportStart} export_source_streams=${streams.get()-exportStreams} decoded_sha=$decodedSha preview_sha=$renderedSha exported_sha=${sha(row)} output_bytes=${row.length()} geometry=${bounds.outWidth}x${bounds.outHeight}"
                 println(line)
                 System.getenv("ARGENTROOM_JPEG_SOURCE_EVIDENCE")?.let{File(it).appendText(line+"\n")}
             }
         }
+    }
+
+    @Test fun sameLengthAndMtimeDifferentJpegBodyCannotReuseOldProxy()=runBlocking{
+        val folder=System.getenv("ARGENTROOM_JPEG_SOURCE_CONTRACT")
+        assumeTrue("real licensed fixture not requested",folder!=null)
+        val ctx=RuntimeEnvironment.getApplication()
+        val original=File(checkNotNull(folder),"indoor-0006.jpg").readBytes()
+        assertEquals("b115870ca7b9b9607c1b5266fea4e3f29e3cceefb9ed6833cd48bfa2ddee8137",sha(ByteBuffer.wrap(original)))
+        val updated=original.clone().apply{this[831053]=(this[831053].toInt() xor 4).toByte()}
+        assertEquals("1907a52e62b0900d7cf859cb66f8397346924cd317ca38ed8b984f30ee9e78e5",sha(ByteBuffer.wrap(updated)))
+        assertEquals(original.size,updated.size)
+        assertArrayEquals(original.copyOfRange(0,65536),updated.copyOfRange(0,65536))
+        assertArrayEquals(original.copyOfRange(original.size-65536,original.size),updated.copyOfRange(updated.size-65536,updated.size))
+        val file=File.createTempFile("proxy-source-change",".jpg",ctx.cacheDir)
+        val uri=Uri.parse("content://proxy-source-change/photo")
+        try{
+            file.writeBytes(original)
+            val stamp=file.lastModified()
+            attach(ctx,"proxy-source-change",Original(file))
+            val streams=AtomicInteger()
+            val swapDuringDecode=java.util.concurrent.atomic.AtomicBoolean(false)
+            shadowOf(ctx.contentResolver).registerInputStreamSupplier(uri){
+                val n=streams.incrementAndGet()
+                if(swapDuringDecode.get()&&n==2){
+                    // Source fingerprint A was confirmed. A legitimate provider
+                    // now exposes a different same-length revision while the
+                    // application is opening the actual decoder input.
+                    file.writeBytes(updated);check(file.setLastModified(stamp))
+                }
+                file.inputStream()
+            }
+            val state=ParamsState().apply{filmProfile="fujifilm_velvia_100";balanceToFilmStock=false}
+            val r=request(ctx,uri,state,SourceRotation.NONE)
+            val edge=1024
+            val k=cacheRequest(r,edge)
+            val before=checkNotNull(ProxyDiskCache.keyFor(ctx,uri,k))
+            val old=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+            assertFalse(old.persistentProxyHit)
+            val oldPixels=old.image.use{im->im.acquireDataLease().use{sha(it.data)}}
+            assertNotNull(ProxyDiskCache.read(ctx,before)?.also{it.image.close()})
+            file.writeBytes(updated);assertTrue(file.setLastModified(stamp))
+            assertEquals(stamp,file.lastModified())
+            val after=checkNotNull(ProxyDiskCache.keyFor(ctx,uri,k))
+            assertNotEquals(before,after)
+            val newer=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+            assertFalse(newer.persistentProxyHit)
+            val newPixels=newer.image.use{im->im.acquireDataLease().use{sha(it.data)}}
+            assertNotEquals(oldPixels,newPixels)
+            val reopened=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+            assertTrue(reopened.persistentProxyHit)
+            reopened.image.use{im->assertEquals(newPixels,im.acquireDataLease().use{sha(it.data)})}
+            assertEquals(ByteBuffer.wrap(updated).remaining().toLong(),file.length())
+            assertEquals(sha(ByteBuffer.wrap(updated)),sha(file))
+            // Force a genuinely uncached decode size, then replace the file
+            // after the first identity read but before EXIF/pixel decoding.
+            file.writeBytes(original);assertTrue(file.setLastModified(stamp))
+            val k2=cacheRequest(r,768)
+            val oldKey2=checkNotNull(ProxyDiskCache.keyFor(ctx,uri,k2))
+            assertNull(ProxyDiskCache.read(ctx,oldKey2))
+            streams.set(0);swapDuringDecode.set(true)
+            val failed=runCatching{decodeSourceRequestDiskCached(r,k2,768,Dispatchers.Default)}
+            failed.getOrNull()?.image?.close()
+            assertTrue("changed source must not publish",failed.exceptionOrNull() is ExportSourceChangedException)
+            assertEquals(sha(ByteBuffer.wrap(updated)),sha(file))
+            assertNull(ProxyDiskCache.read(ctx,oldKey2))
+            swapDuringDecode.set(false)
+            val recovered=decodeSourceRequestDiskCached(r,k2,768,Dispatchers.Default)
+            assertFalse(recovered.persistentProxyHit);recovered.image.close()
+            val reused=decodeSourceRequestDiskCached(r,k2,768,Dispatchers.Default)
+            assertTrue(reused.persistentProxyHit);reused.image.close()
+            println("ACTUAL_PROXY_SOURCE_CHANGE $before -> $after oldPixels=$oldPixels newPixels=$newPixels")
+        }finally{file.delete()}
     }
 
     private class Original(private val file:File):ContentProvider(){
@@ -195,7 +285,8 @@ class ActualGalleryJpegRoundTripTest {
     }
     private class Gallery(private val row:File,private val id:Long):ContentProvider(){
         val uri:Uri=Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,id.toString())
-        var inserts=0;var publishes=0;var pending:Int?=null
+        var inserts=0;var publishes=0;var deletes=0;var pending:Int?=null
+        val queries=mutableListOf<String>()
         override fun onCreate()=true
         override fun getType(uri:Uri)="image/jpeg"
         override fun insert(uri:Uri,values:ContentValues?):Uri{
@@ -204,8 +295,15 @@ class ActualGalleryJpegRoundTripTest {
         }
         override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
             val cols=projection?:arrayOf(MediaStore.Images.Media._ID,MediaStore.Images.Media.IS_PENDING)
+            // Real MediaStore.setIncludePending adds a query parameter to
+            // the item URI. The row identity is its authority/path, not the
+            // entire URI string. Pending discovery is a distinct collection
+            // query and must not enumerate a published row.
+            val item=uri.authority==this.uri.authority&&uri.path==this.uri.path
+            val collection=uri.authority==this.uri.authority&&uri.path==MediaStore.Images.Media.EXTERNAL_CONTENT_URI.path
+            queries.add("${uri.path} includePending=${uri.query!=null} item=$item pending=$pending")
             return MatrixCursor(cols).apply{
-                if(pending!=null&&(uri==this@Gallery.uri||pending==1))
+                if(pending!=null&&(item||collection&&pending==1))
                     addRow(Array<Any?>(cols.size){i->when(cols[i]){
                         MediaStore.Images.Media._ID->id;MediaStore.Images.Media.IS_PENDING->pending
                         OpenableColumns.SIZE->row.length();else->null
@@ -217,7 +315,7 @@ class ActualGalleryJpegRoundTripTest {
             pending=0;publishes++;return 1
         }
         override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int{
-            check(pending==1);pending=null;row.delete();return 1
+            check(pending==1);deletes++;pending=null;row.delete();return 1
         }
     }
 }

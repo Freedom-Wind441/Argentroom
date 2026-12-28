@@ -133,6 +133,18 @@ class SourceDigestMemoTest {
         assertEquals(1, memo.fullDigests)
     }
 
+    @Test fun unversionedIdentityMustHashTheWholeFileEvenWithUnchangedStatAndEnds(){
+        val memo=SourceDigestMemo()
+        val f=file(384*1024)
+        val observed=statOf(f,mtime=5)
+        val old=memo.confirmed("external",{observed},{f.inputStream()})
+        RandomAccessFile(f,"rw").use{it.seek(190*1024L);it.write(99)}
+        val updated=memo.confirmed("external",{observed},{f.inputStream()})
+        assertNotEquals(old,updated)
+        assertEquals(ExportCacheKey.digestFile(f),updated)
+        assertEquals(2,memo.fullDigests)
+    }
+
     @Test fun differentUrisDoNotShare() {
         val memo = SourceDigestMemo(sampleBytes = 1024)
         val a = file(10_000, seed = 1)
