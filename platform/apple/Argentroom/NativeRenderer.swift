@@ -191,7 +191,7 @@ struct HEIFStructuralReceipt:Sendable,Equatable{
     // ImageIO may expose coded or clean-aperture properties, and may apply
     // item/EXIF orientation itself. Never infer the array index from pitm.
     func acceptsSourceExtent(_ w:Int,_ h:Int)->Bool{
-        (w==codedWidth&&h==codedHeight)||(w==codedHeight&&h==codedWidth)||
+        (w == codedWidth && h == codedHeight) || (w == codedHeight && h == codedWidth) ||
         acceptsFullDecodedExtent(w,h)
     }
     func acceptsFullDecodedExtent(_ w:Int,_ h:Int)->Bool{
