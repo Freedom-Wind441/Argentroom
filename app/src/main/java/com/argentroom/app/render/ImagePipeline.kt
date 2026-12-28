@@ -886,14 +886,19 @@ private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX,
         val long2=max(decoded.width,decoded.height)
         if(long2<=targetEdge)return DecodedPhotoBitmap(decoded,header.advertised,ownedGain)
         val scale=targetEdge.toFloat()/long2
+        // Bitmap.createScaledBitmap normally attempts to create another
+        // native Gainmap and resample it. That may fail in a decoder, and
+        // we would overwrite that new plane with our original anyway. Hold
+        // the exact map, detach it during base-only scaling, and reattach
+        // the SAME normalized gain grid. No gain resampling or loss.
+        val gain=if(Build.VERSION.SDK_INT>=34&&decoded.hasGainmap())decoded.gainmap else null
+        if(Build.VERSION.SDK_INT>=34&&gain!=null)decoded.gainmap=null
         val scaled=Bitmap.createScaledBitmap(decoded,(decoded.width*scale).toInt().coerceAtLeast(1),
             (decoded.height*scale).toInt().coerceAtLeast(1),true)
-        if(scaled!==decoded){
-            try{
-                if(Build.VERSION.SDK_INT>=34&&decoded.hasGainmap())decoded.gainmap?.let{scaled.gainmap=it}
-            }catch(failure:Throwable){scaled.recycle();throw failure}
-            decoded.recycle()
-        }
+        try{
+            if(Build.VERSION.SDK_INT>=34&&gain!=null)scaled.gainmap=gain
+        }catch(failure:Throwable){if(scaled!==decoded)scaled.recycle();throw failure}
+        if(scaled!==decoded)decoded.recycle()
         return DecodedPhotoBitmap(scaled,header.advertised,ownedGain)
     }catch(failure:Throwable){
         if(!decoded.isRecycled)decoded.recycle()
