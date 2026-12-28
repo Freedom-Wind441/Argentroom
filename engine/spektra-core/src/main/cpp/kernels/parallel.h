@@ -179,7 +179,8 @@ int parallel_min_chunk();
 // between renders. Adopted as the default from the #182 release-device A/B.
 void parallel_set_pool(int mode);
 bool parallel_pool_enabled();
-// Threads the pool currently owns (0 when it has never been used, or is off).
+// Threads the pool currently owns (0 before a real parallel dispatch, or off).
+// Diagnostic queries never start workers; the pool grows on actual job demand.
 int parallel_pool_workers();
 // Chunks per worker for pooled dispatches: nthreads*this fixed chunks are claimed
 // dynamically, which lets a fast core take over a slow core's share. 1 keeps the

@@ -386,6 +386,7 @@ struct PoolJob {
     int nchunks = 0;
     int worker_nice = 0; // immutable per owner's dispatch
     int max_concurrent = 1;  // task-level concurrency cap (pool mutex)
+    int worker_budget = 0;   // immutable after admission, excludes a claiming owner
     int in_flight = 0;       // chunks currently executing across owner + workers (pool mutex)
     int next = 0;            // next unclaimed chunk (pool mutex)
     int finished = 0;        // chunks that ran or were skipped (job mutex)
@@ -396,8 +397,9 @@ struct PoolJob {
 
 class ParallelPool {
 public:
-    // nullptr when no worker thread could be created (single core, or thread
-    // limits); the caller then uses the per-call dispatcher.
+    // Allocate only the small pool coordinator on first use. Individual
+    // threads are created by a real dispatch, never by a diagnostic query.
+    // Single-core or unsafe pool birth falls back to per-call dispatch.
     static ParallelPool* instance() {
         static std::atomic<ParallelPool*> pool{nullptr};
         static std::mutex creation;
@@ -414,16 +416,44 @@ public:
         return p;
     }
 
-    int workers() const { return static_cast<int>(threads_.size()); }
+    int workers() const { return worker_count_.load(std::memory_order_acquire); }
 
-    // Enqueue `job` and, when `owner_claims` is set, atomically reserve chunk 0
-    // for the owner before waking at most the remaining concurrency budget of
-    // background workers. Returns the owner's first chunk index, or -1.
-    int submit(PoolJob* job, bool owner_claims) {
-        int owner_chunk = -1;
+    // Grow only to actual outstanding dispatch demand, including concurrent
+    // independent owners, within the same old physical capacity. A demoted
+    // owner or developer-pinned caller must never birth persistent workers
+    // that inherit an unrestorable priority/affinity. If the existing pool
+    // cannot supply this new owner's demand, use its normal short-lived
+    // dispatcher instead. The workers' arithmetic/splits stay unchanged.
+    bool submit(PoolJob* job, bool owner_claims, int& owner_chunk) {
+        owner_chunk = -1;
         int wake = 0;
+        int started = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            job->worker_budget = std::min(capacity_, std::max(0, job->max_concurrent - (owner_claims ? 1 : 0)));
+            int demand = job->worker_budget;
+            for(const auto* active:jobs_)
+                if (!active->stop)
+                    demand = std::min(capacity_, demand + active->worker_budget);
+            if(static_cast<int>(threads_.size())<demand){
+                bool safe_birth=!big_cores_enabled();
+#if defined(__linux__)
+                safe_birth=safe_birth&&suitable_pool_birth_priority();
+#endif
+                if(safe_birth){
+                    while(static_cast<int>(threads_.size())<demand){
+                        const int index=static_cast<int>(threads_.size());
+                        try{
+                            threads_.emplace_back([this,index](){worker_main(index);});
+                            worker_count_.store(static_cast<int>(threads_.size()),std::memory_order_release);
+                        }catch(...){break;}
+                    }
+                }else if(static_cast<int>(threads_.size())<std::min(capacity_,job->worker_budget)){
+                    return false;
+                }
+            }
+            started=static_cast<int>(threads_.size());
+            if(started==0)return false;
             jobs_.push_back(job);
             if (owner_claims && !job->stop && job->next < job->nchunks &&
                 job->in_flight < job->max_concurrent) {
@@ -434,12 +464,12 @@ public:
             const int rem_slots = job->max_concurrent - job->in_flight;
             wake = std::max(0, std::min(rem_chunks, rem_slots));
         }
-        if (wake >= static_cast<int>(threads_.size())) {
+        if (wake >= started) {
             cv_.notify_all();
         } else {
             for (int i = 0; i < wake; ++i) cv_.notify_one();
         }
-        return owner_chunk;
+        return true;
     }
 
     // Claim one chunk of `job` for the calling thread while staying within
@@ -507,19 +537,7 @@ private:
         int n = hw == 0 ? 0 : static_cast<int>(hw) - 1;
         if (n > 63) n = 63;
         if (n <= 0) return nullptr;
-        auto* pool = new ParallelPool();
-        for (int t = 0; t < n; ++t) {
-            try {
-                pool->threads_.emplace_back([pool, t]() { pool->worker_main(t); });
-            } catch (...) {
-                break;  // keep whatever was created; zero means "unavailable"
-            }
-        }
-        if (pool->threads_.empty()) {
-            delete pool;
-            return nullptr;
-        }
-        return pool;
+        return new ParallelPool(n);
     }
 
     void worker_main(int index) {
@@ -557,6 +575,9 @@ private:
         }
     }
 
+    explicit ParallelPool(int capacity):capacity_(capacity){}
+    const int capacity_;
+    std::atomic<int> worker_count_{0};
     std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<PoolJob*> jobs_;
@@ -619,7 +640,8 @@ bool pool_run(int nchunks, int max_concurrent, PoolTask task, bool owner_claims,
     job.nchunks = nchunks;
     job.worker_nice = parallel_worker_nice();
     job.max_concurrent = std::max(1, std::min(max_concurrent, nchunks));
-    int index = pool->submit(&job, owner_claims);
+    int index = -1;
+    if (!pool->submit(&job, owner_claims, index)) return false;
 
     bool stopped = false;
     if (owner_claims) {
