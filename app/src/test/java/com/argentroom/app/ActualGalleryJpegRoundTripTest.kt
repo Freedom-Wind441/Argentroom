@@ -297,6 +297,54 @@ class ActualGalleryJpegRoundTripTest {
         }finally{file.delete()}
     }
 
+    @Test fun openEditorCannotFollowAReplacementBeforeZoomOrExport()=runBlocking{
+        val folder=System.getenv("ARGENTROOM_JPEG_SOURCE_CONTRACT")
+        assumeTrue("real licensed fixture not requested",folder!=null)
+        val ctx=RuntimeEnvironment.getApplication()
+        val bytes=File(checkNotNull(folder),"indoor-0006.jpg").readBytes()
+        val updated=bytes.clone().apply{this[831053]=(this[831053].toInt() xor 4).toByte()}
+        val expected=sha(ByteBuffer.wrap(bytes)) to bytes.size.toLong()
+        val newer=sha(ByteBuffer.wrap(updated)) to updated.size.toLong()
+        assertNotEquals(expected,newer)
+        val file=File.createTempFile("editor-live-source",".jpg",ctx.cacheDir)
+        val uri=Uri.parse("content://editor-live-source/photo")
+        try{
+            file.writeBytes(bytes);val stamp=file.lastModified()
+            attach(ctx,"editor-live-source",Original(file))
+            val streams=AtomicInteger()
+            shadowOf(ctx.contentResolver).registerInputStreamSupplier(uri){streams.incrementAndGet();file.inputStream()}
+            val r=request(ctx,uri,ParamsState(),SourceRotation.NONE)
+            val gate=EditorSourceRevisionGate()
+            val binding=checkNotNull(gate.begin(uri.toString(),SourceKind.PHOTO))
+            val fit=decodeSourceRequestDiskCached(r,cacheRequest(r,768),768,Dispatchers.Default,binding)
+            val first=fit.image.use{it.acquireDataLease().use{lease->sha(lease.data)}}
+            assertEquals(expected,gate.expected(uri.toString(),SourceKind.PHOTO))
+            // A later export must not apply the visible edit to the modified source.
+            file.writeBytes(updated);assertTrue(file.setLastModified(stamp))
+            assertEquals(newer,SourceDigests.of(ctx,uri))
+            assertThrows(ExportSourceChangedException::class.java){
+                requireSameExportSource(checkNotNull(gate.expected(uri.toString(),SourceKind.PHOTO)),SourceDigests.of(ctx,uri))
+            }
+            // A new zoom / decode (including a non-disk-cache-eligible target) must also refuse
+            // before any platform codec or cached old proxy is requested.
+            streams.set(0)
+            val blocked=runCatching{
+                decodeSourceRequestDiskCached(r,cacheRequest(r,4096),4096,Dispatchers.Default,binding)
+            }
+            blocked.getOrNull()?.image?.close()
+            assertTrue(blocked.exceptionOrNull() is ExportSourceChangedException)
+            assertEquals(1,streams.get())
+            assertEquals(expected,gate.expected(uri.toString(),SourceKind.PHOTO))
+            // Explicit reopen starts a different source generation, never alters the source file.
+            gate.retire()
+            val fresh=checkNotNull(gate.begin(uri.toString(),SourceKind.PHOTO))
+            val reopened=decodeSourceRequestDiskCached(r,cacheRequest(r,768),768,Dispatchers.Default,fresh)
+            reopened.image.use{im->assertNotEquals(first,im.acquireDataLease().use{sha(it.data)})}
+            assertEquals(newer,gate.expected(uri.toString(),SourceKind.PHOTO))
+            assertEquals(newer.first,sha(file))
+        }finally{file.delete()}
+    }
+
     @Test fun absentDescriptorEvidenceCannotAuthorizePersistentReuse()=runBlocking{
         val folder=System.getenv("ARGENTROOM_JPEG_SOURCE_CONTRACT")
         assumeTrue("real licensed fixture not requested",folder!=null)

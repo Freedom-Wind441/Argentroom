@@ -47,10 +47,20 @@ internal object ProxyDiskCache {
     /** Cache key for [request] on [uri], or null when this decode must not be cached. */
     fun keyFor(ctx: Context, uri: Uri, request: DecodedSourceCache.Request,
                isCancelled:()->Boolean={false}): String? {
-        if (request.authorizationRequired || request.maxEdge > MAX_EDGE_PX) return null
-        val (sha,bytes)=SourceDigests.of(ctx,uri,isCancelled)?:return null
-        val app = appBuildIdentity(ctx) ?: return null
-        return cacheKey(request, "bytes=$bytes;sha256=$sha", app)
+        if (!eligible(request)) return null
+        return keyForConfirmed(ctx,request,SourceDigests.of(ctx,uri,isCancelled))
+    }
+
+    internal fun eligible(request:DecodedSourceCache.Request):Boolean =
+        !request.authorizationRequired && request.maxEdge <= MAX_EDGE_PX
+
+    /** Reuse a full digest already obtained by a live source-revision check. */
+    internal fun keyForConfirmed(ctx:Context,request:DecodedSourceCache.Request,
+                                 digest:Pair<String,Long>?):String? {
+        if (!eligible(request)) return null
+        val (sha,bytes)=digest?:return null
+        val app=appBuildIdentity(ctx)?:return null
+        return cacheKey(request,"bytes=$bytes;sha256=$sha",app)
     }
 
     fun read(ctx: Context, key: String): Hit? {

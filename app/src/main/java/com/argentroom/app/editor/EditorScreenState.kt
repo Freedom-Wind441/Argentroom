@@ -14,6 +14,7 @@ import com.argentroom.app.*
 import com.argentroom.app.diagnostics.*
 import com.argentroom.app.library.*
 import com.argentroom.app.render.*
+import com.argentroom.app.source.EditorSourceRevisionGate
 import android.graphics.Bitmap
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -38,6 +39,7 @@ internal class EditorScreenState {
     // that the same buffer can be re-fed to the engine without a defensive copy.
     // EXPORT does NOT use this cache — it always decodes fresh at EXPORT_MAX_EDGE_PX.
     val sourceCache = DecodedSourceCache()
+    val sourceRevision=EditorSourceRevisionGate()
     val creativePreviewBasis=CreativePreviewBasis()
 
     // Retained-result grade cache: grade-only edits (saturation/vibrance/gamut/
@@ -147,6 +149,7 @@ internal class EditorScreenState {
     /** Retire every source-derived resource before committing a different source identity. */
     fun retireSourceResources(zoom: EditorZoomController) {
         metadataEpoch.longValue++
+        sourceRevision.retire()
         grayPointGate.invalidate()
         publicationGate.invalidate()
         sourceCache.invalidate()
@@ -177,6 +180,7 @@ internal class EditorScreenState {
 
     /** Releases the caches and the GPU proxy lease when the editor leaves composition. */
     fun release() {
+        sourceRevision.retire()
         grayPointGate.invalidate()
         gpuProxyLeaseState.value?.close()
         gradeCache.close()

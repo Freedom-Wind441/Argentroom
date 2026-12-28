@@ -61,6 +61,7 @@ internal fun startEditorExport(
     legacyStoragePermission: ManagedActivityResultLauncher<String, Boolean>,
     mediaLocationPermissionMissing: () -> Boolean,
     currentSourceDecodeRequest: () -> SourceDecodeRequest,
+    readExpectedSourceRevision:()->Pair<String,Long>?,
     checkpointEditorSession: () -> Boolean,
     onSettingsAction: (SettingsAction) -> Unit,
     setStatus: (String) -> Unit,
@@ -212,6 +213,9 @@ internal fun startEditorExport(
         val exportSourceUri = sourceUri
         // Preview sampling is never part of a saved or pre-rendered export.
         val exportDecodeRequest = currentSourceDecodeRequest().copy(rawAreaPreview = false)
+        // Freeze the byte identity actually confirmed by this editor, not whatever
+        // happens to be present at that URI when the process worker starts.
+        val expectedSourceRevision=readExpectedSourceRevision()
         // Freeze one immutable VERSION of the camera recipe at export
         // admission. Preserve the actual selected paper/frame and manual
         // rotation without mutating the live editor recipe.
@@ -291,12 +295,13 @@ internal fun startEditorExport(
                     // grade and encode. Scene-linear TIFF bypasses the engine
                     // on a separate path and is not cached.
                     if (exportDecodeRequest.uri != exportSourceUri) throw ExportSourceChangedException()
-                    val sourceDigest = if (exportFmt == ExportFormat.SCENE_LINEAR_TIFF) null
+                    val sourceDigest = if (exportFmt == ExportFormat.SCENE_LINEAR_TIFF && expectedSourceRevision==null) null
                     else exportSourceUri?.let { uri ->
                         withContext(dispatchers.io) {
                             SourceDigests.of(exportContext, uri, isCancelled)
                         }
                     }
+                    if(expectedSourceRevision!=null)requireSameExportSource(expectedSourceRevision,sourceDigest)
                     // Do not try another photo or write under an earlier identity
                     // when a grant disappears or the provider changes mid-read.
                     fun recheckSource() {
@@ -305,7 +310,7 @@ internal fun startEditorExport(
                         trace.enter(Step.IDENTITY)
                         requireSameExportSource(expected, SourceDigests.of(exportContext, uri, isCancelled))
                     }
-                    val exportSource = sourceDigest?.let { (sha, bytes) ->
+                    val exportSource = sourceDigest?.takeUnless{exportFmt==ExportFormat.SCENE_LINEAR_TIFF}?.let { (sha, bytes) ->
                         ExportCacheKey.Source(sha, bytes, EXPORT_MAX_EDGE_PX, exportDecodeIdentity)
                     }
                     val exportContract = ExportCaches.contractVersionOf(exportContext)
@@ -430,6 +435,7 @@ internal fun startEditorExport(
                         trace.enter(Step.ENCODE_PUBLISH)
                         val tEnc0 = trace.elapsedMs()
                         try {
+                            withContext(dispatchers.io){recheckSource()}
                             publish {
                                 saveLinearInputAsTiff32f(
                                     exportContext,

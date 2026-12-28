@@ -441,6 +441,12 @@ internal suspend fun CoroutineScope.runFinalPreviewPass(
                 requireSourceAuthorization()
                 renderErr = ctx.getString(R.string.editor_render_error_auth_required)
                 status = ctx.getString(R.string.editor_status_source_expired)
+            } else if(it is com.argentroom.app.export.ExportSourceChangedException){
+                // Keep the last confirmed photo, if any; retiring here would
+                // silently let a different revision become this editor's source.
+                val message=ctx.getString(R.string.editor_msg_source_revision_changed)
+                renderErr=message
+                status=message
             } else {
                 renderErr = it.message?.take(60)
                 status = ctx.getString(R.string.editor_status_preview_error, it.message)

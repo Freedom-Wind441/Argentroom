@@ -12,6 +12,7 @@ import com.argentroom.app.*
 import com.argentroom.app.diagnostics.*
 import com.argentroom.app.editor.*
 import com.argentroom.app.export.ExportSourceChangedException
+import com.argentroom.app.export.SourceDigests
 import com.argentroom.app.look.*
 import com.argentroom.app.render.*
 import android.content.Context
@@ -111,6 +112,7 @@ internal data class CachedSourceDecodeRequest(
     val ticket: DecodedSourceCache.Ticket,
     val neutralBase: NeutralProxyRequest? = null,
     val neutralReferenceCrop:NeutralReferenceCrop?=null,
+    val revision:EditorSourceRevisionGate.Binding?=null,
 )
 internal data class NeutralProxyRequest(val decode:SourceDecodeRequest,val ticket:DecodedSourceCache.Ticket)
 
@@ -373,6 +375,7 @@ internal suspend fun decodeSourceRequestDiskCached(
     cacheRequest: DecodedSourceCache.Request,
     maxEdge: Int,
     io: CoroutineDispatcher,
+    revision:EditorSourceRevisionGate.Binding?=null,
 ): SourceDecodeResult {
     val uri = request.uri
     if (uri == null || request.kind == SourceKind.DEMO) return decodeSourceRequest(request, maxEdge, io)
@@ -385,15 +388,22 @@ internal suspend fun decodeSourceRequestDiskCached(
     ) {
         val job=currentCoroutineContext()[Job]
         val isCancelled={job?.isActive==false}
-        fun identity()=ProxyDiskCache.keyFor(ctx,uri,cacheRequest,isCancelled)
-        val key = identity()
+        val probe=revision!=null||ProxyDiskCache.eligible(cacheRequest)
+        fun identity()=if(probe)SourceDigests.of(ctx,uri,isCancelled)else null
+        val source=identity()
+        revision?.checkBefore(source)
+        val key=ProxyDiskCache.keyForConfirmed(ctx,cacheRequest,source)
+        fun confirm(){
+            if(source!=null&&identity()!=source)throw ExportSourceChangedException()
+            revision?.confirm(source)
+        }
         val startNs = System.nanoTime()
         val hit = key?.let { ProxyDiskCache.read(ctx, it) }
         if (hit != null) {
             // A source replaced while a proxy is read must not publish the
             // old photo. Cancellation or failure disposes the owned buffer.
             disposeOnFailure(hit,{it.image.close()}){
-                if(identity()!=key)throw ExportSourceChangedException()
+                confirm()
                 Diag.i(
                     "proxy disk cache hit ${hit.image.width}x${hit.image.height} " +
                         "ms=${(System.nanoTime() - startNs) / 1_000_000L}",
@@ -408,7 +418,7 @@ internal suspend fun decodeSourceRequestDiskCached(
                 // normally but never persisted. A previously confirmed source
                 // that changes or disappears during decode must not publish
                 // under either the old URI recipe or its content hash.
-                if(key!=null&&identity()!=key)throw ExportSourceChangedException()
+                confirm()
                 // Never persist memory-degraded RAW or a transient refusal
                 // of a genuine gain plane under the requested full key.
                 if (key != null && !decoded.memoryDegraded &&

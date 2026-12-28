@@ -37,6 +37,7 @@ internal class EditorSourceLoader(
     private val sourceKindState: State<SourceKind>,
     private val rotationState: State<SourceRotation>,
     private val sourceCache: DecodedSourceCache,
+    private val sourceRevision:EditorSourceRevisionGate,
     private val creativePreviewBasis:CreativePreviewBasis,
     private val zoomSourceCache: DecodedSourceCache,
     private val previewDecodeFlight: SingleFlight<Unit>,
@@ -122,7 +123,8 @@ internal class EditorSourceLoader(
             // Frozen same-generation geometry for an optional exact SDR
             // reference when retaining a second FP32 proxy is not viable.
             val referenceCrop=if(cache===sourceCache)NeutralReferenceCrop(state.crop,state.cropCenter,state.cropSize)else null
-            CachedSourceDecodeRequest(decode,ticket,neutral,referenceCrop)
+            val revision=sourceRevision.begin(decode.uri?.toString(),decode.kind)
+            CachedSourceDecodeRequest(decode,ticket,neutral,referenceCrop,revision)
         }
 
     private suspend fun loadSourceCached(
@@ -148,7 +150,7 @@ internal class EditorSourceLoader(
                 if(request!=null){
                     val base=try{
                         creativePreviewBasis.acquire(request,scope,decode={basis->
-                            decodeSourceRequestDiskCached(basis.decode,basis.ticket.request,maxEdge,dispatchers.io)
+                            decodeSourceRequestDiskCached(basis.decode,basis.ticket.request,maxEdge,dispatchers.io,snapshot.revision)
                         },onPlatformFallback={
                             withContext(dispatchers.mainImmediate){
                                 // Same neutral source despite a superseded
@@ -191,7 +193,7 @@ internal class EditorSourceLoader(
                     val neutralKey=ticket.request.copy(creativeTemp=0f,creativeTint=0f,filmBalance="")
                     val prepared=withOwnedContext(dispatchers.default,DeepCreativeInput::close){
                         val cc=currentCoroutineContext()
-                        val input=decodeSourceRequestDiskCached(neutralDecode,neutralKey,maxEdge,dispatchers.io)
+                        val input=decodeSourceRequestDiskCached(neutralDecode,neutralKey,maxEdge,dispatchers.io,snapshot.revision)
                         prepareDeepCreativeInput(input,snapshot.decode,crop,{cc.ensureActive()},{cc[Job]?.isActive==false})
                     }
                     val accepted=cache.publish(ticket,prepared.decoded.image,neutralDisplay=prepared.reference,
@@ -208,6 +210,7 @@ internal class EditorSourceLoader(
                     ticket.request,
                     maxEdge,
                     dispatchers.io,
+                    snapshot.revision,
                 )
                 // publish() consumes the image even when this ticket became stale. An old
                 // detached decode therefore cannot evict the newest source generation.

@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/proxy-identity-app-proof']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/proxy-identity-app-proof', 'research/editor-live-source-revision']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,9 +12,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/proxy-identity-app-proof')
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision')
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.ref == 'refs/heads/research/proxy-identity-app-proof' && 50 || 30 }}
+    timeout-minutes: ${{ (github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision') && 50 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -75,7 +75,7 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/heads/research/proxy-identity-app-proof ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/research/proxy-identity-app-proof || "$GITHUB_REF" == refs/heads/research/editor-live-source-revision ]]; then
             export ARGENTROOM_JPEG_SOURCE_CONTRACT="$RUNNER_TEMP/argentroom-gallery-jpeg"
             mkdir -p "$ARGENTROOM_JPEG_SOURCE_CONTRACT"
             proof="$GITHUB_WORKSPACE/app/build/reports/jpeg-source-contract"
@@ -93,8 +93,14 @@ jobs:
             export ARGENTROOM_JPEG_HOST_ENGINE_ASSETS="$GITHUB_WORKSPACE/engine/spektra-core/src/main/assets/spektra"
             export ARGENTROOM_JPEG_SOURCE_EVIDENCE="$proof/gallery-roundtrip.log"
             export LD_LIBRARY_PATH="$host${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-            ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
-              --tests '*ActualGalleryJpegRoundTripTest' --stacktrace
+            if [[ "$GITHUB_REF" == refs/heads/research/editor-live-source-revision ]]; then
+              ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+                --tests '*ActualGalleryJpegRoundTripTest' --tests '*EditorSourceRevisionGateTest' \
+                --tests '*EditorColdSaveReadinessUiTest' --tests '*EditorSaveEntryUiTest' --stacktrace
+            else
+              ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+                --tests '*ActualGalleryJpegRoundTripTest' --stacktrace
+            fi
           elif [[ "$GITHUB_REF" == refs/heads/research/android-camera-quality-refresh ]]; then
             ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
               --tests '*CameraRawRegressionTest' --tests '*SpCameraCaptureResultTest' \
