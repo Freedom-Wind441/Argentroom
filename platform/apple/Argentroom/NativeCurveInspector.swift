@@ -93,6 +93,12 @@ struct NativeCurveInspector:View {
                 Picker("曲线通道",selection:$channel){
                     ForEach(NativeCurveChannel.allCases){ch in Text(ch.title).tag(ch)}
                 }.pickerStyle(.menu).accessibilityIdentifier("native-curve-channel")
+                // Reset belongs beside the channel it affects, not below
+                // every graph/point/slider. Keep one stable accessible target.
+                Button("重置当前通道"){
+                    studio.updateToneCurve{$0.set([],for:channel)};selected=0
+                }.font(.caption).buttonStyle(.bordered)
+                 .accessibilityIdentifier("reset-native-curve-channel")
                 plot
                 ScrollView(.horizontal,showsIndicators:false){
                     HStack(spacing:6){
@@ -114,10 +120,7 @@ struct NativeCurveInspector:View {
                     Spacer()
                     Button("移除点",action:removePoint).disabled(raw.isEmpty||points.count<=2||index==0||index==points.count-1)
                 }.buttonStyle(.bordered).font(.caption)
-                Button("重置当前通道"){
-                    studio.updateToneCurve{$0.set([],for:channel)};selected=0
-                }.font(.caption).buttonStyle(.bordered)
-                 .accessibilityIdentifier("native-curve-reset-channel")
+
                 if !curve.active && curve.hasSettings {
                     Text("当前曲线休眠。所有数值与节点仍保存在配方中。")
                         .font(.caption).foregroundStyle(.secondary)

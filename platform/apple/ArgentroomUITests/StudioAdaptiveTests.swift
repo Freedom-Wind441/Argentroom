@@ -568,7 +568,9 @@ final class StudioAdaptiveTests:XCTestCase {
         let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         proof.name="iPhone-native-scan-curve-points";proof.lifetime = .keepAlways;add(proof)
         let reset=app.buttons["reset-native-curve-channel"].firstMatch
-        XCTAssertTrue(revealInspector(app,reset))
+        // Reset now sits beside its channel menu above the graph; exercise
+        // the visible real control, rather than a hidden/test-only element.
+        XCTAssertTrue(revealInspector(app,reset,towardTop:true))
         XCTAssertTrue(reset.isHittable);reset.tap()
         XCTAssertFalse(third.exists)
         XCTAssertTrue(revealInspector(app,enabled,towardTop:true))
@@ -639,6 +641,16 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertTrue(app.buttons["mobile-develop-composition"].waitForExistence(timeout:10))
         XCTAssertTrue(app.buttons["mobile-develop-composition"].isSelected)
         XCTAssertTrue(revealInspector(app,crop));XCTAssertEqual(crop.value as? String,"1")
+        let photo=app.images["实际光谱显影预览"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout:10));XCTAssertGreaterThan(photo.frame.height,100,
+            "Large type in landscape must keep a real photo viewport, not a thumbnail strip")
+        let scroll=app.scrollViews["mobile-develop-scroll"].firstMatch
+        XCTAssertTrue(scroll.exists)
+        XCTAssertGreaterThan(scroll.frame.height,170,"Inspector must offer more actual scroll height than the old 137.7pt failure")
+        let details=app.buttons["landscape-source-status"].firstMatch
+        XCTAssertTrue(details.isHittable);details.tap()
+        XCTAssertTrue(app.navigationBars["显影与原片信息"].waitForExistence(timeout:8))
+        app.buttons["完成"].tap();XCTAssertTrue(revealInspector(app,crop));XCTAssertEqual(crop.value as? String,"1")
         let land=XCTAttachment(screenshot:XCUIScreen.main.screenshot());land.name="iPhone-large-type-landscape-composition";land.lifetime = .keepAlways;add(land)
         XCUIDevice.shared.orientation = .portrait
     }

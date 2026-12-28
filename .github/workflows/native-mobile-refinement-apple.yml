@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Native studio reachable mobile inspector, curves, development and unsigned Apple archive
+name: Native studio actual compact-landscape and curve-control repair
 on:
   push:
-    branches: ['research/native-mobile-refinement']
+    branches: ['research/apple-inspector-repair']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   archive:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/native-mobile-refinement'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-inspector-repair'
     runs-on: macos-26
     timeout-minutes: 110
     steps:
@@ -55,7 +55,7 @@ jobs:
           SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
           test -n "$SIM_APP"
           python3 verify-bundle.py "$SIM_APP"
-      - name: Actual new curves and process clock tests and previously failing iPhone interactions
+      - name: Actual curve reset, navigation/rotation contracts and pure window sizing
         timeout-minutes: 40
         run: |
           set -euo pipefail
@@ -64,13 +64,7 @@ jobs:
           xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
             -resultBundlePath build/CameraArchiveTests.xcresult -parallel-testing-enabled NO \
-            -only-testing:ArgentroomTests/CameraProjectTransferTests/testActualNativeToneCurveDerivativesAndNativeRender \
-            -only-testing:ArgentroomTests/CameraProjectTransferTests/testActualNativeDiscreteDevelopmentDerivatives \
-            -only-testing:ArgentroomTests/StudioLookStoreTests/testDiscreteProcessAndDormantCurvesRemainACompleteLook \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhonePrintHighlightExpansionControlsActualPaperRoute \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneNativeOutputProcessesHaveDistinctControls \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneCreativeColorPanelKeepsIndependentNeutralReset \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneCreativeWhiteBalanceDormantOnLegacySDRSample \
+            -only-testing:ArgentroomTests/StudioLayoutTests \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneNativeRotationControlRetainsCrop \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneScanCurveChannelAndDormantControls \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneDiscreteDevelopmentAndDormancy \
@@ -90,9 +84,25 @@ jobs:
             -resultBundlePath build/SmallPhoneTests.xcresult -parallel-testing-enabled NO \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneExpandedInspectorAccessibilityAndOrientation \
             CODE_SIGNING_ALLOWED=NO | tee build/small-iphone-test.log
+      - name: Save phone evidence and shut down phone simulators before iPad
+        if: ${{ !cancelled() && steps.simulator_build.outcome == 'success' }}
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          for prefix in camera small-iphone; do
+            if test -s "build/$prefix-device.txt"; then
+              DEVICE="$(cat "build/$prefix-device.txt")"
+              xcrun simctl io "$DEVICE" screenshot "build/$prefix-last-visible.png" || true
+              xcrun simctl shutdown "$DEVICE" || true
+            fi
+          done
+          # The prior iPad step never started tests with two booted phones.
+          # Free their actual simulator resources before starting the tablet.
+          xcrun simctl list devices booted | tee build/pre-ipad-booted.txt
       - name: Actual iPad portrait landscape and resizable native inspector
         if: ${{ !cancelled() && steps.simulator_build.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           cd platform/apple
@@ -157,6 +167,7 @@ jobs:
             platform/apple/build/SmallPhoneTests.xcresult/
             platform/apple/build/small-iphone-*
             platform/apple/build/devices.json
+            platform/apple/build/pre-ipad-booted.txt
             platform/apple/build/contact-ipad-*.log
             platform/apple/build/contact-ipad-*.txt
             platform/apple/build/contact-ipad-*.png
