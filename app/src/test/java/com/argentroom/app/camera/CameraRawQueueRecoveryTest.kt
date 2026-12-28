@@ -37,12 +37,31 @@ class CameraRawQueueRecoveryTest {
     private val media=NoPublicMedia()
     private val ownedCaptures=ArrayList<SpCameraCaptureFiles>()
     private fun capture(at:Long)=SpCameraStorage.newCapture(app,at).also{ownedCaptures.add(it)}
+    // Robolectric explicitly shares a production process singleton between
+    // tests. Preserve and restore its process-local state only in this test
+    // fixture; production has no reset, and the recovery assertions run
+    // against the real singleton, queue and ContentResolver.
+    @Suppress("UNCHECKED_CAST")
+    private fun sessionRoll()=SpCameraDevelop::class.java.getDeclaredField("mutable").apply{isAccessible=true}
+        .get(SpCameraDevelop) as kotlinx.coroutines.flow.MutableStateFlow<List<SpCameraShot>>
+    private fun priorRecoveryFlag()=SpCameraDevelop::class.java.getDeclaredField("recoveryStarted").apply{isAccessible=true}
+        .get(SpCameraDevelop) as java.util.concurrent.atomic.AtomicBoolean
+    private lateinit var initialRoll:List<SpCameraShot>
+    private var initialRecovered=false
     @After fun removeOnlyOwnedFixtures(){
-        for(c in ownedCaptures){
-            c.original(true).delete();c.original(false).delete()
-            SpCaptureShotExif.portableFile(SpCameraStorage.directory(app),c.original(true)).delete()
-            c.discard()
-            c.discardUncapturedShutter()
+        try {
+            for(c in ownedCaptures){
+                c.original(true).delete();c.original(false).delete()
+                SpCaptureShotExif.portableFile(SpCameraStorage.directory(app),c.original(true)).delete()
+                c.discard()
+                c.discardUncapturedShutter()
+                assertFalse(c.original(true).exists());assertFalse(c.original(false).exists())
+                assertFalse(c.dng.exists());assertFalse(c.jpeg.exists())
+                assertNull(c.readQueued());assertNull(c.readInterrupted())
+            }
+        }finally {
+            sessionRoll().value=initialRoll
+            priorRecoveryFlag().set(initialRecovered)
         }
     }
     private val fixture:File get() {
@@ -55,6 +74,8 @@ class CameraRawQueueRecoveryTest {
         return file
     }
     @Before fun providers(){
+        initialRoll=sessionRoll().value
+        initialRecovered=priorRecoveryFlag().get()
         bindCameraTestProviders(app)
         media.attachInfo(app,ProviderInfo().also{
             it.authority="media";it.name=media.javaClass.name;it.packageName=app.packageName;it.exported=true
