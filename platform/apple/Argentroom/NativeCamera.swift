@@ -15,6 +15,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     private let queue=DispatchQueue(label:"argentroom.apple.camera",qos:.userInitiated)
     @Published private(set) var ready=false
     @Published private(set) var status="正在准备相机"
+    @Published private(set) var canRetry=false
     @Published private(set) var lenses:[CameraLens]=[]
     @Published private(set) var activeLens=""
     @Published private(set) var previewDevice:AVCaptureDevice?
@@ -43,6 +44,94 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     private var pendingMaximum:CameraPhotoSize?
     private var pendingExposureTarget:Float?
     private var exposureToken:UUID?
+    // Serial queue only. Notification delivery can race a dismissal or a
+    // new permission callback, so every event re-reads the actual session.
+    private var observerTokens:[NSObjectProtocol]=[]
+    private var activationGeneration=0
+    private var interruptionMessage:String?
+    private var runtimeFailure:String?
+    private var automaticResetUsed=false
+    private var resetRecoveryPending=false
+    private var gate:CameraSessionGate{
+        CameraSessionGate(wanted:wanted,running:session.isRunning,interrupted:session.isInterrupted,
+            capturePending:pendingID != nil,exposurePending:exposureToken != nil,runtimeFailure:runtimeFailure != nil)
+    }
+    override init(){
+        super.init()
+        let center=NotificationCenter.default
+        observerTokens.append(center.addObserver(forName:AVCaptureSession.wasInterruptedNotification,object:session,queue:nil){[weak self] note in
+            let code=(note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+            self?.queue.async{[weak self] in
+                guard let self,self.wanted else{return}
+                if self.session.isInterrupted{
+                    let reason=code.flatMap{AVCaptureSession.InterruptionReason(rawValue:$0)}
+                    switch reason{
+                    case .some(.videoDeviceNotAvailableWithMultipleForegroundApps):
+                        self.interruptionMessage="多窗口时系统暂不允许使用相机；恢复后可继续拍摄"
+                    case .some(.videoDeviceNotAvailableInBackground):
+                        self.interruptionMessage="相机在后台已暂停"
+                    case .some(.videoDeviceInUseByAnotherClient):
+                        self.interruptionMessage="相机正被其他应用占用"
+                    case .some(.videoDeviceNotAvailableDueToSystemPressure):
+                        self.interruptionMessage="系统压力过高，相机已暂停"
+                    default:self.interruptionMessage="系统已暂时中断相机"
+                    }
+                }
+                self.publishReady()
+            }
+        })
+        observerTokens.append(center.addObserver(forName:AVCaptureSession.interruptionEndedNotification,object:session,queue:nil){[weak self] _ in
+            self?.queue.async{[weak self] in
+                guard let self,self.wanted else{return}
+                if !self.session.isInterrupted{self.interruptionMessage=nil}
+                self.startIfAllowed()
+                self.publishReady()
+            }
+        })
+        for name in [AVCaptureSession.didStartRunningNotification,AVCaptureSession.didStopRunningNotification]{
+            observerTokens.append(center.addObserver(forName:name,object:session,queue:nil){[weak self] _ in
+                self?.queue.async{[weak self] in
+                    guard let self,self.wanted else{return}
+                    if self.resetRecoveryPending{self.startIfAllowed()}
+                    self.publishReady()
+                }
+            })
+        }
+        observerTokens.append(center.addObserver(forName:AVCaptureSession.runtimeErrorNotification,object:session,queue:nil){[weak self] note in
+            let error=note.userInfo?[AVCaptureSessionErrorKey] as? AVError
+            let reset=error?.code == .mediaServicesWereReset
+            let message=error?.localizedDescription ?? "相机会话发生系统错误"
+            self?.queue.async{[weak self] in
+                guard let self,self.wanted else{return}
+                // Only the documented media-services reset gets one automatic
+                // restart. A genuine failure remains disabled until explicit
+                // retry. Never clear an in-flight shutter or drop its bytes.
+                if reset && !self.automaticResetUsed{
+                    self.automaticResetUsed=true;self.runtimeFailure=nil;self.resetRecoveryPending=true
+                    self.startIfAllowed()
+                }else{self.resetRecoveryPending=false;self.runtimeFailure=message}
+                self.publishReady()
+            }
+        })
+    }
+    deinit{for token in observerTokens{NotificationCenter.default.removeObserver(token)}}
+    private func startIfAllowed(){
+        guard input != nil,gate.mayStart,AVCaptureDevice.authorizationStatus(for:.video) == .authorized else{return}
+        resetRecoveryPending=false
+        // Only the OS-advertised capability, not an assumed iPad entitlement.
+        // The user has deliberately opened this camera sheet. Backgrounding
+        // still stops the session and no hidden capture occurs.
+        if session.isMultitaskingCameraAccessSupported{session.isMultitaskingCameraAccessEnabled=true}
+        session.startRunning()
+    }
+    func retry(){
+        queue.async{[weak self] in
+            guard let self,self.input != nil,self.gate.mayRetry else{return}
+            if self.session.isRunning{self.session.stopRunning()}
+            self.runtimeFailure=nil;self.automaticResetUsed=false;self.resetRecoveryPending=false
+            self.startIfAllowed();self.publishReady()
+        }
+    }
     private func currentSizes()->[CameraPhotoSize]{
         let advertised=input?.device.activeFormat.supportedMaxPhotoDimensions.map{CameraPhotoSize(width:$0.width,height:$0.height)} ?? []
         let max=output.maxPhotoDimensions
@@ -74,7 +163,8 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     private func publishReady(_ message:String?=nil){
         let camera=input?.device
-        let running=wanted && session.isRunning && pendingID==nil && exposureToken==nil
+        let availability=gate
+        let running=availability.operable
         let supported=running && bayerFormat != nil
         if running,let camera,!output.isAppleProRAWEnabled{
             bayerSupportedByLens[camera.uniqueID]=supported
@@ -82,10 +172,13 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         let selectableBayer=running && (supported || (camera.flatMap{bayerSupportedByLens[$0.uniqueID]} ?? false))
         let proSupported=running && output.isAppleProRAWSupported
         let chosen:CameraSource
-        switch preferredSource {
-        case .appleProRAW:chosen=proRAWFormat != nil ? .appleProRAW:(supported ? .bayerRAW:.jpeg)
-        case .bayerRAW:chosen=supported ? .bayerRAW:.jpeg
-        case .jpeg:chosen = .jpeg
+        if !running{chosen=activeCaptureSource}
+        else{
+            switch preferredSource {
+            case .appleProRAW:chosen=proRAWFormat != nil ? .appleProRAW:(supported ? .bayerRAW:.jpeg)
+            case .bayerRAW:chosen=supported ? .bayerRAW:.jpeg
+            case .jpeg:chosen = .jpeg
+            }
         }
         let description:String
         switch chosen{
@@ -102,39 +195,52 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         if let preferredMaximum,!sizes.contains(preferredMaximum),running{self.preferredMaximum=nil}
         let requested=preferredMaximum
         let exposure=running ? camera.flatMap{currentExposure($0)}:nil
+        let displayStatus:String
+        if !wanted{displayStatus="相机已暂停"}
+        else if availability.interrupted{displayStatus=interruptionMessage ?? "系统已暂时中断相机"}
+        else if let runtimeFailure{displayStatus=runtimeFailure}
+        else if let message{displayStatus=message}
+        else if let pendingSource,pendingID != nil{displayStatus="正在拍摄 \(pendingSource.title)"}
+        else if exposureToken != nil{displayStatus="正在调整拍摄测光补偿"}
+        else{displayStatus=running ? description:"相机未能启动"}
         DispatchQueue.main.async{[weak self] in
             guard let self else{return}
             self.ready=running;self.rawAvailable=selectableBayer;self.proRAWAvailable=proSupported;self.source=chosen
             self.lenses=available;self.activeLens=camera?.uniqueID ?? ""
             self.previewDevice=camera;self.photoSizes=sizes;self.requestedMaximum=requested;self.exposure=exposure
-            self.status=message ?? (running ? description:"相机未能启动")
+            self.canRetry=availability.mayRetry && camera != nil;self.status=displayStatus
         }
     }
     func start(){
-        queue.async{self.wanted=true}
-        AVCaptureDevice.requestAccess(for:.video){[weak self] allowed in
+        queue.async{[weak self] in
             guard let self else{return}
-            self.queue.async{
-                guard self.wanted else{return}
-                guard allowed else{self.publishReady("未授权相机");return}
-                if self.pendingID != nil{return}
-                if self.input != nil{
-                    if !self.session.isRunning{self.session.startRunning()}
-                    self.publishReady();return
-                }
-                let found=AVCaptureDevice.DiscoverySession(deviceTypes:[.builtInWideAngleCamera,.builtInUltraWideCamera,.builtInTelephotoCamera,.builtInTrueDepthCamera],mediaType:.video,position:.unspecified).devices
-                self.devices=found.filter{!$0.isVirtualDevice}.sorted{
-                    func rank(_ d:AVCaptureDevice)->Int{
-                        if d.position == .front{return 3}
-                        if d.deviceType == .builtInUltraWideCamera{return 0}
-                        if d.deviceType == .builtInTelephotoCamera{return 2}
-                        return 1
+            self.wanted=true;self.activationGeneration += 1
+            let generation=self.activationGeneration
+            self.runtimeFailure=nil;self.automaticResetUsed=false;self.resetRecoveryPending=false
+            AVCaptureDevice.requestAccess(for:.video){[weak self] allowed in
+                guard let self else{return}
+                self.queue.async{
+                    guard self.wanted,self.activationGeneration==generation else{return}
+                    guard allowed else{self.publishReady("未授权相机");return}
+                    if self.pendingID != nil{return}
+                    if self.input != nil{
+                        self.startIfAllowed()
+                        self.publishReady();return
                     }
-                    return rank($0)<rank($1)
+                    let found=AVCaptureDevice.DiscoverySession(deviceTypes:[.builtInWideAngleCamera,.builtInUltraWideCamera,.builtInTelephotoCamera,.builtInTrueDepthCamera],mediaType:.video,position:.unspecified).devices
+                    self.devices=found.filter{!$0.isVirtualDevice}.sorted{
+                        func rank(_ d:AVCaptureDevice)->Int{
+                            if d.position == .front{return 3}
+                            if d.deviceType == .builtInUltraWideCamera{return 0}
+                            if d.deviceType == .builtInTelephotoCamera{return 2}
+                            return 1
+                        }
+                        return rank($0)<rank($1)
+                    }
+                    guard let first=self.devices.first(where:{$0.position == .back && $0.deviceType == .builtInWideAngleCamera}) ?? self.devices.first
+                    else{self.publishReady("当前设备没有可用的物理相机");return}
+                    self.configure(first)
                 }
-                guard let first=self.devices.first(where:{$0.position == .back && $0.deviceType == .builtInWideAngleCamera}) ?? self.devices.first
-                else{self.publishReady("当前设备没有可用的物理相机");return}
-                self.configure(first)
             }
         }
     }
@@ -160,7 +266,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
             if let previous,session.canAddInput(previous){session.addInput(previous);input=previous}
             else{input=nil}
             session.commitConfiguration()
-            if input != nil{session.startRunning()}
+            startIfAllowed()
             publishReady("无法切换到该物理镜头")
             return
         }
@@ -182,14 +288,14 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
         rotation=AVCaptureDevice.RotationCoordinator(device:device,previewLayer:nil)
         bayerSupportedByLens[device.uniqueID]=bayerFormat != nil
         if preferredSource == .appleProRAW && output.isAppleProRAWSupported {output.isAppleProRAWEnabled=true}
-        if wanted{session.startRunning()}
+        startIfAllowed()
         if preferredSource == .appleProRAW && proRAWFormat==nil{
             publishReady("此镜头未提供 ProRAW；已显示可用格式，请确认")
         }else{publishReady()}
     }
     func selectLens(_ id:String){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.pendingID==nil,self.exposureToken==nil,id != self.input?.device.uniqueID,
+            guard let self,self.gate.operable,id != self.input?.device.uniqueID,
                   let device=self.devices.first(where:{$0.uniqueID==id}) else{return}
             DispatchQueue.main.async{self.ready=false;self.status="正在切换物理镜头"}
             self.configure(device)
@@ -197,7 +303,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     func selectSource(_ source:CameraSource){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.input != nil,self.pendingID==nil,self.exposureToken==nil else{return}
+            guard let self,self.gate.operable,self.input != nil else{return}
             if source == .appleProRAW && !self.output.isAppleProRAWSupported{
                 self.publishReady("当前设备/镜头未提供 Apple ProRAW");return
             }
@@ -210,7 +316,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                 self.session.beginConfiguration()
                 self.output.isAppleProRAWEnabled=wantsPro
                 self.session.commitConfiguration()
-                if self.wanted{self.session.startRunning()}
+                self.startIfAllowed()
             }
             if self.preferredSource != source{self.preferredMaximum=nil}
             self.preferredSource=source
@@ -223,7 +329,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     }
     func selectMaximum(_ size:CameraPhotoSize?,lens:String,source:CameraSource){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil,self.exposureToken==nil,
+            guard let self,self.gate.operable,
                   self.input?.device.uniqueID==lens,self.activeCaptureSource==source else{return}
             guard size.map({self.currentSizes().contains($0)}) ?? true else{
                 self.publishReady("此镜头当前不再公布该照片规格，请重新选择");return
@@ -235,7 +341,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     /// the RAW decoder. Ignore stale lens controls and serialize with capture.
     func setExposure(_ value:Float,lens:String){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil,self.exposureToken==nil,
+            guard let self,self.gate.operable,
                   let device=self.input?.device,device.uniqueID==lens,
                   let range=self.currentExposure(device),let target=range.clamped(value) else{return}
             do{
@@ -251,7 +357,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                     self?.queue.async{[weak self] in
                         guard let self,self.exposureToken==token,self.input?.device.uniqueID==lens else{return}
                         self.exposureToken=nil
-                        if self.wanted{self.publishReady()}
+                        if self.wanted{self.startIfAllowed();self.publishReady()}
                     }
                 }
                 // A stopped camera may not complete its exposure callback.
@@ -260,15 +366,14 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                 self.queue.asyncAfter(deadline:.now()+2){[weak self] in
                     guard let self,self.exposureToken==token else{return}
                     self.exposureToken=nil
-                    if self.wanted{self.publishReady("测光调整尚未获帧回执 · 已显示系统目标值")}
+                    if self.wanted{self.startIfAllowed();self.publishReady("测光调整尚未获帧回执 · 已显示系统目标值")}
                 }
             }catch{self.publishReady("无法设置拍摄测光补偿")}
         }
     }
     func focus(at point:CGPoint){
         queue.async{[weak self] in
-            guard let self,self.wanted,let device=self.input?.device,
-                  self.pendingID==nil,self.exposureToken==nil else{return}
+            guard let self,self.gate.operable,let device=self.input?.device else{return}
             do{
                 try device.lockForConfiguration();defer{device.unlockForConfiguration()}
                 if device.isFocusPointOfInterestSupported,device.isFocusModeSupported(.autoFocus){
@@ -283,13 +388,15 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
     func stop(){
         queue.async{[weak self] in
             guard let self else{return}
-            self.wanted=false;self.exposureToken=nil
-            if self.session.isRunning{self.session.stopRunning()}
+            self.wanted=false;self.activationGeneration += 1;self.exposureToken=nil;self.resetRecoveryPending=false
+            if self.session.isRunning || self.session.isInterrupted{self.session.stopRunning()}
+            self.publishReady()
         }
     }
     func capture(){
         queue.async{[weak self] in
-            guard let self,self.wanted,self.session.isRunning,self.pendingID==nil,self.exposureToken==nil else{return}
+            guard let self else{return}
+            guard self.gate.operable else{self.publishReady();return}
             let settings:AVCapturePhotoSettings
             let source:CameraSource
             if self.activeCaptureSource.isRaw{
@@ -324,6 +431,10 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
                 if source == .appleProRAW,self.preferredMaximum != nil,
                    self.output.maxPhotoQualityPrioritization == .quality{settings.photoQualityPrioritization = .quality}
             }
+            // The system may interrupt while building settings. Recheck the
+            // same live gate immediately before committing a shutter; the
+            // delegate still preserves any actual bytes from a later race.
+            guard self.gate.operable else{self.publishReady();return}
             self.pendingMaximum=maximum
             self.pendingExposureTarget=self.input.flatMap{self.currentExposure($0.device)}?.current
             if let connection=self.output.connection(with:.video),
@@ -364,7 +475,7 @@ final class CameraController:NSObject,ObservableObject,AVCapturePhotoCaptureDele
             let failure=self.pendingError ?? error?.localizedDescription
             self.pendingID=nil;self.pendingSource=nil;self.pendingFile=nil;self.pendingError=nil;self.pendingMaximum=nil;self.pendingExposureTarget=nil
             guard self.wanted else{return} // originals still retained if dismissed mid-shutter
-            if !self.session.isRunning && self.input != nil{self.session.startRunning()}
+            self.startIfAllowed()
             if let file{
                 guard file.canOpen else{
                     self.publishReady("设备返回未识别的容器；原始字节已保存在原片档案，不会伪装成 RAW。")
@@ -502,6 +613,10 @@ struct NativeCamera:View{
                     Spacer()
                     VStack(alignment:.trailing,spacing:3){
                         Text(controller.status).font(.caption.monospaced())
+                        if controller.canRetry{
+                            Button("重试相机"){controller.retry()}.font(.caption.weight(.semibold))
+                                .frame(minHeight:44).accessibilityLabel("重新启动相机会话")
+                        }
                         if let size=controller.requestedMaximum ?? (controller.source == .jpeg ? controller.photoSizes.last:nil){
                             Text("请求上限 \(size.exact)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         }else if controller.source.isRaw{

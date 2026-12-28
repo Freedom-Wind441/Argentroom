@@ -10,6 +10,13 @@ option(SPK_JSON_PROFILE_FUZZER "Build the bounded JSON/profile libFuzzer target"
 
 find_package(Threads REQUIRED)
 
+add_executable(spektra_memo_content_digest_regression test_memo_content_digest.cpp)
+target_compile_features(spektra_memo_content_digest_regression PRIVATE cxx_std_17)
+target_include_directories(spektra_memo_content_digest_regression PRIVATE ..)
+target_link_libraries(spektra_memo_content_digest_regression PRIVATE Threads::Threads)
+add_test(NAME spektra.memo.full-content-digest COMMAND spektra_memo_content_digest_regression)
+set_tests_properties(spektra.memo.full-content-digest PROPERTIES TIMEOUT 30)
+
 add_executable(spektra_jni_safety_regression
     test_jni_safety.cpp
 )
@@ -124,6 +131,7 @@ target_link_libraries(spektra_json_profile_regression PRIVATE Threads::Threads)
 if(SPK_NPY_TEST_SANITIZERS OR SPK_NATIVE_INPUT_TEST_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         foreach(target
+                spektra_memo_content_digest_regression
                 spektra_jni_safety_regression
                 spektra_parallel_exceptions_regression
                 spektra_fft_convolve_regression

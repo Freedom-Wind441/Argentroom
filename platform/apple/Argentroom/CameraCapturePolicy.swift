@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 
+/// The same availability gate controls both the visible shutter and the
+/// serialized capture request. Running alone is not sufficient: iPad
+/// multitasking, another camera client, or backgrounding may interrupt it.
+struct CameraSessionGate:Equatable {
+    let wanted:Bool
+    let running:Bool
+    let interrupted:Bool
+    let capturePending:Bool
+    let exposurePending:Bool
+    let runtimeFailure:Bool
+    var operable:Bool{wanted && running && !interrupted && !runtimeFailure && !capturePending && !exposurePending}
+    var mayStart:Bool{wanted && !running && !interrupted && !runtimeFailure && !capturePending && !exposurePending}
+    var mayRetry:Bool{wanted && !interrupted && (runtimeFailure || !running) && !capturePending && !exposurePending}
+}
+
 /// A maximum is only a request. Actual dimensions come from the callback,
 /// and the decoded source independently identifies its effective pixels.
 struct CameraPhotoSize:Codable,Hashable,Identifiable,Sendable{

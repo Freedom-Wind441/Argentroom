@@ -68,6 +68,8 @@ export interface RenderResult {
 export const configure: (assetDir: string) => boolean;
 export const cancel: () => void;
 export const releasePreview: () => boolean;
+/** Compact and normalize a private, freshly decoded RGBA buffer. */
+export const normalizeRgba: (rgba: ArrayBuffer, width: number, height: number, stride: number, straightAlpha: boolean) => ArrayBuffer;
 export const renderRgba: (rgba: ArrayBuffer, width: number, height: number, recipe: Recipe, encoding?: number, includeReference?: boolean, analyzeDisplay?:boolean) => Promise<RenderResult>;
 export const renderRaw: (sourcePath: string, scratchDir: string, preview: boolean, pixelCap: number,
   admittedBytes: number, recipe: Recipe, includeReference?: boolean, analyzeDisplay?:boolean) => Promise<RenderResult>;

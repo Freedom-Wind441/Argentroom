@@ -114,6 +114,22 @@ This software is based in part on the work of the Independent JPEG Group.
   upstream `LICENSE.md` and `README.ijg`. Only the libjpeg API is linked; the
   TurboJPEG API is not built.
 
+## Full-content in-memory memo hashing: xxHash
+
+The shared native renderer uses **xxHash 0.8.3 (XXH3-128)** for its complete
+in-memory film/print-density memo keys. This is not a cryptographic file
+signature; original-source and release identities continue to use SHA-256.
+
+- Upstream: https://github.com/Cyan4973/xxHash
+- Pinned upstream commit: `e626a72bc2321cd320e953a0ccf1584cad60f363`
+- License: BSD-2-Clause, copyright Yann Collet. Complete notice/conditions and
+  disclaimer: `engine/spektra-core/src/main/cpp/third_party/xxhash/LICENSE`,
+  bundled in each application as `legal/xxhash/LICENSE.txt`.
+- The only upstream code modification is a defined byte-vector load on GCC
+  AArch64, using the intrinsic already present in the upstream Clang branch
+  instead of its misaligned typed dereference. See `docs/dependencies/XXHASH.md`
+  for the original/modified SHA-256 and independently tested provenance.
+
 ## Icons: Material Symbols
 
 The app's icons are Google's **Material Symbols** (Outlined, weight 400, 24 px), built into

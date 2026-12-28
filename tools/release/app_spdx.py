@@ -28,6 +28,17 @@ from collections.abc import Iterable, Sequence
 APP_SPDX_ID = "SPDXRef-Package-Argentroom-Android"
 LIBRAW_DOCUMENT_ID = "DocumentRef-LibRaw"
 LIBRAW_WRAPPER_ID = "SPDXRef-Package-sfraw-wrapper"
+XXHASH_PACKAGE_ID = "SPDXRef-Package-xxhash"
+XXHASH_UPSTREAM_COMMIT = "e626a72bc2321cd320e953a0ccf1584cad60f363"
+XXHASH_SOURCE = "engine/spektra-core/src/main/cpp/third_party/xxhash/xxhash.h"
+XXHASH_LICENSE = "engine/spektra-core/src/main/cpp/third_party/xxhash/LICENSE"
+XXHASH_ASSET = "app/src/main/assets/legal/xxhash/LICENSE.txt"
+XXHASH_INPUT_SHA256 = {
+    XXHASH_SOURCE: "285d761ab8c9c7105c253def887cd0684a82879bd1d97ad2dbf6925347e87804",
+    XXHASH_LICENSE: "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+    XXHASH_ASSET: "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a",
+}
+
 EXPECTED_LOCKFILES = (
     "settings-gradle.lockfile",
     "app/gradle.lockfile",
@@ -618,6 +629,14 @@ def _collect_input_files(
                 path, f"optional release provenance input {relative}", nonempty=False
             )
             records.append((f"./{relative}", path))
+    # The statically compiled header and complete source/binary notice are
+    # a required reproducibility input of this application, not Gradle deps.
+    for relative, expected in XXHASH_INPUT_SHA256.items():
+        path = repo_root / pathlib.PurePosixPath(relative)
+        _require_regular_file(path, f"xxHash provenance input {relative}")
+        if _sha256_file(path) != expected:
+            raise SpdxGenerationError(f"xxHash source/license checksum mismatch: {relative}")
+        records.append((f"./{relative}", path))
     records.append(("./release-runtime-classpath.txt", runtime_report))
 
     display_names = [name for name, _ in records]
@@ -742,6 +761,26 @@ def _build_document(
         for item in inputs
     ]
 
+    xxhash_files = {f"./{relative}" for relative in XXHASH_INPUT_SHA256}
+    for file_entry in files:
+        if file_entry["fileName"] in xxhash_files:
+            file_entry["licenseConcluded"] = "BSD-2-Clause"
+            file_entry["licenseInfoInFiles"] = ["BSD-2-Clause"]
+            file_entry["copyrightText"] = "Copyright (c) 2012-2021 Yann Collet"
+    xxhash_package = {
+        "SPDXID": XXHASH_PACKAGE_ID,
+        "name": "xxHash",
+        "versionInfo": "0.8.3",
+        "downloadLocation": "https://github.com/Cyan4973/xxHash/tree/" + XXHASH_UPSTREAM_COMMIT,
+        "homepage": "https://github.com/Cyan4973/xxHash",
+        "filesAnalyzed": False,
+        "licenseConcluded": "BSD-2-Clause",
+        "licenseDeclared": "BSD-2-Clause",
+        "copyrightText": "Copyright (c) 2012-2021 Yann Collet",
+        "primaryPackagePurpose": "LIBRARY",
+        "comment": "Header-only XXH3-128, one defined byte-vector load adjustment on GCC AArch64; exact source and source/binary notice SHA-256 pinned. See docs/dependencies/XXHASH.md.",
+    }
+
     application: dict[str, object] = {
         "SPDXID": APP_SPDX_ID,
         "name": "Argentroom Android",
@@ -785,7 +824,7 @@ def _build_document(
                 "comment": _scope_comment(scope_map),
             }
         )
-    packages = [application, *maven_packages]
+    packages = [application, xxhash_package, *maven_packages]
     _assert_unique_spdx_ids(packages, files)
 
     relationships: list[dict[str, str]] = [
@@ -802,6 +841,11 @@ def _build_document(
             ),
         },
     ]
+    relationships.append({"spdxElementId": APP_SPDX_ID, "relationshipType": "STATIC_LINK",
+                          "relatedSpdxElement": XXHASH_PACKAGE_ID})
+    relationships.extend({"spdxElementId": XXHASH_PACKAGE_ID, "relationshipType": "GENERATED_FROM",
+                          "relatedSpdxElement": file["SPDXID"]}
+                         for file in files if file["fileName"] in xxhash_files)
     relationships.extend(
         {
             "spdxElementId": APP_SPDX_ID,

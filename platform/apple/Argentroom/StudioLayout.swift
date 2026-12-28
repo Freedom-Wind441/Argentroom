@@ -10,6 +10,23 @@ struct StudioLayout:Equatable {
     }
 }
 
+/// A compact-height darkroom has to reserve its *vertical* space for the
+/// photo and actual scrollable settings, not a second oversized bottom bar.
+/// Width is measured from the active safe-area window, not a hardware name.
+struct StudioPhoneLayout:Equatable {
+    let shortLandscape:Bool
+    let trailingDock:Bool
+    let inspectorWidth:Double
+    static func resolve(width:Double,height:Double,accessibility:Bool)->StudioPhoneLayout {
+        let short=width>height*1.45 && height<440
+        let rail=short && height>=224 && width>=520
+        let available=max(1,width-24-(rail ? 64:0)-9)
+        let fraction=accessibility ? 0.56:0.51
+        let panel=min(max(1,available-116),max(min(320,available*0.64),available*fraction))
+        return StudioPhoneLayout(shortLandscape:short,trailingDock:rail,inspectorWidth:panel)
+    }
+}
+
 struct StudioPanelWidth {
     let saved:Double
     let lower:Double

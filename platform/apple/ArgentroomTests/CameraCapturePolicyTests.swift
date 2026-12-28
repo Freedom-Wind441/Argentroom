@@ -3,6 +3,42 @@ import XCTest
 @testable import Argentroom
 
 final class CameraCapturePolicyTests:XCTestCase{
+    func testSessionGateUsesActualRunningAndInterruptionInsteadOfWindowSize(){
+        for wanted in [false,true]{
+            for running in [false,true]{
+                for interrupted in [false,true]{
+                    for capture in [false,true]{
+                        for exposure in [false,true]{
+                            for failed in [false,true]{
+                                let gate=CameraSessionGate(wanted:wanted,running:running,interrupted:interrupted,
+                                    capturePending:capture,exposurePending:exposure,runtimeFailure:failed)
+                                let clear=wanted && !interrupted && !capture && !exposure
+                                XCTAssertEqual(gate.operable,clear && running && !failed)
+                                XCTAssertEqual(gate.mayStart,clear && !running && !failed)
+                                XCTAssertEqual(gate.mayRetry,clear && (failed || !running))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testInterruptionAndMediaRecoveryMustNotRestartInflightOriginalOrDismissedCamera(){
+        func gate(_ wanted:Bool,_ running:Bool,_ paused:Bool,_ shutter:Bool,_ failure:Bool=false)->CameraSessionGate{
+            CameraSessionGate(wanted:wanted,running:running,interrupted:paused,capturePending:shutter,
+                exposurePending:false,runtimeFailure:failure)
+        }
+        XCTAssertTrue(gate(true,true,false,false).operable)
+        XCTAssertFalse(gate(true,true,true,false).operable) // interruption can leave isRunning true
+        XCTAssertFalse(gate(true,false,true,false).mayStart)
+        XCTAssertFalse(gate(true,false,false,true).mayStart) // archive callback still pending
+        XCTAssertFalse(gate(true,false,false,true,true).mayRetry)
+        XCTAssertTrue(gate(true,false,false,false).mayStart)
+        XCTAssertFalse(gate(false,false,false,false).mayStart)
+        XCTAssertFalse(gate(true,true,false,false,true).operable)
+        XCTAssertTrue(gate(true,true,false,false,true).mayRetry)
+    }
     func testRealAdvertisedDimensionsOnlyAndOutputMaximum(){
         let a=CameraPhotoSize(width:4032,height:3024),b=CameraPhotoSize(width:5712,height:4284),c=CameraPhotoSize(width:8064,height:6048)
         let invalid=CameraPhotoSize(width:0,height:6048),otherAspect=CameraPhotoSize(width:6400,height:8000)

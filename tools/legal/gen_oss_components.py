@@ -41,6 +41,7 @@ native_and_data = [
     {"name": "colour-science (reference colour maths)", "version": "", "license": "BSD-3-Clause", "url": "https://github.com/colour-science/colour", "kind": "reference"},
     {"name": "LibRaw", "version": "0.22.2", "license": "LGPL-2.1-only (chosen route; CDDL-1.0 also offered)", "url": "https://github.com/LibRaw/LibRaw", "kind": "native"},
     {"name": "libjpeg-turbo", "version": "3.1.4", "license": "IJG, BSD-3-Clause, zlib", "url": "https://github.com/libjpeg-turbo/libjpeg-turbo", "kind": "native"},
+    {"name": "xxHash (full-content in-memory memo, defined-load adjustment)", "version": "0.8.3 / e626a72", "license": "BSD-2-Clause", "url": "https://github.com/Cyan4973/xxHash", "kind": "native"},
     {"name": "Vulkan headers / loader (system)", "version": "1.1+", "license": "Apache-2.0 OR MIT", "url": "https://github.com/KhronosGroup/Vulkan-Headers", "kind": "native"},
     {"name": "Material Symbols", "version": "", "license": "Apache-2.0", "url": "https://github.com/google/material-design-icons", "kind": "assets"},
     {"name": "Elle Stone's ICC profiles", "version": "", "license": "CC BY-SA 3.0 Unported", "url": "https://github.com/ellelstone/elles_icc_profiles", "kind": "data"},

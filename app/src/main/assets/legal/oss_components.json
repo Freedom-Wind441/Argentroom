@@ -79,6 +79,13 @@
    "kind": "native"
   },
   {
+   "name": "xxHash (full-content in-memory memo, defined-load adjustment)",
+   "version": "0.8.3 / e626a72",
+   "license": "BSD-2-Clause",
+   "url": "https://github.com/Cyan4973/xxHash",
+   "kind": "native"
+  },
+  {
    "name": "Vulkan headers / loader (system)",
    "version": "1.1+",
    "license": "Apache-2.0 OR MIT",

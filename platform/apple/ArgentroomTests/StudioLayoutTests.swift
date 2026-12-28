@@ -16,6 +16,23 @@ final class StudioLayoutTests:XCTestCase {
             }
         }
     }
+    func testShortLandscapeGivesInspectorAndCanvasHeightWithoutCrowdingPortrait(){
+        let portrait=StudioPhoneLayout.resolve(width:390,height:700,accessibility:true)
+        XCTAssertFalse(portrait.shortLandscape);XCTAssertFalse(portrait.trailingDock)
+        for w in [568.0,667,736,780,844,932] {
+            for h in [224.0,260,300,390] where w>h*1.45 {
+                let model=StudioPhoneLayout.resolve(width:w,height:h,accessibility:true)
+                XCTAssertTrue(model.shortLandscape);XCTAssertTrue(model.trailingDock)
+                // Remaining canvas is never stolen by the rail or inspector.
+                XCTAssertGreaterThanOrEqual(w-24-64-9-model.inspectorWidth,116-0.001)
+                XCTAssertGreaterThan(model.inspectorWidth,200)
+            }
+        }
+        let short=StudioPhoneLayout.resolve(width:780,height:208,accessibility:true)
+        XCTAssertTrue(short.shortLandscape);XCTAssertFalse(short.trailingDock)
+        let previousFailure=StudioPhoneLayout.resolve(width:844,height:310,accessibility:true)
+        XCTAssertTrue(previousFailure.trailingDock);XCTAssertGreaterThan(previousFailure.inspectorWidth,380)
+    }
     func testContactWorkspaceUsesRealWindowAndLargeText(){
         XCTAssertEqual(StudioContactLayout.resolve(width:390,height:720,accessibility:false),
                        StudioContactLayout(focused:false,split:false,columns:2,proofHeight:0))

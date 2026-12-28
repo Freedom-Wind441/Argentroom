@@ -26,6 +26,7 @@ struct StudioView:View {
     @State private var showCreativeGrade=false
     @State private var showCreativeWB=false
     @State private var showProjects=false
+    @State private var showSourceStatus=false
     @State private var stockNotes:FilmStock?
     @State private var comparing=false
     @State private var splitComparing=false
@@ -79,45 +80,71 @@ struct StudioView:View {
                                 handle("显影面板宽度",identifier:"panel-develop-resize",value: $inspectorWidth, bounds: panel, delta: $inspectorDelta, sign: -1)
                                 ScrollView{
                                     VStack(alignment:.leading,spacing:16){
-                                        if !tri || !railVisible{filmShelf}
+                                        let shelfInInspector = !tri || !railVisible
+                                        let focusedShelf = shelfInInspector && searchingFilm
+                                        if shelfInInspector{filmShelf(wideSearch:true)}
+                                        // Searching does not need the dozens of underlying
+                                        // editor controls in the accessibility traversal.
+                                        // Keep their SwiftUI identity/state, but remove their
+                                        // visual/hit/AX geometry until the shelf is dismissed.
                                         inspector
+                                            .frame(height:focusedShelf ? 0:nil,alignment:.top)
+                                            .clipped().opacity(focusedShelf ? 0:1)
+                                            .allowsHitTesting(!focusedShelf)
+                                            .accessibilityHidden(focusedShelf)
                                     }.padding(13)
-                                }.frame(width:CGFloat(panel.width(inspectorDelta)))
+                                }.scrollDismissesKeyboard(.interactively)
+                                 .frame(width:CGFloat(panel.width(inspectorDelta)))
                                     .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
                             }
                         }.padding(14)
                     }else{
-                        VStack(spacing:9){
-                            // Give search its own workspace while the keyboard is open.
-                            // Its results must remain tappable on smaller phones.
-                            let filmSearchActive=mobilePanel==0 && searchingFilm
-                            let developing=mobilePanel==1
-                            let fullInspector=developing && expandedDevelopPanel
-                            let shortLandscape=developing && geo.size.width>geo.size.height*1.45 && geo.size.height<440
-                            if developing{
-                                if shortLandscape && !fullInspector{
-                                    HStack(spacing:9){
-                                        preview(compact:true).frame(maxWidth:.infinity,maxHeight:.infinity)
-                                        mobileDevelopWorkspace.frame(width:geo.size.width*0.51)
-                                    }.frame(maxHeight:.infinity)
-                                }else{
+                        let phone=StudioPhoneLayout.resolve(width:Double(geo.size.width),height:Double(geo.size.height),
+                            accessibility:dynamicType.isAccessibilitySize)
+                        let filmSearchActive=mobilePanel==0 && searchingFilm
+                        let developing=mobilePanel==1
+                        let fullInspector=developing && expandedDevelopPanel
+                        if phone.shortLandscape && !filmSearchActive{
+                            // A vertical 44–48pt dock in a short landscape
+                            // window preserves actual photo and inspector height.
+                            // The approved floating bottom dock remains in portrait.
+                            VStack(spacing:5){
+                                HStack(spacing:9){
+                                    if !fullInspector{preview(compact:true,shortLandscape:true).frame(maxWidth:.infinity,maxHeight:.infinity)}
+                                    Group{
+                                        if developing{mobileDevelopWorkspace}
+                                        else{
+                                            ScrollView{VStack(alignment:.leading,spacing:13){
+                                                if mobilePanel==0{filmShelf()}else{exportPanel}
+                                            }.padding(12)}.scrollDismissesKeyboard(.interactively)
+                                             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
+                                        }
+                                    }.frame(width:fullInspector ? nil:CGFloat(phone.inspectorWidth))
+                                     .frame(maxWidth:fullInspector ? .infinity:nil,maxHeight:.infinity)
+                                    if phone.trailingDock{landscapeDock}
+                                }.frame(maxHeight:.infinity)
+                                if !phone.trailingDock{mobileDock(compact:true)}
+                            }.padding(.horizontal,12).padding(.bottom,4)
+                        }else{
+                            VStack(spacing:9){
+                                if developing{
                                     if !fullInspector{preview(compact:true).frame(maxWidth:.infinity,maxHeight:.infinity)}
                                     let inspectorHeight=min(geo.size.height*(dynamicType.isAccessibilitySize ? 0.60:0.48),
                                                             dynamicType.isAccessibilitySize ? 440:365)
                                     mobileDevelopWorkspace.frame(maxHeight:fullInspector ? .infinity:inspectorHeight)
+                                }else{
+                                    if !filmSearchActive{preview().frame(maxWidth:.infinity,maxHeight:.infinity)}
+                                    ScrollView{
+                                        VStack(alignment:.leading,spacing:13){
+                                            if mobilePanel==0 {filmShelf()}else{exportPanel}
+                                        }.padding(12)
+                                    }.scrollDismissesKeyboard(.interactively)
+                                     .frame(maxHeight:filmSearchActive ? .infinity : min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
+                                     .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
                                 }
-                            }else{
-                                if !filmSearchActive{preview().frame(maxWidth:.infinity,maxHeight:.infinity)}
-                                ScrollView{
-                                    VStack(alignment:.leading,spacing:13){
-                                        if mobilePanel==0 {filmShelf}else{exportPanel}
-                                    }.padding(12)
-                                }.scrollDismissesKeyboard(.interactively)
-                                 .frame(maxHeight:filmSearchActive ? .infinity : min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
-                                 .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
-                            }
-                            if !filmSearchActive{mobileDock}
-                        }.padding(.horizontal,12).padding(.bottom,7)
+                                if !filmSearchActive{mobileDock()}
+                            }.padding(.horizontal,12).padding(.bottom,7)
+                        }
                     }
                 }
                 .onChange(of:mode,initial:true){_,value in layoutMode=value}
@@ -177,6 +204,12 @@ struct StudioView:View {
             }}
             .sheet(item:$stockNotes){stock in
                 StockNotesSheet(stock:stock,note:studio.fieldNote(for:stock.id)).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented:$showSourceStatus){
+                NavigationStack{ScrollView{sourceStatusDetails(expanded:true).padding(20)}
+                    .navigationTitle("显影与原片信息").navigationBarTitleDisplayMode(.inline)
+                    .toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){showSourceStatus=false}}}
+                }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
             }
             .sheet(isPresented:$showLooks){StudioLooksSheet(studio:studio).presentationDetents([.large]).presentationDragIndicator(.visible)}
             .fullScreenCover(isPresented:$showContactSheet){StudioContactSheet(studio:studio)}
@@ -246,14 +279,28 @@ struct StudioView:View {
                 }
             }
     }
-    private func preview(compact:Bool=false)->some View {
+    private func preview(compact:Bool=false,shortLandscape:Bool=false)->some View {
         VStack(spacing:compact ? 5:10) {
             HStack(alignment:.center){
-                VStack(alignment:.leading,spacing:4){
-                    if !compact{Text("DARKROOM").font(.caption2.monospaced().weight(.semibold)).tracking(3).foregroundStyle(accent)}
-                    Text(compact ? "显影预览":"光谱暗房").font(compact ? .caption.weight(.semibold):.title3.weight(.semibold))
+                if shortLandscape{
+                    Button{showSourceStatus=true}label:{
+                        Image(systemName:studio.busy ? "info.circle.fill":"info.circle")
+                            .font(.system(size:20,weight:.medium)).frame(minWidth:44,minHeight:44)
+                            .foregroundStyle(studio.busy ? accent:Color.secondary)
+                    }.buttonStyle(.plain).accessibilityLabel("显影与原片信息")
+                     .accessibilityValue(studio.status+" · "+studio.dimensions)
+                     .accessibilityIdentifier("landscape-source-status")
+                    if studio.busy && !studio.exportCommitting{
+                        Button{studio.cancel()}label:{Image(systemName:"xmark.circle").frame(minWidth:44,minHeight:44)}
+                            .accessibilityLabel("取消显影")
+                    }
+                }else{
+                    VStack(alignment:.leading,spacing:4){
+                        if !compact{Text("DARKROOM").font(.caption2.monospaced().weight(.semibold)).tracking(3).foregroundStyle(accent)}
+                        Text(compact ? "显影预览":"光谱暗房").font(compact ? .caption.weight(.semibold):.title3.weight(.semibold))
+                    }
                 }
-                Spacer()
+                Spacer(minLength:3)
                 if studio.hasPhoto {
                     ViewThatFits(in:.horizontal){
                         HStack(spacing:3){
@@ -281,9 +328,10 @@ struct StudioView:View {
                         Button("切换显影与输入参考"){comparing.toggle();splitComparing=false}
                             .keyboardShortcut("b",modifiers:.command)
                     }label:{
-                        Label(splitComparing ? "对照":(comparing ? (studio.isRaw ? "线性参考":"原片"):"显影"),
-                              systemImage:splitComparing ? "rectangle.split.2x1":(comparing ? "photo":"circle.lefthalf.filled"))
-                            .font(.caption.weight(.medium))
+                        let symbol=splitComparing ? "rectangle.split.2x1":(comparing ? "photo":"circle.lefthalf.filled")
+                        if shortLandscape{Image(systemName:symbol).frame(minWidth:30,minHeight:34)}
+                        else{Label(splitComparing ? "对照":(comparing ? (studio.isRaw ? "线性参考":"原片"):"显影"),
+                              systemImage:symbol).font(.caption.weight(.medium))}
                     }.buttonStyle(.bordered)
                     .accessibilityLabel("照片显示方式").accessibilityIdentifier("comparison-menu")
                 }
@@ -321,35 +369,64 @@ struct StudioView:View {
                 .animation(reduceMotion ? nil:.easeInOut(duration:0.2),value:comparing)
             if splitComparing && canSplitCompare {
                 HStack(spacing:10){
-                    Text(studio.isRaw ? "线性参考":"原片").font(.caption2).foregroundStyle(.secondary)
+                    if !shortLandscape{Text(studio.isRaw ? "线性参考":"原片").font(.caption2).foregroundStyle(.secondary)}
                     Slider(value:$splitFraction,in:0...1).accessibilityLabel("分割对照位置")
                         .accessibilityIdentifier("comparison-wipe-slider")
                         .accessibilityValue("\(Int(splitFraction*100))%")
-                    Text("光谱显影").font(.caption2).foregroundStyle(accent)
+                    if !shortLandscape{Text("光谱显影").font(.caption2).foregroundStyle(accent)}
                 }.padding(.horizontal,8)
             }
-            VStack(alignment:.leading,spacing:5){
-                HStack{
-                    Circle().fill(studio.busy ? accent:.green).frame(width:6,height:6).accessibilityHidden(true)
-                    Text(studio.status).font(.caption.monospacedDigit()).lineLimit(3)
-                    Spacer()
-                    if studio.busy{ProgressView().controlSize(.small);if !studio.exportCommitting{Button("取消"){studio.cancel()}.font(.caption)}}
-                }
-                Text(studio.dimensions).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                if !studio.sourceReceipt.isEmpty{
-                    Text(studio.sourceReceipt).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        .lineLimit(3).accessibilityLabel("原始文件校验 "+studio.sourceReceipt)
-                }
-            }.padding(compact ? 7:12).frame(maxWidth:.infinity,alignment:.leading)
-                .background(.thinMaterial,in:RoundedRectangle(cornerRadius:17))
+            if !shortLandscape{
+                sourceStatusDetails().padding(compact ? 7:12).frame(maxWidth:.infinity,alignment:.leading)
+                    .background(.thinMaterial,in:RoundedRectangle(cornerRadius:17))
+            }
         }.padding(4)
     }
-    private var filmShelf:some View{
+    private func sourceStatusDetails(expanded:Bool=false)->some View{
+        VStack(alignment:.leading,spacing:5){
+            HStack{
+                Circle().fill(studio.busy ? accent:.green).frame(width:6,height:6).accessibilityHidden(true)
+                Text(studio.status).font(.caption.monospacedDigit()).lineLimit(expanded ? nil:3)
+                Spacer()
+                if studio.busy{ProgressView().controlSize(.small);if !studio.exportCommitting{Button("取消"){studio.cancel()}.font(.caption)}}
+            }
+            Text(studio.dimensions).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            if !studio.sourceReceipt.isEmpty{
+                Text(studio.sourceReceipt).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    .lineLimit(expanded ? nil:3).accessibilityLabel("原始文件校验 "+studio.sourceReceipt)
+            }
+        }
+    }
+    private func filmShelf(wideSearch:Bool=false)->some View{
         VStack(alignment:.leading,spacing:10){
             filmHeading
             filmSearchField
-            ScrollView(.horizontal,showsIndicators:false){
-                LazyHStack(spacing:8){ForEach(stocks){stock in stockCard(stock,vertical:true).frame(width:dynamicType.isAccessibilitySize ? 206:144)}}
+            if wideSearch && searchingFilm{
+                // The keyboard already reduces the wide workspace height.
+                // Use its actual column width: a vertical searchable result
+                // list avoids clipped third cards and nested horizontal hit
+                // testing. The search field itself retains its focus/identity.
+                Text("搜索结果").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("wide-film-search-results")
+                LazyVStack(spacing:8){
+                    ForEach(stocks){stock in stockCard(stock,vertical:false)}
+                }
+            }else{
+                ScrollViewReader{proxy in
+                    ScrollView(.horizontal,showsIndicators:false){
+                        LazyHStack(spacing:8){
+                            ForEach(stocks){stock in
+                                stockCard(stock,vertical:true)
+                                    .frame(width:dynamicType.isAccessibilitySize ? 206:144)
+                                    .id(stock.id)
+                            }
+                        }
+                    }.onChange(of:studio.recipe.film,initial:true){_,selected in
+                        if wideSearch && stocks.contains(where:{$0.id==selected}){
+                            proxy.scrollTo(selected,anchor:.center)
+                        }
+                    }
+                }
             }
         }
     }
@@ -439,17 +516,17 @@ struct StudioView:View {
         }.buttonStyle(.plain).accessibilityLabel(stock.name+" · 资料")
             .accessibilityIdentifier("film.note."+stock.id)
     }
-    private var mobileDock:some View {
+    private func mobileDock(compact:Bool=false)->some View {
         HStack(spacing:8){
             HStack(spacing:2){
-                dockItem(0,"胶片","film.stack")
-                dockItem(1,"显影","slider.horizontal.3")
-                dockItem(2,"出片","square.and.arrow.up")
+                dockItem(0,"胶片","film.stack",iconOnly:compact)
+                dockItem(1,"显影","slider.horizontal.3",iconOnly:compact)
+                dockItem(2,"出片","square.and.arrow.up",iconOnly:compact)
             }.padding(4).background(.ultraThinMaterial,in:Capsule())
                 .overlay(Capsule().strokeBorder(.white.opacity(0.12),lineWidth:0.6))
             Button{camera=true;request=UUID()}label:{
                 Image(systemName:"camera.fill").font(.system(size:23,weight:.medium))
-                    .frame(width:54,height:54)
+                    .frame(width:compact ? 44:54,height:compact ? 44:54)
                     .background(.ultraThinMaterial,in:Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.15),lineWidth:0.7))
             }.buttonStyle(DarkroomPressStyle()).accessibilityLabel("拍摄")
@@ -457,16 +534,32 @@ struct StudioView:View {
         }.frame(maxWidth:470).frame(maxWidth:.infinity)
             .sensoryFeedback(.selection,trigger:mobilePanel)
     }
-    private func dockItem(_ index:Int,_ title:String,_ icon:String)->some View {
+    private var landscapeDock:some View{
+        VStack(spacing:7){
+            VStack(spacing:3){
+                dockItem(0,"胶片","film.stack",iconOnly:true)
+                dockItem(1,"显影","slider.horizontal.3",iconOnly:true)
+                dockItem(2,"出片","square.and.arrow.up",iconOnly:true)
+            }.padding(4).background(.ultraThinMaterial,in:Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.12),lineWidth:0.6))
+            Button{camera=true;request=UUID()}label:{
+                Image(systemName:"camera.fill").font(.system(size:21,weight:.medium)).frame(width:48,height:48)
+                    .background(.ultraThinMaterial,in:Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.15),lineWidth:0.7))
+            }.buttonStyle(DarkroomPressStyle()).accessibilityLabel("拍摄")
+             .disabled(studio.exporting || !UIImagePickerController.isSourceTypeAvailable(.camera))
+        }.frame(width:56).sensoryFeedback(.selection,trigger:mobilePanel)
+    }
+    private func dockItem(_ index:Int,_ title:String,_ icon:String,iconOnly:Bool=false)->some View {
         Button{
             searchingFilm=false
             withAnimation(reduceMotion ? nil:.spring(response:0.32,dampingFraction:0.88)){mobilePanel=index}
         }label:{
             VStack(spacing:2){
                 Image(systemName:icon).font(.system(size:22,weight:.medium))
-                Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                if !iconOnly{Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)}
             }.foregroundStyle(mobilePanel==index ? accent:Color.primary)
-                .frame(maxWidth:.infinity,minHeight:46)
+                .frame(maxWidth:.infinity,minHeight:iconOnly ? 44:46)
                 .background(mobilePanel==index ? accent.opacity(0.12):.clear,in:Capsule())
                 .contentShape(Capsule())
         }.buttonStyle(DarkroomPressStyle()).accessibilityAddTraits(mobilePanel==index ? .isSelected:[])
@@ -490,6 +583,9 @@ struct StudioView:View {
     private var cropPanel:some View{
         VStack(alignment:.leading,spacing:10){
             HStack{Text("构图").font(.headline);Spacer();Text("CROP").font(.caption2.monospaced()).foregroundStyle(accent)}
+            Toggle("非破坏式裁切",isOn:Binding(get:{studio.recipe.crop != nil},
+                set:{active in studio.recipe.crop=active ? NativeCrop():nil}))
+                .accessibilityIdentifier("native-crop-toggle")
             HStack{
                 Button{studio.rotateClockwise()}label:{
                     Label("旋转 90°",systemImage:"rotate.right")
@@ -498,9 +594,6 @@ struct StudioView:View {
                 Text("\(studio.recipe.resolvedRotation)°").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     .accessibilityIdentifier("native-rotation-value")
             }
-            Toggle("非破坏式裁切",isOn:Binding(get:{studio.recipe.crop != nil},
-                set:{active in studio.recipe.crop=active ? NativeCrop():nil}))
-                .accessibilityIdentifier("native-crop-toggle")
             if let crop=studio.recipe.crop {
                 if studio.referenceRotation==studio.recipe.resolvedRotation,let image=studio.uncroppedReference{
                     GeometryReader{geo in
@@ -536,12 +629,14 @@ struct StudioView:View {
             ScrollView{
                 mobileDevelopContent.padding(.horizontal,12).padding(.vertical,6)
             }.id(mobileDevelopGroup)
+             .accessibilityIdentifier("mobile-develop-scroll")
              .scrollDismissesKeyboard(.interactively).scrollIndicators(.visible)
         }.background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
     }
     private var mobileDevelopBar:some View{
         HStack(spacing:5){
-            ScrollView(.horizontal,showsIndicators:false){
+            ScrollViewReader{proxy in
+                ScrollView(.horizontal,showsIndicators:false){
                 HStack(spacing:5){
                     ForEach(MobileDevelopGroup.allCases){group in
                         Button{
@@ -555,11 +650,23 @@ struct StudioView:View {
                         }.buttonStyle(.plain).accessibilityLabel(group.title)
                          .accessibilityIdentifier("mobile-develop-"+group.rawValue)
                          .accessibilityAddTraits(mobileDevelopGroup==group ? .isSelected:[])
+                         .id(group)
                     }
                 }.padding(.leading,7)
             }
+                .onChange(of:mobileDevelopGroup,initial:true){_,group in
+                    withAnimation(reduceMotion ? nil:.easeInOut(duration:0.16)){proxy.scrollTo(group,anchor:.center)}
+                }
+            }
+
             Button{
-                withAnimation(reduceMotion ? nil:.spring(response:0.3,dampingFraction:0.86)){expandedDevelopPanel.toggle()}
+                // Expansion changes the actual scroll viewport and removes
+                // the photo. Publishing its AX frame while an outgoing
+                // spring layout still owns the hit region caused a real
+                // invalid activation point. Commit both geometries together.
+                var geometry=Transaction(animation:nil)
+                geometry.disablesAnimations=true
+                withTransaction(geometry){expandedDevelopPanel.toggle()}
             }label:{
                 Image(systemName:expandedDevelopPanel ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
                     .font(.system(size:17,weight:.medium)).frame(width:44,height:44)

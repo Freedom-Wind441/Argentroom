@@ -123,11 +123,23 @@ final class StudioAdaptiveTests:XCTestCase {
         let search=app.textFields["film-search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
         let selected=app.buttons["film.kodak_portra_400"].firstMatch
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:10),"The actual system keyboard remains open")
         XCTAssertTrue(selected.waitForExistence(timeout:8))
+        let resultList=app.descendants(matching:.any)["wide-film-search-results"].firstMatch
+        XCTAssertTrue(resultList.waitForExistence(timeout:10),"Focused wide search uses the real vertical result list")
+        let began=Date()
         let hittable=NSPredicate(format:"hittable == true")
         expectation(for:hittable,evaluatedWith:selected)
-        waitForExpectations(timeout:8)
+        // The previous hosted AX query itself took 7.26s, even though the
+        // recording showed the full result above the keyboard. Allow an
+        // actual simulator lookup, not a hidden coordinate or closing it.
+        waitForExpectations(timeout:20)
         XCTAssertTrue(selected.isHittable,"Film search results must remain reachable with the keyboard open")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertLessThan(selected.frame.maxY,app.keyboards.firstMatch.frame.minY,"Real result is above the visible keyboard")
+        let searchProof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        searchProof.name="iPad-keyboard-open-search-results";searchProof.lifetime = .keepAlways;add(searchProof)
+        print("actual iPad focus/hittable query seconds",Date().timeIntervalSince(began))
         selected.tap()
         XCTAssertTrue(selected.isSelected)
         app.buttons["mobile-panel-1"].tap()
@@ -568,7 +580,9 @@ final class StudioAdaptiveTests:XCTestCase {
         let proof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
         proof.name="iPhone-native-scan-curve-points";proof.lifetime = .keepAlways;add(proof)
         let reset=app.buttons["reset-native-curve-channel"].firstMatch
-        XCTAssertTrue(revealInspector(app,reset))
+        // Reset now sits beside its channel menu above the graph; exercise
+        // the visible real control, rather than a hidden/test-only element.
+        XCTAssertTrue(revealInspector(app,reset,towardTop:true))
         XCTAssertTrue(reset.isHittable);reset.tap()
         XCTAssertFalse(third.exists)
         XCTAssertTrue(revealInspector(app,enabled,towardTop:true))
@@ -596,8 +610,10 @@ final class StudioAdaptiveTests:XCTestCase {
         try choose("lab_double_x")
         let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
         selectDevelopGroup(app,"process")
-        let expand=app.buttons["mobile-develop-expand"];expand.tap()
+        let expand=app.buttons["mobile-develop-expand"];XCTAssertTrue(expand.isHittable);expand.tap()
+        XCTAssertEqual(expand.label,"恢复照片预览","Expanded geometry is the actual visible workspace")
         let clock=app.buttons["native-development-panel"].firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout:8))
         XCTAssertTrue(revealInspector(app,clock));clock.tap()
         let film=app.buttons["native-film-development"].firstMatch
         XCTAssertTrue(revealInspector(app,film));film.tap()
@@ -639,6 +655,16 @@ final class StudioAdaptiveTests:XCTestCase {
         XCTAssertTrue(app.buttons["mobile-develop-composition"].waitForExistence(timeout:10))
         XCTAssertTrue(app.buttons["mobile-develop-composition"].isSelected)
         XCTAssertTrue(revealInspector(app,crop));XCTAssertEqual(crop.value as? String,"1")
+        let photo=app.images["实际光谱显影预览"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout:10));XCTAssertGreaterThan(photo.frame.height,100,
+            "Large type in landscape must keep a real photo viewport, not a thumbnail strip")
+        let scroll=app.scrollViews["mobile-develop-scroll"].firstMatch
+        XCTAssertTrue(scroll.exists)
+        XCTAssertGreaterThan(scroll.frame.height,170,"Inspector must offer more actual scroll height than the old 137.7pt failure")
+        let details=app.buttons["landscape-source-status"].firstMatch
+        XCTAssertTrue(details.isHittable);details.tap()
+        XCTAssertTrue(app.navigationBars["显影与原片信息"].waitForExistence(timeout:8))
+        app.buttons["完成"].tap();XCTAssertTrue(revealInspector(app,crop));XCTAssertEqual(crop.value as? String,"1")
         let land=XCTAttachment(screenshot:XCUIScreen.main.screenshot());land.name="iPhone-large-type-landscape-composition";land.lifetime = .keepAlways;add(land)
         XCUIDevice.shared.orientation = .portrait
     }

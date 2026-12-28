@@ -21,6 +21,11 @@ EXPECTED_LOCKFILES = (
     "lib/tiffwriter/gradle.lockfile",
     "baselineprofile/gradle.lockfile",
 )
+XXHASH_FILES = (
+    "engine/spektra-core/src/main/cpp/third_party/xxhash/xxhash.h",
+    "engine/spektra-core/src/main/cpp/third_party/xxhash/LICENSE",
+    "app/src/main/assets/legal/xxhash/LICENSE.txt",
+)
 SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567"
 SOURCE_DATE_EPOCH = "1700000000"
 
@@ -63,6 +68,8 @@ class AppSpdxCliTest(unittest.TestCase):
             b"distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.3-bin.zip\n",
         )
         self._write("gradle/wrapper/gradle-wrapper.jar", b"fixture-wrapper-jar\x00\xff")
+        for relative in XXHASH_FILES:
+            self._write(relative, (ROOT / relative).read_bytes())
         self.runtime_report = self.repo / "build" / "release-runtime-classpath.txt"
         self._write(
             "build/release-runtime-classpath.txt",
@@ -186,7 +193,7 @@ class AppSpdxCliTest(unittest.TestCase):
         )
 
         expected_files = {
-            *(f"./{path}" for path in EXPECTED_LOCKFILES),
+            *(f"./{path}" for path in (*EXPECTED_LOCKFILES, *XXHASH_FILES)),
             "./gradle/libs.versions.toml",
             "./gradle/wrapper/gradle-wrapper.properties",
             "./gradle/wrapper/gradle-wrapper.jar",
@@ -197,7 +204,7 @@ class AppSpdxCliTest(unittest.TestCase):
         expected_input_paths = {
             **{
                 f"./{relative}": self.repo / pathlib.PurePosixPath(relative)
-                for relative in EXPECTED_LOCKFILES
+                for relative in (*EXPECTED_LOCKFILES, *XXHASH_FILES)
             },
             "./gradle/libs.versions.toml": self.repo / "gradle/libs.versions.toml",
             "./gradle/wrapper/gradle-wrapper.properties": (
@@ -220,6 +227,13 @@ class AppSpdxCliTest(unittest.TestCase):
         app = packages["SPDXRef-Package-Argentroom-Android"]
         self.assertEqual("GPL-3.0-only", app["licenseDeclared"])
         self.assertEqual("GPL-3.0-only", app["licenseConcluded"])
+        xxhash = packages["SPDXRef-Package-xxhash"]
+        self.assertEqual("BSD-2-Clause", xxhash["licenseDeclared"])
+        self.assertEqual("0.8.3", xxhash["versionInfo"])
+        self.assertIn({"spdxElementId": app["SPDXID"], "relationshipType": "STATIC_LINK",
+                       "relatedSpdxElement": xxhash["SPDXID"]}, document["relationships"])
+        for relative in XXHASH_FILES:
+            self.assertEqual("BSD-2-Clause", files[f"./{relative}"]["licenseConcluded"])
         maven_packages = [
             package
             for package in packages.values()
@@ -241,6 +255,21 @@ class AppSpdxCliTest(unittest.TestCase):
         self.assertTrue(
             all(package["licenseDeclared"] == "NOASSERTION" for package in maven_packages)
         )
+
+    def test_missing_or_modified_xxhash_source_or_license_is_rejected(self) -> None:
+        for idx, relative in enumerate(XXHASH_FILES):
+            with self.subTest(relative=relative):
+                path = self.repo / relative
+                content = path.read_bytes()
+                path.unlink()
+                result, output = self._run(f"missing-xxhash-{idx}.json")
+                self._assert_failed(result, output)
+                self.assertIn("xxHash provenance input", result.stderr)
+                path.write_bytes(content + b"\n")
+                result, output = self._run(f"changed-xxhash-{idx}.json")
+                self._assert_failed(result, output)
+                self.assertIn("xxHash source/license checksum mismatch", result.stderr)
+                path.write_bytes(content)
 
     def test_missing_or_extra_lockfile_is_rejected(self) -> None:
         missing = self.repo / "lib/pngwriter/gradle.lockfile"

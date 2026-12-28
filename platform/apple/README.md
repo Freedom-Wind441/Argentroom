@@ -45,3 +45,44 @@ film-color accuracy on physical devices remain unverified.
 
 The Android formal release remains the authoritative installable APK. This
 preview must not be distributed as a signed iOS release accidentally.
+
+
+### iPadOS 26 actual window and camera interruption checks
+
+The SwiftUI scene uses the available safe-area window geometry, not the screen
+model. Device rotation and the resizable inspector tests cover responsive
+layout, not a real system window drag. For a separately installed, permitted
+preview on iPadOS 26 with windowing enabled, use the existing CC0 Sony A7 III
+Files fixture or your own RAW.
+
+1. Open the RAW with Files, set a visible film, exposure and optional crop,
+   and start a before/after comparison. In a large landscape window, record
+   the film/recipe and actual image geometry.
+2. Without rotating or relaunching the device, use the system bottom-right
+   resize handle to reduce the active app below the wide layout threshold,
+   then enlarge it again. Check that the single-column film selector works,
+   the selected recipe and comparison still refer to the same original,
+   no original is overwritten, and the saved inspector width is restored
+   when possible. Verify keyboard search independently; do not replace these
+   checks with an orientation-only test.
+3. Open the actual camera. If AVFoundation permits multitasking camera access,
+   the camera may keep working. Otherwise open another foreground window and
+   check that the shutter, focus/exposure and format controls are disabled
+   during the genuine system interruption, the pause reason is displayed,
+   and the existing film/RAW format is not silently replaced. A delivered
+   in-flight original must still appear in Originals with matching bytes.
+   Close the other window and confirm the shutter becomes available only
+   when the session actually resumes. Dismissing the camera must stop it
+   and no new shutter or resume is allowed after dismissal.
+4. Repeat with a temporary camera conflict or actual OS interruption where
+   feasible. A runtime failure requires explicit retry unless a genuine
+   media-services reset allows the documented one automatic restart.
+   Do not manufacture an interruption or call a no-camera simulator a
+   physical camera test.
+
+References: [iPad window geometry and multitasking](https://developer.apple.com/documentation/uikit/multitasking-on-ipad-mac-and-apple-vision-pro),
+[AVFoundation multitasking access](https://developer.apple.com/documentation/avfoundation/avcapturesession/ismultitaskingcameraaccessenabled),
+[session interruptions](https://developer.apple.com/documentation/avfoundation/avcapturesession/wasinterruptednotification),
+and [runtime errors](https://developer.apple.com/documentation/avfoundation/avcapturesession/runtimeerrornotification).
+These are device acceptance instructions, not a claim that window dragging,
+physical camera interruption, signing, or sideloading has passed.

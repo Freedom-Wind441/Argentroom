@@ -257,4 +257,5 @@
     <string name="screen_about_email_unavailable">未找到邮件应用。你可以复制上方的邮箱地址。</string>
     <string name="studio_reduce_transparency">减少透明效果</string>
     <string name="studio_reduce_transparency_note">使用不透明的导航表面，关闭磨砂效果。</string>
+    <string name="screen_about_doc_xxhash">xxHash BSD-2-Clause 许可证</string>
 </resources>
