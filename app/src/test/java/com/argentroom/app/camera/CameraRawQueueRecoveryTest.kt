@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.argentroom.app.camera
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import com.argentroom.app.R
+import com.argentroom.app.look.ColourIntent
+import com.argentroom.app.look.FilmBorder
+import com.argentroom.app.look.FrameSpec
+import com.argentroom.engine.ColorSpace
+import java.io.File
+import java.security.MessageDigest
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
+
+/** Exact private-file/queue/URI recovery, not a claim of sensor or renderer execution. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class CameraRawQueueRecoveryTest {
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val film="fujifilm_velvia_100"
+    private val media=NoPublicMedia()
+    private val fixture:File get() {
+        // CI pins this redistributable CC0 camera original before execution.
+        val path=System.getenv("ARGENTROOM_STRICT_RAW_FIXTURE")
+        if (System.getenv("ARGENTROOM_STRICT_RAW_PROOF")!="1")
+            org.junit.Assume.assumeTrue("optional public DNG fixture",path!=null)
+        val file=File(requireNotNull(path){"actual DNG fixture required"})
+        assertEquals("50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6",hash(file))
+        return file
+    }
+    @Before fun providers(){
+        bindCameraTestProviders(app)
+        media.attachInfo(app,ProviderInfo().also{
+            it.authority="media";it.name=media.javaClass.name;it.packageName=app.packageName;it.exported=true
+        })
+        ShadowContentResolver.registerProviderInternal("media",media)
+    }
+    private fun snapshot(quick:Boolean=false,requestedRaw:Boolean=true,dedicated:Boolean=false):CameraShotSettings =
+        CameraShotSettings(film,"kodak_2383",ColourIntent.CLASSIC,ColorSpace.SRGB,95,
+            FrameSpec(FilmBorder.STRIP_135),false,true,false,
+            rawFraming=CameraRawFraming(2f,listOf(4032 to 3024)),
+            shutterEvidence=CameraShutterEvidence(
+                if(dedicated)CapturePlanRoute.NATIVE_RAW else if(quick||!requestedRaw)CapturePlanRoute.JPEG else CapturePlanRoute.CROP,
+                requestedRaw,quick,2f,2f,26,26,4.25f,null
+            ))
+    private fun recipe(settings:CameraShotSettings)=SpCameraRecipe(film,SpCameraMetering.BALANCED,.75f,
+        shotSettings=settings)
+    private fun hash(file:File)=file.inputStream().use{input->
+        val digest=MessageDigest.getInstance("SHA-256");val b=ByteArray(64*1024)
+        while(true){val n=input.read(b);if(n<0)break;if(n>0)digest.update(b,0,n)}
+        digest.digest().joinToString(""){"%02x".format(it.toInt()and 255)}
+    }
+    private fun realJpeg(file:File,number:Int):String {
+        val image=Bitmap.createBitmap(96,64,Bitmap.Config.ARGB_8888)
+        try {
+            image.setPixels(IntArray(96*64){i->Color.rgb((i+number)%256,(i/96)*3,(i%96)*2)},
+                0,96,0,0,96,64)
+            file.outputStream().use{assertTrue(image.compress(Bitmap.CompressFormat.JPEG,95,it))}
+        }finally{image.recycle()}
+        return hash(file)
+    }
+    private fun originalShot(file:File)=SpCameraDevelop.shots.value.single{it.name==file.name}
+    private fun assertPrivate(file:File,raw:Boolean,jpegMissingRaw:Boolean){
+        val uri=SpCameraStorage.uriFor(app,file)
+        assertTrue(SpCameraStorage.isRetainedOriginal(app,uri))
+        val shot=originalShot(file)
+        assertEquals(uri,shot.original);assertEquals(SpShotPhase.FAILED,shot.phase)
+        assertTrue(shot.failed);assertNull(shot.resultUri)
+        assertEquals(raw,shot.retainOnlyRaw);assertEquals(jpegMissingRaw,shot.rawUnavailable)
+        assertEquals(if(raw)R.string.camera_proof_raw_retained else R.string.camera_raw_companion_kept,shot.reviewStatus())
+        assertEquals(uri,shot.reviewOriginalIfCurrent(shot))
+        assertNull(CameraPrintLedger(app).latestCaptureReportForOriginal(uri))
+    }
+    @Test fun rawIntentSurvivesActualJournalEncodingWithLegacyAndQuickChoicesUnchanged(){
+        val strict=snapshot()
+        val restored=checkNotNull(CameraShotSettings.decode(strict.encode()))
+        assertTrue(restored.requiresRawOriginal())
+        for(useDng in listOf(false,true))for(staged in listOf(false,true)){
+            assertEquals(useDng&&staged,cameraQueuedSourceAllowed(useDng,restored,false,staged))
+            assertTrue(cameraQueuedSourceAllowed(useDng,null,false,staged))
+            assertTrue(cameraQueuedSourceAllowed(useDng,snapshot(quick=true),false,staged))
+            assertTrue(cameraQueuedSourceAllowed(useDng,snapshot(requestedRaw=false),false,staged))
+            assertEquals(useDng&&staged,cameraQueuedSourceAllowed(useDng,null,true,staged))
+            assertTrue(cameraQueuedSourceAllowed(useDng,strict.copy(shutterEvidence=null),false,staged))
+        }
+    }
+    @Test fun submissionMissingRawNeverQueuesAndLateActualDngBecomesPrivateEditorOriginal(){
+        val raw=fixture;val rawHash=hash(raw)
+        val capture=SpCameraStorage.newCapture(app,1725123456789L)
+        val settings=snapshot();val recipe=recipe(settings)
+        val originalRequest=SpCameraDevelop.shutterRequest(recipe,true,false)
+        capture.recordShutter(originalRequest)
+        val jpegHash=realJpeg(capture.jpeg,1)
+        // The actual enqueue function used by live capture must fail closed.
+        assertNull(SpCameraDevelop.submit(app,capture,recipe,useDng=true))
+        assertNull(capture.readQueued());assertNull(capture.readInterrupted())
+        val jpeg=capture.original(false)
+        assertPrivate(jpeg,false,true);assertEquals(jpegHash,hash(jpeg))
+        val id=originalShot(jpeg).id
+        assertEquals(originalRequest,SpCameraStorage.retainedShutter(app,SpCameraStorage.uriFor(app,jpeg)))
+        raw.copyTo(capture.dng)
+        SpCameraDevelop.retainLateOriginal(app,capture,recipe,true)
+        assertPrivate(capture.original(true),true,false);assertEquals(id,originalShot(capture.original(true)).id)
+        assertEquals(rawHash,hash(capture.original(true)));assertEquals(jpegHash,hash(jpeg))
+        assertEquals(rawHash,hash(raw))
+        assertEquals(0,media.writes)
+        assertNull(capture.readQueued());assertNull(capture.readInterrupted())
+    }
+    @Test fun actualPriorProcessRecoveryPreservesBothFilesNeverPublishesMissingExplicitRaw(){
+        val raw=fixture;val rawHash=hash(raw)
+        data class Case(val capture:SpCameraCaptureFiles,val request:SpCameraCaptureFiles.Request,
+                        val jpegHash:String,val keptRaw:Boolean)
+        val cases=(0..5).map{index->
+            val capture=SpCameraStorage.newCapture(app,1725123456789L+index*1000)
+            val dedicated=index==5
+            val settings=snapshot(dedicated=dedicated)
+            val request=SpCameraDevelop.shutterRequest(recipe(settings),useDng=index!=2,appOnly=false,
+                dedicatedRawOnly=dedicated)
+            capture.recordShutter(request)
+            val jpegHash=realJpeg(capture.jpeg,index)
+            raw.copyTo(capture.dng)
+            capture.enqueue(request)
+            when(index){
+                0,5->assertTrue(capture.dng.delete()) // previously complete RAW is missing
+                1->capture.dng.writeBytes(byteArrayOf()) // truncated to zero, not an original
+                2->Unit // contradicts explicit RAW choice; preserve both, no JPEG print
+                3->assertEquals(capture.original(true),capture.retainCompleted(true)) // already filed, not republish
+                4->{capture.start();assertTrue(capture.dng.delete())} // previous process may have started a print
+            }
+            Case(capture,request,jpegHash,index in setOf(2,3))
+        }
+        assertEquals(6,SpCameraStorage.previousCaptures(app,System.currentTimeMillis()+60_000).size)
+        SpCameraDevelop.recover(app,System.currentTimeMillis()+60_000)
+        assertEquals(6,SpCameraDevelop.shots.value.size)
+        for(case in cases){
+            val c=case.capture
+            val jpeg=c.original(false)
+            assertEquals(case.jpegHash,hash(jpeg))
+            assertNull(c.readQueued());assertNull(c.readInterrupted())
+            val selected=c.original(case.keptRaw)
+            assertPrivate(selected,case.keptRaw,!case.keptRaw)
+            assertEquals(case.request,SpCameraStorage.retainedShutter(app,SpCameraStorage.uriFor(app,selected)))
+            if(case.keptRaw)assertEquals(rawHash,hash(c.original(true)))
+            else assertFalse(c.original(true).isFile)
+        }
+        // Recovery is idempotent; no second develop or public row even if
+        // the same startup callback is delivered again.
+        val ids=SpCameraDevelop.shots.value.map{it.id}
+        SpCameraDevelop.recover(app,System.currentTimeMillis()+60_000)
+        assertEquals(ids,SpCameraDevelop.shots.value.map{it.id})
+        assertEquals(rawHash,hash(raw));assertEquals(0,media.writes)
+    }
+
+    private class NoPublicMedia:ContentProvider(){
+        @Volatile var writes=0
+        override fun onCreate()=true
+        override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor?=null
+        override fun getType(uri:Uri)="image/jpeg"
+        override fun insert(uri:Uri,values:ContentValues?):Uri?{writes++;throw AssertionError("unexpected public insert")}
+        override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?):Int{writes++;throw AssertionError("unexpected public update")}
+        override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int{writes++;throw AssertionError("unexpected public delete")}
+        override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{writes++;throw AssertionError("unexpected public file open")}
+    }
+}

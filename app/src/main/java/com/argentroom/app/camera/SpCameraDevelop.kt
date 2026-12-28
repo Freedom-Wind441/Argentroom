@@ -169,6 +169,8 @@ internal data class SpCameraShot(
     val captureProofIsRaw: Boolean = false,
     val captureReport:CameraCaptureReport?=null,
     val meterUnavailable:Boolean=false,
+    /** Explicit RAW intent could not be satisfied; only its private JPEG is available. */
+    val rawUnavailable:Boolean=false,
 )
 
 /** One immutable choice of stock, paper and defaults for both the print and its sidecar.
@@ -263,8 +265,10 @@ internal object SpCameraDevelop {
             )
         } catch (failure: Exception) {
             val retained = runCatching { capture.keepOriginal(useDng, retainBackupDng = true) }.getOrNull() ?: throw failure
-            val phase = if (appOnly) SpShotPhase.APP_ONLY else SpShotPhase.FAILED
-            addShot(app, retained, recipe, phase, failed = true)
+            val strict = recipe.shotSettings.requiresRawOriginal(dedicatedRawOnly)
+            val raw = retained.extension.equals("dng",ignoreCase=true)
+            val phase = if (appOnly && !strict) SpShotPhase.APP_ONLY else SpShotPhase.FAILED
+            addShot(app,retained,recipe,phase,failed=true,retainOnlyRaw=strict&&raw,rawUnavailable=strict&&!raw)
             Diag.w("camera journal failed: ${failure.javaClass.simpleName}")
             return null
         }
@@ -276,6 +280,12 @@ internal object SpCameraDevelop {
         } catch (failure: Throwable) {
             runCatching { sidecar?.close() }
             throw failure
+        }
+        if (id == null) {
+            // The durable queue refused a missing explicit RAW source. There is
+            // no develop job or contact-frame work, only a private recovery.
+            runCatching { sidecar?.close() }
+            return null
         }
         if (sidecar != null) {
             val job = scope.launch(contactLane) {
@@ -327,7 +337,7 @@ internal object SpCameraDevelop {
             .onFailure { Diag.w("camera companion retain failed: ${it.javaClass.simpleName}") }
             .getOrNull() ?: return null
         Diag.w("camera RAW unavailable; unprinted JPEG companion retained")
-        return addShot(app,file,recipe,SpShotPhase.FAILED,failed=true)
+        return addShot(app,file,recipe,SpShotPhase.FAILED,failed=true,rawUnavailable=true)
     }
 
     /** Salvage a valid file arriving after timeout/failure into private storage without publishing. */
@@ -344,8 +354,15 @@ internal object SpCameraDevelop {
         // Both callbacks run on the same serial intake lane. The first one
         // owns the notice. The second file is still available in private storage.
         val stem = retained.nameWithoutExtension
-        if (shots.value.none { it.name.substringBeforeLast('.') == stem }) {
-            addShot(app, retained, recipe, SpShotPhase.FAILED, failed = true, retainOnlyRaw = isDng)
+        val previous = shots.value.lastOrNull { it.name.substringBeforeLast('.') == stem }
+        if (previous == null) {
+            addShot(app, retained, recipe, SpShotPhase.FAILED, failed = true, retainOnlyRaw = isDng,
+                rawUnavailable = !isDng && recipe.shotSettings.requiresRawOriginal())
+        } else if (isDng && previous.phase == SpShotPhase.FAILED && previous.rawUnavailable) {
+            // A late genuine RAW may replace the failed shot's editor target,
+            // never its publication status. The retained JPEG stays private.
+            val uri = SpCameraStorage.uriFor(app,retained)
+            setShot(previous.id) { it.copy(original=uri,name=retained.name,retainOnlyRaw=true,rawUnavailable=false) }
         }
     }
 
@@ -366,10 +383,20 @@ internal object SpCameraDevelop {
                 val interrupted = capture.readInterrupted()
                 when {
                     interrupted != null -> {
-                        val original = capture.retainAvailablePrivate(preferRaw = interrupted.useDng) ?: return@runCatching
-                        addShot(app, original, interrupted.recipe(), phase = SpShotPhase.FAILED)
+                        val strict = interrupted.shotSettings.requiresRawOriginal(interrupted.dedicatedRawOnly)
+                        val original = capture.retainAvailablePrivate(preferRaw = interrupted.useDng || strict)
+                            ?: return@runCatching
+                        val raw = original.extension.equals("dng", ignoreCase = true)
+                        addShot(app, original, interrupted.recipe(), phase = SpShotPhase.FAILED,
+                            retainOnlyRaw = strict && raw,rawUnavailable = strict && !raw)
                     }
-                    queued != null && queued.dedicatedRawOnly && capture.dng.length() > 0L ->
+                    // The old implementation recomputed "raw" from file
+                    // length inside enqueue, accidentally publishing the JPEG
+                    // if a queued explicit DNG disappeared before restart.
+                    queued != null && !cameraQueuedSourceAllowed(queued.useDng,queued.shotSettings,
+                        queued.dedicatedRawOnly,capture.hasStagedDng()) ->
+                        retainStrictRawWithoutPrint(app,capture,queued.recipe())
+                    queued != null && queued.dedicatedRawOnly && capture.hasStagedDng() ->
                         enqueue(app, capture, queued.recipe(), useDng = true,
                             appOnly = queued.appOnly, dedicatedRawOnly = true)
                     queued != null && capture.jpeg.length() > 0L -> {
@@ -384,9 +411,12 @@ internal object SpCameraDevelop {
                         // Orphan file from a crash before journal commit: retain privately without
                         // guessing user consent to publish to the public gallery.
                         val admission = capture.readShutter()
-                        val original = capture.retainAvailablePrivate(preferRaw = admission?.useDng == true)
+                        val strict = admission != null && admission.shotSettings.requiresRawOriginal(admission.dedicatedRawOnly)
+                        val original = capture.retainAvailablePrivate(preferRaw = admission?.useDng == true || strict)
                         if (admission != null && original != null) {
-                            addShot(app, original, admission.recipe(), phase = SpShotPhase.FAILED)
+                            val raw = original.extension.equals("dng", ignoreCase = true)
+                            addShot(app, original, admission.recipe(), phase = SpShotPhase.FAILED,
+                                retainOnlyRaw = strict && raw, rawUnavailable = strict && !raw)
                         }
                     }
                     else -> capture.discard()
@@ -398,11 +428,28 @@ internal object SpCameraDevelop {
     private fun SpCameraCaptureFiles.Request.recipe(): SpCameraRecipe =
         SpCameraRecipe(film, SpCameraMetering.parse(metering), exposureEv, square, filmicLc, checkRawMeter, shotSettings)
 
+    /** No publication is retried for a missing RAW. Existing retained RAW
+     * and JPEG companions are both preserved, with the original shutter
+     * recipe still available when the photographer deliberately opens them. */
+    private fun retainStrictRawWithoutPrint(app:Context,capture:SpCameraCaptureFiles,recipe:SpCameraRecipe) {
+        val original=capture.retainAvailablePrivate(preferRaw=true)
+        if(original!=null){
+            val raw=original.extension.equals("dng",ignoreCase=true)
+            addShot(app,original,recipe,SpShotPhase.FAILED,retainOnlyRaw=raw,rawUnavailable=!raw)
+        }
+        Diag.w("camera RAW queue missing or inconsistent source; no automatic print")
+    }
+
     private fun enqueue(
         app: Context, capture: SpCameraCaptureFiles, recipe: SpCameraRecipe,
         useDng: Boolean, appOnly: Boolean, dedicatedRawOnly: Boolean = false,
-    ): Long {
-        val raw = useDng && capture.dng.length() > 0L
+    ): Long? {
+        val stagedDng = capture.hasStagedDng()
+        if (!cameraQueuedSourceAllowed(useDng,recipe.shotSettings,dedicatedRawOnly,stagedDng)) {
+            retainStrictRawWithoutPrint(app,capture,recipe)
+            return null
+        }
+        val raw = useDng && stagedDng
         val file = if (raw) capture.dng else capture.jpeg
         val id = addShot(app, file, recipe, SpShotPhase.WAITING, dedicatedRawOnly = dedicatedRawOnly)
         ensureWorker()
@@ -415,6 +462,7 @@ internal object SpCameraDevelop {
         failed: Boolean = phase == SpShotPhase.FAILED,
         retainOnlyRaw: Boolean = false,
         dedicatedRawOnly: Boolean = false,
+        rawUnavailable: Boolean = false,
     ): Long {
         val id = ids.incrementAndGet()
         val shot = SpCameraShot(
@@ -429,6 +477,7 @@ internal object SpCameraDevelop {
             failed = failed,
             retainOnlyRaw = retainOnlyRaw,
             dedicatedRawOnly = dedicatedRawOnly,
+            rawUnavailable = rawUnavailable,
         )
         // Only the most recent shot is displayed. Keep prior results and
         // URIs for status / navigation without a roll of duplicate bitmaps.
@@ -592,10 +641,13 @@ internal object SpCameraDevelop {
             return
         }
         val uri = SpCameraStorage.uriFor(app, retained)
+        val missingRaw=p.recipe.shotSettings.requiresRawOriginal(p.dedicatedRawOnly)&&
+            !retained.extension.equals("dng",ignoreCase=true)
         setShot(p.id) {
             it.copy(
-                original = uri, name = retained.name, phase = SpShotPhase.APP_ONLY,
-                failed = !recipeSaved || retained != planned,
+                original = uri, name = retained.name, phase = if(missingRaw)SpShotPhase.FAILED else SpShotPhase.APP_ONLY,
+                failed = !recipeSaved || retained != planned || missingRaw,
+                rawUnavailable=missingRaw, retainOnlyRaw=it.retainOnlyRaw&&!missingRaw,
             )
         }
     }
@@ -607,7 +659,10 @@ internal object SpCameraDevelop {
             runCatching {
                 val file = p.capture.keepOriginal(p.useDng, retainBackupDng = p.preserveBackupDng)
                 val uri = SpCameraStorage.uriFor(p.app, file)
-                setShot(p.id) { it.copy(original = uri, name = file.name) }
+                val missingRaw=p.recipe.shotSettings.requiresRawOriginal(p.dedicatedRawOnly)&&
+                    !file.extension.equals("dng",ignoreCase=true)
+                setShot(p.id) { it.copy(original=uri,name=file.name,rawUnavailable=missingRaw,
+                    retainOnlyRaw=it.retainOnlyRaw&&!missingRaw) }
                 uri
             }.onFailure { Diag.w("camera could not keep original: ${it.javaClass.simpleName}") }.getOrNull()
         }
@@ -852,7 +907,7 @@ internal object SpCameraDevelop {
                     else->CaptureFallback.RAW_DECODE
                 }
                 p.preserveBackupDng = true
-                if (shotSettings.shutterEvidence?.let { it.requestedRaw && !it.quickJpeg } == true) {
+                if (shotSettings.requiresRawOriginal()) {
                     // New RAW shutters never publish a vendor JPEG without
                     // consent. The genuine DNG remains the editable original.
                     Diag.w("camera RAW rejected (${decodeFailure.javaClass.simpleName}); both originals kept, no JPEG print")

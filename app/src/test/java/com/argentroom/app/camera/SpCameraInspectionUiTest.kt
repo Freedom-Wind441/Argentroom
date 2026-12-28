@@ -167,6 +167,24 @@ class SpCameraInspectionUiTest {
         compose.runOnIdle { assertEquals(listOf(shot.original), opened) }
     }
 
+    @Test fun missingExplicitRawClearlyShowsTheUnprintedCompanionAndLateRawReplacesOnlyEditorTarget() {
+        val jpeg=shot.copy(original=Uri.parse("content://camera/original/7.jpg"),name="7.jpg",
+            phase=SpShotPhase.FAILED,failed=true,rawUnavailable=true,latent=sample)
+        mount(jpeg,scale=2f)
+        status(R.string.camera_raw_companion_kept)
+        assertEquals(R.string.camera_raw_companion_kept,RollNotices(emptyList()).read(listOf(jpeg)))
+        control(R.string.camera_proof_edit).assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(jpeg.original),opened)
+            frame=jpeg.copy(original=shot.original,name=shot.name,rawUnavailable=false,retainOnlyRaw=true)
+            live=frame
+        }
+        status(R.string.camera_proof_raw_retained)
+        control(R.string.camera_proof_edit).assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(jpeg.original,shot.original),opened) }
+        capture("strict-raw-companion")
+    }
+
     @Test fun publishedPrintWithoutItsExactSidecarRemainsPublishedButShowsAWarning() {
         val result = Uri.parse("content://media/external/images/media/205")
         val saved = shot.published(result, sample, shot.original)

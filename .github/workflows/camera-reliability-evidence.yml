@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/proxy-identity-app-proof', 'research/editor-live-source-revision', 'research/dng-calibration-receipt']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/proxy-identity-app-proof', 'research/editor-live-source-revision', 'research/dng-calibration-receipt', 'research/strict-raw-queue-recovery']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision' || github.ref == 'refs/heads/research/dng-calibration-receipt')
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision' || github.ref == 'refs/heads/research/dng-calibration-receipt' || github.ref == 'refs/heads/research/strict-raw-queue-recovery')
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (github.ref == 'refs/heads/research/proxy-identity-app-proof' || github.ref == 'refs/heads/research/editor-live-source-revision') && 50 || 30 }}
     steps:
@@ -101,6 +101,15 @@ jobs:
               ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
                 --tests '*ActualGalleryJpegRoundTripTest' --stacktrace
             fi
+          elif [[ "$GITHUB_REF" == refs/heads/research/strict-raw-queue-recovery ]]; then
+            export ARGENTROOM_STRICT_RAW_PROOF=1
+            export ARGENTROOM_STRICT_RAW_FIXTURE="$RUNNER_TEMP/strict-raw-iphone-xs.dng"
+            # Actual CC0 sensor original; no file from the user and no decoder substitution.
+            curl -fSL --retry 2 --connect-timeout 30 --max-time 120 'https://raw.pixls.us/getfile.php/3372/nice/Apple%20-%20iPhone%20XS%20-%2016bit%20%284%3A3%29.dng' -o "$ARGENTROOM_STRICT_RAW_FIXTURE"
+            printf '%s  %s\n' 50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6 "$ARGENTROOM_STRICT_RAW_FIXTURE" | sha256sum -c -
+            ./gradlew --no-daemon -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+              --tests '*CameraRawQueueRecoveryTest' --tests '*SpCameraCaptureFilesTest' \
+              --tests '*SpCameraCaptureResultTest' --tests '*SpCameraInspectionUiTest' --stacktrace
           elif [[ "$GITHUB_REF" == refs/heads/research/dng-calibration-receipt ]]; then
             export ARGENTROOM_DNG_CALIBRATION_FIXTURES="$RUNNER_TEMP/dng-calibration-public"
             export ARGENTROOM_CAPTURE_EVIDENCE_PROOFS=1

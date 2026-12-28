@@ -21,6 +21,15 @@ internal fun cameraSaveChoice(api: Int, writeGranted: Boolean, appOnlyChosen: Bo
 internal fun keepShotPrivate(api: Int, writeGranted: Boolean, appOnlyAtShutter: Boolean): Boolean =
     appOnlyAtShutter || (api <= 28 && !writeGranted)
 
+/** A new explicit RAW shutter is not consent to develop its JPEG companion.
+ * Keep the old journal semantics only when it never recorded RAW-only intent. */
+internal fun CameraShotSettings?.requiresRawOriginal(dedicatedRawOnly: Boolean = false): Boolean =
+    dedicatedRawOnly || this?.shutterEvidence?.let { it.requestedRaw && !it.quickJpeg } == true
+
+internal fun cameraQueuedSourceAllowed(
+    useDng: Boolean, settings: CameraShotSettings?, dedicatedRawOnly: Boolean, stagedDng: Boolean,
+): Boolean = !settings.requiresRawOriginal(dedicatedRawOnly) || useDng && stagedDng
+
 /** A capture is staged until its selected original is kept for the editor. */
 internal class SpCameraCaptureFiles(private val directory: File, private val stem: String) {
     data class Request(
@@ -36,6 +45,9 @@ internal class SpCameraCaptureFiles(private val directory: File, private val ste
     private val staging = File(directory, STAGING)
     val jpeg = File(staging, "$stem.jpg")
     val dng = File(staging, "$stem.dng")
+    /** Existence only admits the queued route, not a valid RAW decode. */
+    fun hasStagedDng(): Boolean = dng.isFile && dng.length() > 0L
+
     private val pending = File(staging, "$stem.pending")
     private val running = File(staging, "$stem.running")
     private val temporary = File(staging, "$stem.tmp")
