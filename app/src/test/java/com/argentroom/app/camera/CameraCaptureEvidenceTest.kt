@@ -96,6 +96,43 @@ class CameraCaptureEvidenceTest {
         file.delete()
     }
 
+    @Test fun developExposureOptionalFieldsAreExactAndNeverInventUnknownMeasurements(){
+        val file=File(ctx.cacheDir,"exposure-receipt.jpg");actualJpeg(file,64,48)
+        val p=com.argentroom.engine.CameraParams(exposureCompensationEv=.75f,autoExposureMethod="spot_point",
+            autoExposureLocked=true,autoExposureLockEv=-1.25f,meteringPoint=.3f to .7f,meteringPointRotation=0)
+        val fact=CameraAttemptFacts(CaptureActualInput.JPEG,CaptureFallback.NONE)
+        fact.observeDevelopExposure(p)
+        val extent=CaptureExtent(64,48)
+        fact.decoded=CaptureDecodedGeometry(extent,extent)
+        fact.rendered=CaptureRenderGeometry(extent,extent,extent);fact.encoded=extent
+        val report=checkNotNull(fact.report(settings,file))
+        val actual=report.developExposure!!
+        assertEquals(SpCameraMetering.SPOT_POINT,actual.mode)
+        assertEquals(.75f,actual.filmCompensationEv)
+        assertEquals(com.argentroom.app.look.ExposureMeterAnchor("spot_point",-1.25f,.3f,.7f,0),actual.frozen)
+        assertEquals(report,CameraCaptureReport.read(report.json()))
+        val old=report.copy(developExposure=null)
+        assertEquals(old,CameraCaptureReport.read(report.json().apply{remove("developExposure")}))
+        for(bad in listOf(
+            actual.json().put("filmEV","0.75"),
+            actual.json().put("mode","unknown"),
+            actual.json().apply{getJSONObject("frozen").put("x",2)},
+            actual.json().apply{getJSONObject("frozen").put("ev","-1.25")},
+            actual.json().apply{getJSONObject("frozen").put("rotation",90.5)},
+            actual.json().put("mode","AVERAGE"),
+        )) assertEquals(old,CameraCaptureReport.read(report.json().put("developExposure",bad)))
+        val rawAttempt=CameraAttemptFacts(CaptureActualInput.DNG,CaptureFallback.NONE)
+        rawAttempt.observeDevelopExposure(p.copy(autoExposureLockEv=-3f))
+        assertEquals(actual,fact.developExposure)
+        val off=CaptureDevelopExposure.from(p.copy(autoExposure=false))!!
+        assertEquals(SpCameraMetering.OFF,off.mode);assertNull(off.frozen)
+        val oldStyle=CaptureDevelopExposure.from(p.copy(autoExposureMethod="center_weighted",autoExposureLocked=false))!!
+        assertEquals(SpCameraMetering.CENTER_WEIGHTED,oldStyle.mode);assertNull(oldStyle.frozen)
+        assertNull(CaptureDevelopExposure.from(p.copy(autoExposureMethod="unknown")))
+        assertNull(CaptureDevelopExposure.from(p.copy(meteringPoint=null)))
+        file.delete()
+    }
+
     @Test fun nativeMaximumRequestAndActualDecodedSizeRemainSeparate(){
         val choice=CameraShutterEvidence(CapturePlanRoute.MAX_NATIVE,true,false,3.4f,3.4f,23,23,6.4f,CaptureExtent(8192,6144))
         val fact=CameraAttemptFacts(CaptureActualInput.DNG,CaptureFallback.NONE)

@@ -7,11 +7,14 @@ import android.content.ContentValues
 import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.argentroom.app.camera.*
 import com.argentroom.app.editor.SourceRotation
 import com.argentroom.app.editor.prepareIncomingImage
 import com.argentroom.app.export.*
@@ -193,6 +196,104 @@ class ActualGalleryJpegRoundTripTest {
                 println(line)
                 System.getenv("ARGENTROOM_JPEG_SOURCE_EVIDENCE")?.let{File(it).appendText(line+"\n")}
             }
+        }
+    }
+
+    @Test fun actualRenderedCameraExposureReceiptObservesTheFrozenNativeParametersOnly()=runBlocking{
+        val assets=System.getenv("ARGENTROOM_JPEG_HOST_ENGINE_ASSETS")
+        if(System.getenv("ARGENTROOM_METER_RECEIPT_PROOF")!="1")
+            assumeTrue("actual native host JNI not requested",assets!=null)
+        val ctx=RuntimeEnvironment.getApplication()
+        val file=File(ctx.cacheDir,"meter-capture-fixture.jpg")
+        val bitmap=Bitmap.createBitmap(320,240,Bitmap.Config.ARGB_8888)
+        // Real JPEG codec input of a generated bright-window/dark-subject scene.
+        bitmap.setPixels(IntArray(320*240){i->
+            val x=i%320;val y=i/320
+            val v=if(x>210&&y<150)225+(x+y)%25 else 26+(x/6+y/7)%28
+            Color.rgb(v,v,v)
+        },0,320,0,0,320,240)
+        file.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG,96,it))}
+        bitmap.recycle()
+        val sourceSha=sha(file)
+        val uri=Uri.parse("content://meter-native-proof/photo")
+        attach(ctx,"meter-native-proof",Original(file))
+        shadowOf(ctx.contentResolver).registerInputStreamSupplier(uri){file.inputStream()}
+        val settings=CameraShotSettings("fujifilm_velvia_100","kodak_2383",ColourIntent.CLASSIC,
+            ColorSpace.SRGB,95,FrameSpec.NONE,false,false,false)
+        SpektraEngine(requireNotNull(assets)).use{engine->
+            val profiles=engine.listProfiles()
+            val outputs=ArrayList<String>()
+            val modes=listOf(SpCameraMetering.ADAPTIVE_MATRIX,SpCameraMetering.SPOT_POINT,
+                SpCameraMetering.CENTER_WEIGHTED,SpCameraMetering.OFF,SpCameraMetering.ADAPTIVE_MATRIX)
+            for((index,mode) in modes.withIndex()){
+                val observe=index!=4 // identical first measurement, no receipt observer
+                val photo=File(ctx.cacheDir,"meter-proof-$index.jpg")
+                val gallery=attach(ctx,MediaStore.AUTHORITY,Gallery(photo,200L+index))
+                shadowOf(ctx.contentResolver).apply{
+                    registerOutputStreamSupplier(gallery.uri){photo.outputStream()}
+                    registerInputStreamSupplier(gallery.uri){photo.inputStream()}
+                }
+                val facts=CameraAttemptFacts(CaptureActualInput.JPEG,CaptureFallback.NONE)
+                var anchor:ExposureMeterAnchor?=null
+                var receipt:CameraCaptureReport?=null
+                val src=BatchExportSource(uri,file.name,SourceKind.PHOTO,
+                    onSourceDecoded={state,image->
+                        anchor=when(mode){
+                            SpCameraMetering.ADAPTIVE_MATRIX->ExposureMeterAnchor("adaptive_matrix",
+                                engine.meterExposureEv(image,state.toParams()).toFloat())
+                            SpCameraMetering.SPOT_POINT->checkNotNull(measureLinearPoint(image,
+                                MeteringRegion(0,0,image.width,image.height),.20f,.70f,0))
+                            else->null
+                        }
+                        state.meteringAnchor=anchor
+                        if(mode==SpCameraMetering.SPOT_POINT) state.autoExposureMethod="spot_point"
+                    },
+                    onDecodedGeometry={facts.decoded=it},
+                    onRenderGeometry={facts.rendered=it},
+                    onEncodedGeometry={facts.encoded=it},
+                    onCaptureDevelopExposure=if(observe)facts::observeDevelopExposure else null,
+                    onPrepared={_,_->receipt=checkNotNull(facts.report(settings,file))})
+                val result=runBatchExport(ctx,engine,listOf(src),
+                    BatchEditSource.OwnEdits{ownEditFor(null,profiles){state,_->
+                        state.filmProfile="fujifilm_velvia_100";state.scanFilm=true;state.crop=false
+                        state.outputColorSpace=ColorSpace.SRGB
+                        state.grainActive=false;state.halationActive=false
+                        state.autoExposure=mode.method!=null
+                        state.autoExposureMethod=if(mode==SpCameraMetering.SPOT_POINT)"center_weighted" else mode.method?:"center_weighted"
+                        state.exposureCompensationEv=.75f
+                    }},
+                    ExportOptions(ExportFormat.JPEG,95,ExportSize.FULL,0,"meter-proof-$index",
+                        renderMode=ExportRenderMode.EXACT),false,System.currentTimeMillis(),
+                    BatchExportProgress(2700L+index,1,0,0,null,false),fastNoiseOverride=false)
+                assertTrue(result.toString(),result is ExportTerminalOutcome.Success)
+                assertEquals(1,gallery.inserts);assertEquals(1,gallery.publishes);assertEquals(0,gallery.deletes)
+                val record=checkNotNull(receipt)
+                assertEquals(CaptureExtent(320,240),record.encoded)
+                val observed=record.developExposure
+                if(observe){
+                    assertEquals(CaptureDevelopExposure(mode,.75f,anchor),observed)
+                    assertEquals(record,CameraCaptureReport.read(record.json()))
+                }else assertNull(observed)
+                if(mode==SpCameraMetering.SPOT_POINT){
+                    assertNotNull(anchor);assertTrue(anchor!!.ev>0f)
+                    assertEquals(.20f,anchor!!.x!!,.005f)
+                    assertEquals(.70f,anchor!!.y!!,.005f)
+                }
+                if(mode==SpCameraMetering.ADAPTIVE_MATRIX)assertNotNull(anchor)
+                val decoded=checkNotNull(BitmapFactory.decodeFile(photo.absolutePath))
+                try{
+                    val pixels=IntArray(decoded.width*decoded.height)
+                    decoded.getPixels(pixels,0,decoded.width,0,0,decoded.width,decoded.height)
+                    val b=ByteBuffer.allocate(pixels.size*4);pixels.forEach{b.putInt(it)};b.flip()
+                    outputs+=sha(b)
+                }finally{decoded.recycle()}
+                assertEquals(sourceSha,sha(file))
+                println("DEVELOP_RECEIPT mode=${mode.name} recorded=$observe filmEV=.75 frozen=${anchor?.ev} point=${anchor?.x},${anchor?.y} pixels_sha=${outputs.last()}")
+            }
+            // A duplicate exact recipe without the passive observer must
+            // produce the same encoded photo pixels; spot and classic are
+            // separate routes, not assumed equivalent to a matrix.
+            assertEquals(outputs.first(),outputs.last())
         }
     }
 

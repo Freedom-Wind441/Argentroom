@@ -748,6 +748,7 @@ internal object SpCameraDevelop {
                     onDecodedGeometry={facts.decoded=it},
                     onRenderGeometry={facts.rendered=it},
                     onEncodedGeometry={facts.encoded=it},
+                    onCaptureDevelopExposure=facts::observeDevelopExposure,
                     onSourceDecoded={state,image->
                         // Compute the same, source-local decision once on the
                         // actual input after framing proof, before film render.

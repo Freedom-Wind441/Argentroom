@@ -66,4 +66,10 @@
     <string name="capture_evidence_dng_shutter">Exposure time · recorded</string>
     <string name="capture_evidence_dng_baseline">BaselineExposure · file EV</string>
     <string name="capture_evidence_dng_disclosure">These are values written into the original DNG, not proof of same-shutter camera metadata or the white balance actually applied during development.</string>
+    <string name="capture_evidence_meter_group">Development metering and exposure</string>
+    <string name="capture_evidence_meter_mode">Film metering mode actually rendered</string>
+    <string name="capture_evidence_meter_ev">Frozen scene-linear metering</string>
+    <string name="capture_evidence_meter_point">Point in upright original (left / top)</string>
+    <string name="capture_evidence_film_ev">Manual film exposure compensation</string>
+    <string name="capture_evidence_meter_disclosure">Hardware AE is separate. Only recorded scene-linear decisions have an EV here; an absent value is not zero. Film compensation changes film exposure, not necessarily final print brightness.</string>
 </resources>

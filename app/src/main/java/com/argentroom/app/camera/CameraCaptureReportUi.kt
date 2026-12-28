@@ -122,6 +122,18 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
         stringResource(R.string.capture_evidence_canvas) to report.render.canvas.text(),
         stringResource(R.string.capture_evidence_encoded) to (report.encoded?.text()?:stringResource(R.string.capture_evidence_unknown)),
     )
+    val develop=report.developExposure
+    val developRows=develop?.let{d->
+        buildList {
+            add(stringResource(R.string.capture_evidence_meter_mode) to stringResource(d.mode.labelRes))
+            d.frozen?.let{anchor->
+                add(stringResource(R.string.capture_evidence_meter_ev) to "${formatEv(anchor.ev)} EV")
+                if(anchor.x!=null&&anchor.y!=null) add(stringResource(R.string.capture_evidence_meter_point) to
+                    String.format(Locale.ROOT,"%.1f%% / %.1f%%",anchor.x*100,anchor.y*100))
+            }
+            add(stringResource(R.string.capture_evidence_film_ev) to "${formatEv(d.filmCompensationEv)} EV")
+        }
+    }.orEmpty()
     val calibration=report.sourceHeader.rawCalibration.takeIf{report.input==CaptureActualInput.DNG}
     fun Double.recorded()=String.format(Locale.ROOT,"%.6g",this)
     val calibrationRows=listOfNotNull(
@@ -150,6 +162,11 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
             modifier=Modifier.semantics{heading()})
         group(stringResource(R.string.capture_evidence_route_group),rows)
         group(stringResource(R.string.capture_evidence_geometry_group),sizes)
+        if(developRows.isNotEmpty()){
+            group(stringResource(R.string.capture_evidence_meter_group),developRows)
+            Text(stringResource(R.string.capture_evidence_meter_disclosure),color=secondary,style=MaterialTheme.typography.bodySmall,
+                modifier=Modifier.padding(vertical=8.dp))
+        }
         if(calibrationRows.isNotEmpty()){
             group(stringResource(R.string.capture_evidence_dng_calibration),calibrationRows)
             Text(stringResource(R.string.capture_evidence_dng_disclosure),color=secondary,style=MaterialTheme.typography.bodySmall,
