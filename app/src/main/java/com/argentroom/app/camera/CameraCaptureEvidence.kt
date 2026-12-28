@@ -179,13 +179,16 @@ internal data class CaptureSourceHeader(
     val jpegFile:CaptureExtent?,
     val focalMm:Float?,
     val equivalentMm:Int?,
+    val rawCalibration:DngInputCalibration?=null,
 ){
     init{
         require(focalMm==null||focalMm.isFinite()&&focalMm in .01f..10000f)
         require(equivalentMm==null||equivalentMm in 1..1200)
     }
     fun json()=JSONObject().putNullable("jpegFile",jpegFile?.json())
-        .putNullable("focal",focalMm?.toDouble()).putNullable("equivalent",equivalentMm)
+        .putNullable("focal",focalMm?.toDouble()).putNullable("equivalent",equivalentMm).apply{
+            rawCalibration?.present()?.let{put("rawCalibration",it.json())}
+        }
     companion object{
         fun read(file:File,input:CaptureActualInput):CaptureSourceHeader{
             val exif=runCatching{ExifInterface(file)}.getOrNull()
@@ -194,10 +197,12 @@ internal data class CaptureSourceHeader(
                     ?.takeIf{it.isFinite()&&it in .01f..10000f}
             val eq=exif?.getAttributeInt(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM,0)
                 ?.takeIf{it in 1..1200}
-            return CaptureSourceHeader(if(input==CaptureActualInput.JPEG)encodedImageExtent(file)else null,f,eq)
+            return CaptureSourceHeader(if(input==CaptureActualInput.JPEG)encodedImageExtent(file)else null,f,eq,
+                if(input==CaptureActualInput.DNG)DngInputCalibrationReader.read(file)else null)
         }
         fun read(json:JSONObject)=CaptureSourceHeader(json.extentOrNull("jpegFile"),
-            json.floatOrNull("focal"),json.intOrNull("equivalent"))
+            json.floatOrNull("focal"),json.intOrNull("equivalent"),
+            json.optJSONObject("rawCalibration")?.readDngCalibration())
     }
 }
 
@@ -246,7 +251,9 @@ internal data class CameraCaptureReport(
             CameraCaptureReport(j.optJSONObject("choice")?.let{checkNotNull(CameraShutterEvidence.read(it))},
                 CaptureActualInput.valueOf(j.getString("input")),CaptureFallback.valueOf(j.getString("fallback")),
                 CameraPixelLimit.valueOf(j.getString("cap")),j.getDouble("rawCropRatio").toFloat(),
-                CaptureSourceHeader.read(j.getJSONObject("source")),
+                CaptureSourceHeader.read(j.getJSONObject("source")).let{header->
+                    if(j.getString("input")==CaptureActualInput.DNG.name)header else header.copy(rawCalibration=null)
+                },
                 j.optJSONObject("precision")?.let{checkNotNull(CaptureRawPrecision.read(it))},
                 CaptureDecodedGeometry(CaptureExtent.read(j.getJSONArray("decoded")),CaptureExtent.read(j.getJSONArray("linearCrop"))),
                 CaptureRenderGeometry(CaptureExtent.read(j.getJSONArray("rendered")),CaptureExtent.read(j.getJSONArray("photo")),CaptureExtent.read(j.getJSONArray("canvas"))),
@@ -276,3 +283,25 @@ private fun JSONObject.putNullable(key:String,value:Any?)=put(key,value?:JSONObj
 private fun JSONObject.floatOrNull(key:String)=if(isNull(key))null else getDouble(key).toFloat()
 private fun JSONObject.intOrNull(key:String)=if(isNull(key))null else getInt(key)
 private fun JSONObject.extentOrNull(key:String)=if(isNull(key))null else CaptureExtent.read(getJSONArray(key))
+
+private fun DngInputCalibration.json()=JSONObject().apply{
+    neutral?.let{put("neutral",JSONArray().put(it.first).put(it.second).put(it.third))}
+    whiteXY?.let{put("whiteXY",JSONArray().put(it.x).put(it.y))}
+    iso?.let{put("iso",it)}
+    exposureSeconds?.let{put("exposureSeconds",it)}
+    baselineExposureEv?.let{put("baselineEV",it)}
+}
+private fun JSONObject.readDngCalibration():DngInputCalibration?{
+    fun number(key:String):Double?=(opt(key) as? Number)?.toDouble()?.takeIf{it.isFinite()}
+    fun numericArray(key:String,size:Int):List<Double>?=runCatching{
+        val a=getJSONArray(key);require(a.length()==size)
+        (0 until size).map{(a.get(it) as Number).toDouble().also{n->require(n.isFinite())}}
+    }.getOrNull()
+    return DngInputCalibration(
+        numericArray("neutral",3)?.let{runCatching{DngNeutral(it[0],it[1],it[2])}.getOrNull()},
+        numericArray("whiteXY",2)?.let{runCatching{DngWhiteXY(it[0],it[1])}.getOrNull()},
+        number("iso")?.takeIf{it in 1.0..10_000_000.0&&it==it.toInt().toDouble()&&it!=65535.0}?.toInt(),
+        number("exposureSeconds")?.takeIf{it>0&&it<=86400},
+        number("baselineEV")?.takeIf{it in -32.0..32.0},
+    ).present()
+}

@@ -59,4 +59,11 @@
     <string name="capture_evidence_native_size">实际捕获 RAW 像素阵列</string>
     <string name="capture_evidence_native_ev">同帧硬件 AE 补偿</string>
     <string name="capture_evidence_requested_ev">请求的硬件 AE 补偿</string>
+    <string name="capture_evidence_dng_calibration">DNG 文件标定记录</string>
+    <string name="capture_evidence_dng_neutral">AsShotNeutral · 文件通道顺序</string>
+    <string name="capture_evidence_dng_white_xy">AsShotWhiteXY · 记录色度</string>
+    <string name="capture_evidence_dng_iso">ISO · 文件记录</string>
+    <string name="capture_evidence_dng_shutter">快门时间 · 文件记录</string>
+    <string name="capture_evidence_dng_baseline">BaselineExposure · 文件 EV</string>
+    <string name="capture_evidence_dng_disclosure">这些数值来自原始 DNG 内的标签，并非同一快门硬件回执，也不代表显影实际使用的白平衡。</string>
 </resources>

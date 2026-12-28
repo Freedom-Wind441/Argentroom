@@ -149,4 +149,32 @@ class CameraCaptureEvidenceTest {
         assertEquals(report,CameraCaptureReport.read(report.json()))
         f.delete()
     }
+    @Test fun actualDngCalibrationIsOptionalAndCannotPolluteJpegReceipt(){
+        val path=System.getenv("ARGENTROOM_DNG_CALIBRATION_FIXTURES")
+        org.junit.Assume.assumeTrue("public DNG fixtures enabled in dedicated CI",!path.isNullOrBlank())
+        val raw=File(requireNotNull(path),"indoor-merged.dng")
+        val before=MessageDigest.getInstance("SHA-256").digest(raw.readBytes())
+        val fact=CameraAttemptFacts(CaptureActualInput.DNG,CaptureFallback.NONE)
+        val size=CaptureExtent(3036,4048)
+        fact.decoded=CaptureDecodedGeometry(size,size)
+        fact.rendered=CaptureRenderGeometry(size,CaptureExtent(2997,3996),CaptureExtent(2997,3996))
+        fact.encoded=fact.rendered!!.canvas
+        val report=checkNotNull(fact.report(settings,raw))
+        val calibration=checkNotNull(report.sourceHeader.rawCalibration)
+        assertEquals(DngNeutral(.559055,1.0,.409449),calibration.neutral)
+        assertEquals(436,calibration.iso);assertEquals(-.74,calibration.baselineExposureEv!!,0.0)
+        assertEquals(17884158.0/1073741824,calibration.exposureSeconds!!,0.0)
+        assertNull(calibration.whiteXY);assertNull(report.nativeCapture)
+        assertEquals(report,CameraCaptureReport.read(JSONObject(report.json().toString())))
+        val old=JSONObject(report.json().toString()).apply{getJSONObject("source").remove("rawCalibration")}
+        assertEquals(report.copy(sourceHeader=report.sourceHeader.copy(rawCalibration=null)),CameraCaptureReport.read(old))
+        val partial=JSONObject(report.json().toString()).apply{
+            getJSONObject("source").getJSONObject("rawCalibration").put("neutral",org.json.JSONArray().put(0).put(1).put(1)).put("iso","436")
+        }
+        assertEquals(report.copy(sourceHeader=report.sourceHeader.copy(rawCalibration=calibration.copy(neutral=null,iso=null))),CameraCaptureReport.read(partial))
+        val forged=JSONObject(report.json().toString()).put("input","JPEG")
+        assertNull(requireNotNull(CameraCaptureReport.read(forged)).sourceHeader.rawCalibration)
+        assertNull(CaptureSourceHeader.read(raw,CaptureActualInput.JPEG).rawCalibration)
+        assertArrayEquals(before,MessageDigest.getInstance("SHA-256").digest(raw.readBytes()))
+    }
 }

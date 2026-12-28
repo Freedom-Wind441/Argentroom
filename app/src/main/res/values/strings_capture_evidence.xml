@@ -59,4 +59,11 @@
     <string name="capture_evidence_native_size">Captured native RAW buffer</string>
     <string name="capture_evidence_native_ev">Same-frame hardware AE compensation</string>
     <string name="capture_evidence_requested_ev">Requested hardware AE compensation</string>
+    <string name="capture_evidence_dng_calibration">DNG file calibration tags</string>
+    <string name="capture_evidence_dng_neutral">AsShotNeutral · recorded channel order</string>
+    <string name="capture_evidence_dng_white_xy">AsShotWhiteXY · recorded chromaticity</string>
+    <string name="capture_evidence_dng_iso">ISO · recorded</string>
+    <string name="capture_evidence_dng_shutter">Exposure time · recorded</string>
+    <string name="capture_evidence_dng_baseline">BaselineExposure · file EV</string>
+    <string name="capture_evidence_dng_disclosure">These are values written into the original DNG, not proof of same-shutter camera metadata or the white balance actually applied during development.</string>
 </resources>

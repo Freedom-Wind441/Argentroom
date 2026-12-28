@@ -112,4 +112,42 @@ class CameraCaptureReportUiTest {
         compose.onNode(isDialog()).assertDoesNotExist()
         text(R.string.capture_evidence_title).assertHasClickAction()
     }
+    @Test fun recordedCalibrationIsAccessibleAndRemovedForJpegAtLargeText(){
+        RuntimeEnvironment.setFontScale(2f)
+        val path=System.getenv("ARGENTROOM_DNG_CALIBRATION_FIXTURES")
+        org.junit.Assume.assumeTrue("public DNG fixtures enabled in dedicated CI",!path.isNullOrBlank())
+        val raw=File(requireNotNull(path),"indoor-merged.dng")
+        val header=CaptureSourceHeader.read(raw,CaptureActualInput.DNG)
+        assertEquals(DngNeutral(.559055,1.0,.409449),header.rawCalibration?.neutral)
+        val real=report().copy(input=CaptureActualInput.DNG,fallback=CaptureFallback.NONE,sourceHeader=header)
+        val state=mutableStateOf(real);val open=mutableStateOf(true)
+        compose.setContent{
+            SpektraTheme(dark=true,dynamicColor=false){
+                CompositionLocalProvider(LocalSpReduceMotion provides true,LocalDensity provides Density(1f,2f)){
+                    if(open.value)CameraCaptureReportDialog(state.value,onClose={open.value=false})
+                }
+            }
+        }
+        text(R.string.capture_evidence_dng_calibration).performScrollTo().assertIsDisplayed()
+        text(R.string.capture_evidence_dng_neutral).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_dng_neutral)) and
+            hasText("0.559055 / 1.00000 / 0.409449")).assertIsDisplayed()
+        text(R.string.capture_evidence_dng_iso).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(res.getString(R.string.capture_evidence_dng_iso)) and hasText("436")).assertIsDisplayed()
+        text(R.string.capture_evidence_dng_shutter).performScrollTo().assertIsDisplayed()
+        text(R.string.capture_evidence_dng_baseline).performScrollTo().assertIsDisplayed()
+        text(R.string.capture_evidence_dng_white_xy).assertDoesNotExist()
+        text(R.string.capture_evidence_dng_disclosure).performScrollTo().assertIsDisplayed()
+        if(System.getenv("ARGENTROOM_CAPTURE_EVIDENCE_PROOFS")=="1"){
+            val image=compose.onNode(isDialog()).captureToImage().asAndroidBitmap()
+            File("build/reports/capture-evidence").also{it.mkdirs()}.resolve("dng-calibration-large-text.png").outputStream().use{
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG,100,it))
+            }
+        }
+        compose.runOnIdle{state.value=report()}
+        text(R.string.capture_evidence_dng_calibration).assertDoesNotExist()
+        text(R.string.capture_evidence_dng_neutral).assertDoesNotExist()
+        text(R.string.spcam_back).assertHasClickAction().performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+    }
 }

@@ -122,6 +122,17 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
         stringResource(R.string.capture_evidence_canvas) to report.render.canvas.text(),
         stringResource(R.string.capture_evidence_encoded) to (report.encoded?.text()?:stringResource(R.string.capture_evidence_unknown)),
     )
+    val calibration=report.sourceHeader.rawCalibration.takeIf{report.input==CaptureActualInput.DNG}
+    fun Double.recorded()=String.format(Locale.ROOT,"%.6g",this)
+    val calibrationRows=listOfNotNull(
+        calibration?.neutral?.let{stringResource(R.string.capture_evidence_dng_neutral) to
+            "${it.first.recorded()} / ${it.second.recorded()} / ${it.third.recorded()}"},
+        calibration?.whiteXY?.let{stringResource(R.string.capture_evidence_dng_white_xy) to
+            "${it.x.recorded()} / ${it.y.recorded()}"},
+        calibration?.iso?.let{stringResource(R.string.capture_evidence_dng_iso) to it.toString()},
+        calibration?.exposureSeconds?.let{stringResource(R.string.capture_evidence_dng_shutter) to "${it.recorded()} s"},
+        calibration?.baselineExposureEv?.let{stringResource(R.string.capture_evidence_dng_baseline) to "${it.recorded()} EV"},
+    )
     @Composable fun group(title:String,items:List<Pair<String,String>>){
         Text(title,color=accent,style=MaterialTheme.typography.labelLarge,
             modifier=Modifier.padding(top=10.dp,bottom=4.dp).semantics{heading()})
@@ -139,6 +150,11 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
             modifier=Modifier.semantics{heading()})
         group(stringResource(R.string.capture_evidence_route_group),rows)
         group(stringResource(R.string.capture_evidence_geometry_group),sizes)
+        if(calibrationRows.isNotEmpty()){
+            group(stringResource(R.string.capture_evidence_dng_calibration),calibrationRows)
+            Text(stringResource(R.string.capture_evidence_dng_disclosure),color=secondary,style=MaterialTheme.typography.bodySmall,
+                modifier=Modifier.padding(vertical=8.dp))
+        }
         Text(stringResource(R.string.capture_evidence_disclosure),color=secondary,style=MaterialTheme.typography.bodySmall,
             modifier=Modifier.padding(vertical=8.dp))
     }
