@@ -150,7 +150,12 @@ class ActualGalleryJpegRoundTripTest {
                 val listed=resolveBatchSources(ctx,listOf(source)).single()
                 assertEquals(SourceKind.PHOTO,listed.kind);assertEquals(source,listed.uri)
                 var decodedWidth=0;var decodedHeight=0
-                val exportSource=listed.copy(onDecodedGeometry={decodedWidth=it.decoded.width;decodedHeight=it.decoded.height})
+                var stageBytes=0L;var stageSha:String?=null;var reserved:Uri?=null
+                var encodedGeometry:com.argentroom.app.camera.CaptureExtent?=null
+                val exportSource=listed.copy(
+                    onDecodedGeometry={decodedWidth=it.decoded.width;decodedHeight=it.decoded.height},
+                    onPrepared={bytes,digest->stageBytes=bytes;stageSha=digest},
+                    onReserved={reserved=it},onEncodedGeometry={encodedGeometry=it})
                 val exportStart=System.currentTimeMillis()
                 val exportStreams=streams.get()
                 val outcome=runBatchExport(ctx,engine,listOf(exportSource),
@@ -158,8 +163,14 @@ class ActualGalleryJpegRoundTripTest {
                     ExportOptions(ExportFormat.JPEG,95,ExportSize.FULL,0,"roundtrip-$index",renderMode=ExportRenderMode.EXACT),
                     false,exportStart,BatchExportProgress(index.toLong()+1,1,0,0,null,false),
                     fastNoiseOverride=false)
-                assertTrue(outcome.toString(),outcome is ExportTerminalOutcome.Success)
-                assertEquals(1,gallery.inserts);assertEquals(1,gallery.publishes)
+                val diagnostic=org.robolectric.shadows.ShadowLog.getLogsForTag("Spektra").takeLast(35).joinToString("\n")
+                assertTrue("$outcome staged=$stageBytes reserved=$reserved inserts=${gallery.inserts} publishes=${gallery.publishes} deletes=${gallery.deletes} queries=${gallery.queries}\n$diagnostic",
+                    outcome is ExportTerminalOutcome.Success)
+                assertEquals(1,gallery.inserts);assertEquals(1,gallery.publishes);assertEquals(0,gallery.deletes)
+                assertEquals(gallery.uri,reserved)
+                assertEquals(gallery.uri.toString(),(outcome as ExportTerminalOutcome.Success).publishedUri)
+                assertEquals(row.length(),stageBytes);assertEquals(sha(row),stageSha)
+                assertEquals(com.argentroom.app.camera.CaptureExtent(4048,3036),encodedGeometry)
                 assertEquals(4048,decodedWidth);assertEquals(3036,decodedHeight)
                 val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 BitmapFactory.decodeFile(row.absolutePath,bounds)
@@ -195,7 +206,8 @@ class ActualGalleryJpegRoundTripTest {
     }
     private class Gallery(private val row:File,private val id:Long):ContentProvider(){
         val uri:Uri=Uri.withAppendedPath(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,id.toString())
-        var inserts=0;var publishes=0;var pending:Int?=null
+        var inserts=0;var publishes=0;var deletes=0;var pending:Int?=null
+        val queries=mutableListOf<String>()
         override fun onCreate()=true
         override fun getType(uri:Uri)="image/jpeg"
         override fun insert(uri:Uri,values:ContentValues?):Uri{
@@ -204,8 +216,15 @@ class ActualGalleryJpegRoundTripTest {
         }
         override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
             val cols=projection?:arrayOf(MediaStore.Images.Media._ID,MediaStore.Images.Media.IS_PENDING)
+            // Real MediaStore.setIncludePending adds a query parameter to
+            // the item URI. The row identity is its authority/path, not the
+            // entire URI string. Pending discovery is a distinct collection
+            // query and must not enumerate a published row.
+            val item=uri.authority==this.uri.authority&&uri.path==this.uri.path
+            val collection=uri.authority==this.uri.authority&&uri.path==MediaStore.Images.Media.EXTERNAL_CONTENT_URI.path
+            queries.add("${uri.path} includePending=${uri.query!=null} item=$item pending=$pending")
             return MatrixCursor(cols).apply{
-                if(pending!=null&&(uri==this@Gallery.uri||pending==1))
+                if(pending!=null&&(item||collection&&pending==1))
                     addRow(Array<Any?>(cols.size){i->when(cols[i]){
                         MediaStore.Images.Media._ID->id;MediaStore.Images.Media.IS_PENDING->pending
                         OpenableColumns.SIZE->row.length();else->null
@@ -217,7 +236,7 @@ class ActualGalleryJpegRoundTripTest {
             pending=0;publishes++;return 1
         }
         override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int{
-            check(pending==1);pending=null;row.delete();return 1
+            check(pending==1);deletes++;pending=null;row.delete();return 1
         }
     }
 }
