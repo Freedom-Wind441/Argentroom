@@ -875,9 +875,10 @@ class SpektraEngine private constructor(
 
         /**
          * Raw CPU topology for device-capability heuristics (adaptive preview size,
-         * #299): `[cores, bigCores, fastestCoreMaxKHz, sumOfAllCoresMaxKHz]`, 0 where
-         * unknown. Reads sysfs only; independent of the big-core pinning experiment
-         * and with no effect on any render.
+         * #299): [onlineCores, bigCores, fastestCoreMaxKHz, sumOfAllCoresMaxKHz,
+         * allowedCallerCores, classificationMethod]. Method 0 unknown / 1 complete
+         * frequency / 2 complete EAS capacity. The first four positions are stable.
+         * Reads sysfs and current scheduling affinity; no affinity changes.
          */
         @JvmStatic fun cpuTopology(): LongArray = nativeCpuTopology()
 

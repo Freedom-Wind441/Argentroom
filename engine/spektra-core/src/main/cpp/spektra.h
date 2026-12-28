@@ -723,8 +723,11 @@ int spk_gpu_trim_idle_buffers(void);
 
 /* Raw CPU topology for device-capability heuristics (issue #299), independent
  * of the pinning policy and with no side effects on rendering. Writes up to
- * `n` values into `out`: [0] cores, [1] big cores (max freq >= 0.72 * fastest),
- * [2] fastest core max kHz, [3] sum of all cores' max kHz. 0 = unknown.
+ * `n` values into `out`: [0] online cores, [1] big cores (complete EAS capacity
+ * >= 0.72 * maximum, frequency fallback), [2] fastest core max kHz,
+ * [3] sum of all cores' max kHz, [4] allowed cores of caller, [5] classification
+ * (unknown=0, frequency=1, EAS=2). Existing 4-value callers remain valid.
+ * 0 = unknown where appropriate.
  * Returns the number of values written. */
 int spk_cpu_topology(long long* out, int n);
 

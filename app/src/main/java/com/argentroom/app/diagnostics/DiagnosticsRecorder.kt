@@ -216,6 +216,15 @@ object DeviceSummary {
         }
         append("Java heap max: ").append(Runtime.getRuntime().maxMemory() shr 20).append(" MB; CPU cores: ")
             .append(Runtime.getRuntime().availableProcessors()).append('\n')
+        runCatching{
+            val t=com.argentroom.engine.SpektraEngine.cpuTopology()
+            val method=when(t.getOrNull(5)){2L->"EAS capacity";1L->"maximum frequency";else->"unknown"}
+            append("CPU scheduling: online ").append(t.getOrNull(0)?:0)
+                .append(", caller allowed ").append(t.getOrNull(4)?:0)
+                .append(", high-capacity ").append(t.getOrNull(1)?:0)
+                .append(" (").append(method).append("), max kHz ").append(t.getOrNull(2)?:0)
+                .append(", aggregate kHz ").append(t.getOrNull(3)?:0).append('\n')
+        }
         val cfg = context.resources.configuration
         append("font scale ").append(cfg.fontScale).append(", density ")
             .append(context.resources.displayMetrics.densityDpi).append(" dpi, locale ")

@@ -1335,7 +1335,7 @@ JNI(jobject, nativeSimulate)(JNIEnv* env, jobject /*thiz*/, jlong handle,
     // #270: an export (and the idle pre-render, which renders as one) runs the
     // pool at background priority so the UI keeps its frames; every other
     // render restores normal priority. Output is unaffected (parallel.h).
-    spk::parallel_set_worker_nice(logical_kind == spk::RTK_EXPORT ? 10 : 0);
+    const spk::ParallelWorkerNiceScope worker_priority(logical_kind==spk::RTK_EXPORT?10:0);
 
     spk_engine* eng = reinterpret_cast<spk_engine*>(handle);
     if (!eng) { throw_runtime(env, "spektra: engine handle is null"); return nullptr; }
@@ -2208,11 +2208,11 @@ JNI(jboolean, nativePackDisplayToBitmap)(JNIEnv* env, jclass /*clazz*/,
 }
 
 JNI(jlongArray, nativeCpuTopology)(JNIEnv* env, jclass /*clazz*/) try {
-    long long vals[4] = {0, 0, 0, 0};
-    const int n = spk_cpu_topology(vals, 4);
+    long long vals[6] = {};
+    const int n = spk_cpu_topology(vals,6);
     jlongArray out = env->NewLongArray(n);
     if (!out) return nullptr;  // OutOfMemoryError already pending
-    jlong buf[4];
+    jlong buf[6];
     for (int i = 0; i < n; ++i) buf[i] = static_cast<jlong>(vals[i]);
     env->SetLongArrayRegion(out, 0, n, buf);
     return out;

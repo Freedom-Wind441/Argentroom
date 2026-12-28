@@ -3,6 +3,7 @@
  * count resolution). GPLv3. Film modeling powered by spektrafilm (GPLv3).
  */
 #include "kernels/parallel.h"
+#include "kernels/cpu_topology_metrics.h"
 
 #include <algorithm>
 #include <atomic>
@@ -67,7 +68,7 @@ unsigned read_uint_file(const char* path) {
     unsigned long v = 0;
     const int got = std::fscanf(f, "%lu", &v);
     std::fclose(f);
-    return got == 1 ? static_cast<unsigned>(v) : 0u;
+    return got==1&&v<=std::numeric_limits<unsigned>::max()?static_cast<unsigned>(v):0u;
 }
 #endif
 
@@ -79,26 +80,39 @@ unsigned read_uint_file(const char* path) {
 constexpr double kDefaultBigCoreRatio = 0.72;
 
 #if defined(__linux__)
-// Never mix EAS capacity units with kHz. A partial frequency table
-// underestimates throughput and can exclude every unreported core.
-static bool read_cluster_metrics(std::vector<unsigned>& values, bool& khz) {
-    for (bool frequency : {true, false}) {
-        bool complete = true;
-        char path[128];
-        for (size_t c = 0; c < values.size(); ++c) {
-            std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%zu/%s", c,
-                          frequency ? "cpufreq/cpuinfo_max_freq" : "cpu_capacity");
-            values[c] = read_uint_file(path);
-            if (!values[c]) { complete = false; break; }
+// Read complete tables separately and preserve sparse online CPU IDs.
+static cpu::Metrics read_cluster_metrics(){
+    cpu::Metrics m;
+    bool read_online=false;
+    if(auto* f=std::fopen("/sys/devices/system/cpu/online","r")){
+        char list[8192]{};
+        if(std::fgets(list,sizeof(list),f)){
+            read_online=true;
+            // Linux presents a single newline-terminated CPU list. A
+            // readable malformed/truncated list is not evidence of CPU IDs.
+            if(std::feof(f)||(std::strchr(list,'\n')&&std::fgetc(f)==EOF))
+                m.ids=cpu::parse_online_ids(list,CPU_SETSIZE);
         }
-        if (complete) { khz = frequency; return true; }
+        std::fclose(f);
     }
-    return false;
+    if(read_online&&m.ids.empty())return m;
+    if(m.ids.empty()){
+        const unsigned n=std::thread::hardware_concurrency();
+        if(n==0||n>CPU_SETSIZE)return m;
+        for(unsigned i=0;i<n;++i)m.ids.push_back(static_cast<int>(i));
+    }
+    char path[128];
+    for(int id:m.ids){
+        std::snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",id);
+        m.freq.push_back(read_uint_file(path));
+        std::snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/cpu_capacity",id);
+        m.capacity.push_back(read_uint_file(path));
+    }
+    return m;
 }
 #endif
 
-// Classify cores by cpuinfo_max_freq (falling back to EAS cpu_capacity when
-// cpufreq sysfs is unreadable) and build the "big" mask. Computed once: the
+// Classify by complete EAS cpu_capacity, otherwise complete max-frequency data and build the "big" mask. Computed once: the
 // topology cannot change under us, and this is sysfs I/O we must not do per
 // render. Returns the number of big cores; fills `mask` when non-null.
 int detect_big_cores(
@@ -116,25 +130,13 @@ int detect_big_cores(
         const double r = std::atof(rv);
         if (r > 0.0 && r <= 1.0) ratio = r;
     }
-    const int ncpu = static_cast<int>(std::thread::hardware_concurrency());
-    if (ncpu <= 1) return 0;
-
-    std::vector<unsigned> metric(static_cast<size_t>(ncpu), 0u);
-    bool khz = false;
-    if (ncpu > CPU_SETSIZE || !read_cluster_metrics(metric, khz)) return 0;
-    const unsigned fmax = *std::max_element(metric.begin(), metric.end());
-    const unsigned threshold = static_cast<unsigned>(ratio * fmax);
-    int nbig = 0;
-    if (mask) CPU_ZERO(mask);
-    for (int c = 0; c < ncpu; ++c) {
-        if (metric[static_cast<size_t>(c)] >= threshold) {
-            if (mask) CPU_SET(c, mask);
-            ++nbig;
-        }
-    }
-    // Pinning to every core is the same as not pinning; report 0 so callers can
-    // skip the syscall and the worker-count cap.
-    return nbig == ncpu ? 0 : nbig;
+    const auto metrics=read_cluster_metrics();
+    if(metrics.ids.size()<=1)return 0;
+    bool eas=false;
+    const auto selected=cpu::big_ids(metrics,ratio,eas);
+    if(mask){CPU_ZERO(mask);for(int id:selected)CPU_SET(id,mask);}
+    // Pinning to every online core buys nothing.
+    return selected.size()==metrics.ids.size()?0:static_cast<int>(selected.size());
 #else
     (void)mask;
     return 0;
@@ -197,17 +199,17 @@ CpuTopology parallel_cpu_topology() {
     const unsigned hw = std::thread::hardware_concurrency();
     t.cores = static_cast<int>(hw);
 #if defined(__linux__)
-    if (t.cores <= 0) return t;
-    std::vector<unsigned> freq(static_cast<size_t>(t.cores), 0u);
-    bool khz = false;
-    if (!read_cluster_metrics(freq, khz)) return t;
-    const unsigned maximum = *std::max_element(freq.begin(), freq.end());
-    if (khz) {
-        t.max_khz = maximum;
-        for (unsigned f : freq) t.sum_max_khz += f;
+    const auto metrics=read_cluster_metrics();
+    if(!metrics.ids.empty())t.cores=static_cast<int>(metrics.ids.size());
+    bool eas=false;
+    t.big_cores=static_cast<int>(cpu::big_ids(metrics,kDefaultBigCoreRatio,eas).size());
+    t.capacity_method=metrics.classification(eas)?(eas?2:1):0;
+    if(cpu::complete(metrics.freq,metrics.ids.size())){
+        t.max_khz=*std::max_element(metrics.freq.begin(),metrics.freq.end());
+        for(unsigned f:metrics.freq)t.sum_max_khz+=f;
     }
-    const unsigned threshold = static_cast<unsigned>(kDefaultBigCoreRatio * maximum);
-    for (unsigned f : freq) if (f >= threshold) ++t.big_cores;
+    cpu_set_t allowed{};
+    if(sched_getaffinity(0,sizeof(allowed),&allowed)==0)t.allowed_cores=CPU_COUNT(&allowed);
 #endif
     return t;
 }
@@ -221,31 +223,87 @@ void parallel_set_big_cores(int mode) {
 }
 
 namespace {
-std::atomic<int> g_worker_nice{0};
+// One owner's export policy cannot affect a concurrent preview or probe.
+thread_local int g_worker_nice=0;
 }  // namespace
 
 void parallel_set_worker_nice(int nice) {
-    g_worker_nice.store(nice, std::memory_order_relaxed);
+    g_worker_nice=std::clamp(nice,0,19);
 }
+int parallel_worker_nice() noexcept {return g_worker_nice;}
+
+ParallelWorkerNiceScope::ParallelWorkerNiceScope(int nice) noexcept
+    : previous_(parallel_worker_nice()){parallel_set_worker_nice(nice);}
+ParallelWorkerNiceScope::~ParallelWorkerNiceScope(){parallel_set_worker_nice(previous_);}
 
 namespace {
-// Applies g_worker_nice to the calling pool worker (see parallel.h). The latch
+#if defined(__linux__)
+// Lowering Linux priority is generally permitted; restoring it may require
+// a positive RLIMIT_NICE or CAP_SYS_NICE. Do not assume elevated privileges,
+// retry a denied operation, or permanently demote an ordinary app worker.
+// Linux's unprivileged minimum permitted nice is 20 - soft RLIMIT_NICE.
+bool can_restore_worker_nice(int value) noexcept {
+    struct rlimit limit{};
+    if(getrlimit(RLIMIT_NICE,&limit)!=0)return false;
+    if(limit.rlim_cur==RLIM_INFINITY)return true;
+    const int floor=20-static_cast<int>(std::min<rlim_t>(limit.rlim_cur,40));
+    return value>=floor;
+}
+bool suitable_pool_birth_priority() noexcept {
+    errno=0;
+    const int current=getpriority(PRIO_PROCESS,0);
+    if(errno!=0)return false;
+    // A persistent pool born on an already-demoted thread inherits its
+    // priority. Instead of guessing it can be raised, let this owner's
+    // disposable fork/join workers finish; a later normal owner can start
+    // the pool. No caller affinity or OS nice value is changed here.
+    return current<=0;
+}
+// The only intentional app demotion is neutral 0 to background 10.
+// A permissive RLIMIT alone is not proof that an Android policy will
+// actually allow the return syscall. Probe the exact transition ONCE on
+// a disposable thread, never on a persistent worker or the render owner.
+bool verified_background_roundtrip(int from,int to) noexcept {
+    if(from!=0||to!=10||!can_restore_worker_nice(from))return false;
+    static const bool usable=[]() noexcept {
+        bool result=false;
+        try {
+            std::thread probe([&](){
+                errno=0;
+                const int before=getpriority(PRIO_PROCESS,0);
+                if(errno!=0||before!=0)return;
+                if(setpriority(PRIO_PROCESS,0,10)!=0)return;
+                if(setpriority(PRIO_PROCESS,0,0)!=0)return;
+                errno=0;result=getpriority(PRIO_PROCESS,0)==0&&errno==0;
+            });
+            probe.join();
+        }catch(...){return false;}
+        return result;
+    }();
+    return usable;
+}
+#endif
+// Applies this job owner's nice request (see parallel.h). The latch
 // records the requested policy as well as the actual successful application.
 // On a kernel that refuses to raise a niced thread back up (RLIMIT_NICE), one
 // refusal per worker/policy transition is enough. Retrying on every chunk
 // does not improve authority and adds thousands of unnecessary syscalls.
-void apply_worker_nice() {
+void apply_worker_nice(int want) {
 #if defined(__linux__)
     static thread_local int applied = [] {
         errno = 0;
         const int inherited = getpriority(PRIO_PROCESS, 0);
         return errno == 0 ? inherited : 0;
     }();
-    const int want = g_worker_nice.load(std::memory_order_relaxed);
     static thread_local int attempted = std::numeric_limits<int>::min();
     if (attempted == want) return;
     attempted = want;
     if (applied == want) return;
+    // A higher numeric nice value is a demotion. Retain the current nice
+    // unless the exact priority that would be lost can be recovered later.
+    // Likewise do not attempt a known-unavailable promotion.
+    if(!can_restore_worker_nice(std::min(applied,want)))return;
+    if(want>applied&&!verified_background_roundtrip(applied,want))return;
     const pid_t tid = static_cast<pid_t>(syscall(SYS_gettid));
     if (setpriority(PRIO_PROCESS, static_cast<id_t>(tid), want) == 0) {
         applied = want;
@@ -289,11 +347,14 @@ void parallel_pin_to_big_cores() {
         return;
     }
     cpu_set_t mask;
-    if (detect_big_cores(&mask) <= 0) return;
-    const bool captured = sched_getaffinity(0, sizeof(original), &original) == 0;
-    // A failure here is not an error worth propagating: the render is still
-    // correct on whatever cores the scheduler picks, just possibly slower.
-    if (sched_setaffinity(0, sizeof(mask), &mask) == 0 && captured) restorable = true;
+    if(detect_big_cores(&mask)<=0)return;
+    if(!restorable&&sched_getaffinity(0,sizeof(original),&original)!=0)return;
+    // Developer-only pinning must not broaden the render owner's affinity,
+    // nor install an affinity that cannot be restored.
+    cpu_set_t permitted;
+    CPU_AND(&permitted,&mask,&original);
+    if(CPU_COUNT(&permitted)==0)return;
+    if(sched_setaffinity(0,sizeof(permitted),&permitted)==0)restorable=true;
 #endif
 }
 
@@ -323,6 +384,7 @@ thread_local bool t_pool_worker = false;
 struct PoolJob {
     spk::detail::PoolTask task;
     int nchunks = 0;
+    int worker_nice = 0; // immutable per owner's dispatch
     int max_concurrent = 1;  // task-level concurrency cap (pool mutex)
     int in_flight = 0;       // chunks currently executing across owner + workers (pool mutex)
     int next = 0;            // next unclaimed chunk (pool mutex)
@@ -337,8 +399,19 @@ public:
     // nullptr when no worker thread could be created (single core, or thread
     // limits); the caller then uses the per-call dispatcher.
     static ParallelPool* instance() {
-        static ParallelPool* pool = create();
-        return pool;
+        static std::atomic<ParallelPool*> pool{nullptr};
+        static std::mutex creation;
+        static bool attempted=false;
+        if(auto* p=pool.load(std::memory_order_acquire))return p;
+        std::lock_guard<std::mutex> lock(creation);
+        if(attempted)return pool.load(std::memory_order_relaxed);
+#if defined(__linux__)
+        if(!suitable_pool_birth_priority())return nullptr;
+#endif
+        attempted=true;
+        auto* p=create();
+        pool.store(p,std::memory_order_release);
+        return p;
     }
 
     int workers() const { return static_cast<int>(threads_.size()); }
@@ -478,7 +551,8 @@ private:
             // Pinning policy may have changed since this worker was created; the
             // per-thread latch makes this one predicted branch when it has not.
             spk::parallel_pin_to_big_cores();
-            apply_worker_nice();
+            const ParallelWorkerNiceScope owner_priority(job->worker_nice);
+            apply_worker_nice(job->worker_nice);
             run_chunk(job, chunk, /*wake_on_release=*/false);
         }
     }
@@ -543,6 +617,7 @@ bool pool_run(int nchunks, int max_concurrent, PoolTask task, bool owner_claims,
     PoolJob job;
     job.task = task;
     job.nchunks = nchunks;
+    job.worker_nice = parallel_worker_nice();
     job.max_concurrent = std::max(1, std::min(max_concurrent, nchunks));
     int index = pool->submit(&job, owner_claims);
 
@@ -616,7 +691,7 @@ int parallel_num_threads() {
     // The app marks export workers at background priority. Leave scheduling
     // room for input and the foreground app on large devices. Keep previews
     // and the explicitly configured host harness unchanged.
-    if (g_worker_nice.load(std::memory_order_relaxed) > 0 && available >= 6)
+    if (parallel_worker_nice() > 0 && available >= 6)
         count = std::min(count, available - 2);
 #endif
     return count;

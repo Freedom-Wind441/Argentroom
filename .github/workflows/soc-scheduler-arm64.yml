@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Independent CPU scheduler proof; no Android signing, credentials or publish.
+name: SoC scheduler ARM64 evidence
+on:
+  push:
+    branches: ['research/soc-scheduler-safety']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: soc-scheduler-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  arm64-policy:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/soc-scheduler-safety'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Native ARM64 scheduler and film output invariance
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = aarch64
+          mkdir -p evidence
+          { uname -a; id; grep -E 'Cpus_allowed_list|CapEff' /proc/self/status; ulimit -e; } | tee evidence/runner.log
+          cmake -S platform/common -B native -DAR_ENABLE_RAW=OFF -DAR_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release 2>&1 | tee evidence/configure.log
+          cmake --build native --target ar_native_scheduler_policy ar_native_parallel_parity --parallel 4 2>&1 | tee evidence/build.log
+          native/ar_native_scheduler_policy | tee evidence/policy.log
+          native/ar_native_parallel_parity engine/spektra-core/src/main/assets/spektra engine/spektra-core/src/main/cpp/tests/scan_portra_input_rgb.f64 | tee evidence/parity.log
+          grep -Fx 'ALL PASS' evidence/parity.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: soc-scheduler-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: evidence/
+          retention-days: 7

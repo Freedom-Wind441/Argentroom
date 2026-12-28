@@ -5233,10 +5233,11 @@ int spk_gpu_trim_idle_buffers(void) { return spk::gpu::trim_idle_buffers() ? 1 :
 int spk_cpu_topology(long long* out, int n) {
     if (!out || n <= 0) return 0;
     const spk::CpuTopology t = spk::parallel_cpu_topology();
-    const long long v[4] = {
+    const long long v[6] = {
         static_cast<long long>(t.cores), static_cast<long long>(t.big_cores),
-        static_cast<long long>(t.max_khz), static_cast<long long>(t.sum_max_khz)};
-    const int m = n < 4 ? n : 4;
+        static_cast<long long>(t.max_khz), static_cast<long long>(t.sum_max_khz),
+        static_cast<long long>(t.allowed_cores),static_cast<long long>(t.capacity_method)};
+    const int m=std::min(n,6);
     for (int i = 0; i < m; ++i) out[i] = v[i];
     return m;
 }
