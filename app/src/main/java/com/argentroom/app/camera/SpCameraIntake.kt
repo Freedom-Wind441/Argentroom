@@ -68,16 +68,19 @@ internal object SpCameraIntake {
         val time = System.currentTimeMillis()
         val raw = capture.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW_JPEG
         val token = request.serial
+        val timing = CameraCaptureTiming.begin(if (raw) CameraCaptureTiming.Route.CAMERAX_RAW_PAIR else CameraCaptureTiming.Route.CAMERAX_JPEG)
         worker.launch {
             try {
                 val files = SpCameraStorage.newCapture(app, time)
                 // A private shutter snapshot is not permission to publish. The
                 // public queue is still created only after completed callbacks.
                 files.recordShutter(SpCameraDevelop.shutterRequest(shutterRecipe, raw && useRawDevelop, appOnly))
-                val handler = Save(app, token, files, shutterRecipe, raw, useRawDevelop, appOnly)
+                timing.mark(CameraCaptureTiming.Event.PRIVATE_ADMISSION)
+                val handler = Save(app, token, files, shutterRecipe, raw, useRawDevelop, appOnly, timing)
                 withContext(Dispatchers.Main.immediate) {
                     // Preparation may have overlapped a permission/lifecycle change.
                     if (!stillActive()) {
+                        timing.complete(CameraCaptureTiming.End.ABANDONED)
                         mutable.update { it.finish(token, null) }
                         worker.launch { files.discardUncapturedShutter() }
                         return@withContext
@@ -88,6 +91,7 @@ internal object SpCameraIntake {
                     handler.start(capture, front)
                 }
             } catch (failure: Throwable) {
+                timing.complete(CameraCaptureTiming.End.REQUEST_ERROR)
                 Diag.w("camera request failed: ${failure.javaClass.simpleName}")
                 mutable.update { it.finish(token, null) }
             }
@@ -103,6 +107,7 @@ internal object SpCameraIntake {
         private val raw: Boolean,
         private val useRawDevelop: Boolean,
         private val privateShot: Boolean,
+        private val timing: CameraCaptureTiming,
     ) : ImageCapture.OnImageSavedCallback {
         private val pair = SpCameraCaptureResult(expectsDng = raw, useDng = raw && useRawDevelop,
             requireRaw = recipe.shotSettings.requiresRawOriginal())
@@ -120,6 +125,7 @@ internal object SpCameraIntake {
             }
             try {
                 val executor = lane.asExecutor()
+                timing.mark(CameraCaptureTiming.Event.CAMERA_REQUEST)
                 if (dng == null) capture.takePicture(jpeg, executor, this)
                 else capture.takePicture(dng, jpeg, executor, this)
             } catch (failure: Throwable) {
@@ -129,6 +135,7 @@ internal object SpCameraIntake {
         }
 
         override fun onCaptureStarted() {
+            timing.mark(CameraCaptureTiming.Event.STARTED_CALLBACK)
             mutable.update { it.started(token) }
         }
 
@@ -142,6 +149,8 @@ internal object SpCameraIntake {
                 ImageFormat.RAW_SENSOR -> SavedImage.DNG to target.dng
                 else -> return
             }
+            if (file.length() > 0L) timing.mark(if (format == SavedImage.JPEG)
+                CameraCaptureTiming.Event.JPEG_SAVED_CALLBACK else CameraCaptureTiming.Event.RAW_SAVED_CALLBACK)
             if (format == SavedImage.JPEG && file.length() > 0L) {
                 logSavedJpegBounds(file, raw)
             }
@@ -177,6 +186,7 @@ internal object SpCameraIntake {
         private fun finish(input: Input?) {
             if (input == null) return
             timeout?.cancel()
+            timing.mark(CameraCaptureTiming.Event.PAIR_SETTLED)
             var id: Long? = null
             try {
                 when (input) {
@@ -188,14 +198,17 @@ internal object SpCameraIntake {
                     Input.RETAIN_RAW_ONLY -> {
                         mutable.update { it.filing(token) }
                         if (SpCameraDevelop.retainRawOnly(app, target, recipe) != null) {
+                            timing.mark(CameraCaptureTiming.Event.ORIGINAL_RETAINED)
                             mutable.update { it.retained(token) }
                         }
                         return
                     }
                     Input.RETAIN_JPEG_ONLY -> {
                         mutable.update { it.filing(token) }
-                        if (SpCameraDevelop.retainJpegOnly(app,target,recipe)!=null)
+                        if (SpCameraDevelop.retainJpegOnly(app,target,recipe)!=null) {
+                            timing.mark(CameraCaptureTiming.Event.ORIGINAL_RETAINED)
                             mutable.update { it.retained(token,rawUnavailable=true) }
+                        }
                         return
                     }
                     Input.JPEG -> {
@@ -204,11 +217,11 @@ internal object SpCameraIntake {
                         // companion JPEG was chosen for this print.
                         if (pair.awaitingDng) target.deferDng()
                         else if (target.dng.length() > 0L) target.retainCompleted(true)
-                        id = SpCameraDevelop.submit(app, target, recipe, useDng = false, appOnly = privateShot)
+                        id = SpCameraDevelop.submit(app, target, recipe, useDng = false, appOnly = privateShot, timing = timing)
                     }
                     Input.RAW -> {
                         mutable.update { it.filing(token) }
-                        id = SpCameraDevelop.submit(app, target, recipe, useDng = true, appOnly = privateShot)
+                        id = SpCameraDevelop.submit(app, target, recipe, useDng = true, appOnly = privateShot, timing = timing)
                     }
                 }
                 // A failed recipe journal with a retained original is
@@ -220,6 +233,7 @@ internal object SpCameraIntake {
             } catch (failure: Throwable) {
                 Diag.w("camera queue failed: ${failure.javaClass.simpleName}")
             } finally {
+                if (id == null) timing.complete(CameraCaptureTiming.End.FILE_CALLBACKS_SETTLED_WITHOUT_QUEUE)
                 mutable.update { it.finish(token, id) }
             }
         }

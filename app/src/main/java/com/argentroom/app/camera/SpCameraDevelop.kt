@@ -228,6 +228,7 @@ internal object SpCameraDevelop {
         var printIntent: CameraPrintLedger.Pending? = null,
         var captureReport:CameraCaptureReport?=null,
         val dedicatedRawOnly: Boolean = false,
+        val timing: CameraCaptureTiming? = null,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ProcessDispatchers.default)
@@ -257,12 +258,14 @@ internal object SpCameraDevelop {
         context: Context, capture: SpCameraCaptureFiles, recipe: SpCameraRecipe,
         useDng: Boolean, appOnly: Boolean = false,
         dedicatedRawOnly: Boolean = false,
+        timing: CameraCaptureTiming? = null,
     ): Long? {
         val app = context.applicationContext
         try {
             capture.enqueue(
                 shutterRequest(recipe, useDng, appOnly, dedicatedRawOnly),
             )
+            timing?.mark(CameraCaptureTiming.Event.QUEUE_JOURNAL)
         } catch (failure: Exception) {
             val retained = runCatching { capture.keepOriginal(useDng, retainBackupDng = true) }.getOrNull() ?: throw failure
             val strict = recipe.shotSettings.requiresRawOriginal(dedicatedRawOnly)
@@ -276,7 +279,7 @@ internal object SpCameraDevelop {
         // NOT wait for EXIF, JPEG decode or GL upload to unlock the shutter.
         val sidecar = runCatching { capture.jpeg.inputStream() }.getOrNull()
         val id = try {
-            enqueue(app, capture, recipe, useDng, appOnly, dedicatedRawOnly)
+            enqueue(app, capture, recipe, useDng, appOnly, dedicatedRawOnly, timing)
         } catch (failure: Throwable) {
             runCatching { sidecar?.close() }
             throw failure
@@ -443,6 +446,7 @@ internal object SpCameraDevelop {
     private fun enqueue(
         app: Context, capture: SpCameraCaptureFiles, recipe: SpCameraRecipe,
         useDng: Boolean, appOnly: Boolean, dedicatedRawOnly: Boolean = false,
+        timing: CameraCaptureTiming? = null,
     ): Long? {
         val stagedDng = capture.hasStagedDng()
         if (!cameraQueuedSourceAllowed(useDng,recipe.shotSettings,dedicatedRawOnly,stagedDng)) {
@@ -453,7 +457,7 @@ internal object SpCameraDevelop {
         val file = if (raw) capture.dng else capture.jpeg
         val id = addShot(app, file, recipe, SpShotPhase.WAITING, dedicatedRawOnly = dedicatedRawOnly)
         ensureWorker()
-        queue.trySend(Pending(id, app, capture, recipe, raw, appOnly, dedicatedRawOnly = dedicatedRawOnly)).getOrThrow()
+        queue.trySend(Pending(id, app, capture, recipe, raw, appOnly, dedicatedRawOnly = dedicatedRawOnly, timing = timing)).getOrThrow()
         return id
     }
 
@@ -500,6 +504,7 @@ internal object SpCameraDevelop {
         scope.launch {
             for (pending in queue) {
                 try {
+                    pending.timing?.mark(CameraCaptureTiming.Event.DEQUEUED)
                     developOne(pending)
                 } catch (failure: Throwable) {
                     // A cancelled child operation must not kill a live roll.
@@ -509,6 +514,7 @@ internal object SpCameraDevelop {
                     val retained = keepOriginal(pending)
                     val phase = if (retained != null) SpShotPhase.FAILED else SpShotPhase.RETAIN_FAILED
                     setShot(pending.id) { it.copy(phase = phase, failed = true) }
+                    finishTiming(pending, CameraCaptureTiming.End.DEVELOP_INTERRUPTED)
                 }
             }
         }
@@ -525,14 +531,25 @@ internal object SpCameraDevelop {
         }
     }
 
+    private fun finishTiming(p: Pending, end: CameraCaptureTiming.End) {
+        p.timing?.complete(end) ?: CameraCaptureTiming.unknownEnd(end)
+    }
+
     private suspend fun developOne(p: Pending) {
         if (keepShotPrivate(Build.VERSION.SDK_INT, p.app.canPublishCameraShot(), p.appOnly)) {
-            keepPhotoInApp(p)
+            val privateSaved = keepPhotoInApp(p)
+            finishTiming(p, if (privateSaved) CameraCaptureTiming.End.ORIGINAL_PRIVATE else CameraCaptureTiming.End.ORIGINAL_PRIVATE_FAILED)
             return
         }
         val (runId, outcome) = runInExportRuntime(p)
         try {
+            p.timing?.mark(CameraCaptureTiming.Event.DEVELOP_RETURNED)
             finishDevelop(p, outcome)
+            finishTiming(p, when (outcome) {
+                is ExportTerminalOutcome.Success -> CameraCaptureTiming.End.DEVELOP_SUCCESS
+                is ExportTerminalOutcome.Cancelled -> CameraCaptureTiming.End.DEVELOP_CANCELLED
+                is ExportTerminalOutcome.Failure -> CameraCaptureTiming.End.DEVELOP_FAILED
+            })
         } finally {
             // Keeping the original and loading a thumbnail can outlast this job.
             // Never consume a one-photo Library result or a pair that followed it.
@@ -543,6 +560,7 @@ internal object SpCameraDevelop {
     private suspend fun finishDevelop(p: Pending, outcome: ExportTerminalOutcome) {
         if (outcome !is ExportTerminalOutcome.Success && p.useDng) p.preserveBackupDng = true
         val retained = keepOriginal(p)
+        if (retained != null) p.timing?.mark(CameraCaptureTiming.Event.ORIGINAL_RETAINED)
         val published = (outcome as? ExportTerminalOutcome.Success)?.publishedUri?.let(Uri::parse)
         val intent = p.printIntent
         if (intent != null && outcome is ExportTerminalOutcome.Success) {
@@ -609,7 +627,7 @@ internal object SpCameraDevelop {
      * not launch an export service or attempt a public write. Keep the private queue marker
      * until the recipe is written, so a restart cannot reinterpret a private shot as public.
      */
-    private suspend fun keepPhotoInApp(p: Pending) {
+    private suspend fun keepPhotoInApp(p: Pending): Boolean {
         val app = p.app
         val io = ProcessDispatchers.io
         val planned = p.capture.original(p.useDng)
@@ -638,8 +656,9 @@ internal object SpCameraDevelop {
             // Keep the staged URI and the journal for recovery, and report the failure.
             Diag.w("camera private retention failed: ${it.javaClass.simpleName}")
             setShot(p.id) { shot -> shot.copy(phase = SpShotPhase.RETAIN_FAILED, failed = true) }
-            return
+            return false
         }
+        p.timing?.mark(CameraCaptureTiming.Event.ORIGINAL_RETAINED)
         val uri = SpCameraStorage.uriFor(app, retained)
         val missingRaw=p.recipe.shotSettings.requiresRawOriginal(p.dedicatedRawOnly)&&
             !retained.extension.equals("dng",ignoreCase=true)
@@ -650,6 +669,7 @@ internal object SpCameraDevelop {
                 rawUnavailable=missingRaw, retainOnlyRaw=it.retainOnlyRaw&&!missingRaw,
             )
         }
+        return recipeSaved && retained == planned && !missingRaw
     }
 
     /** Return the actual retained source, not the requested mode or a success flag.
@@ -699,6 +719,7 @@ internal object SpCameraDevelop {
                 app, options.format, started, BatchExportStart(1, p.capture.original(p.useDng).name),
             ) { progress ->
                 try {
+                    p.timing?.mark(CameraCaptureTiming.Event.DEVELOP_STARTED)
                     withContext(ProcessDispatchers.io) { p.capture.start() }
                     developWork(app, p, settings, shotSettings, options, keepGps && settings.exportKeepGps, started, progress).also { result.complete(it) }
                 } catch (failure: Throwable) {
@@ -779,6 +800,7 @@ internal object SpCameraDevelop {
             ledger.reserve(checkNotNull(p.printIntent), row)
         }
         fun published(row: Uri?) {
+            p.timing?.mark(CameraCaptureTiming.Event.MEDIA_COMMITTED)
             val record = checkNotNull(p.printIntent)
             // This is the provider-confirmed publication point. No cancellable
             // dispatcher hop is allowed before the durable receipt seal.
@@ -801,10 +823,12 @@ internal object SpCameraDevelop {
                     cameraPixelLimit=shotSettings.pixelLimit.pixels,
                     onRawPrecision={facts.precision=CaptureRawPrecision.from(it)},
                     onDecodedGeometry={facts.decoded=it},
-                    onRenderGeometry={facts.rendered=it},
-                    onEncodedGeometry={facts.encoded=it},
+                    onRenderGeometry={facts.rendered=it;p.timing?.mark(CameraCaptureTiming.Event.FRAME_PREPARED)},
+                    onEncodedGeometry={facts.encoded=it;p.timing?.mark(CameraCaptureTiming.Event.JPEG_PREPARED)},
                     onCaptureDevelopExposure=facts::observeDevelopExposure,
                     onSourceDecoded={state,image->
+                        p.timing?.mark(if (source.kind == SourceKind.RAW) CameraCaptureTiming.Event.DNG_DECODED
+                            else CameraCaptureTiming.Event.JPEG_DECODED)
                         // Compute the same, source-local decision once on the
                         // actual input after framing proof, before film render.
                         when(p.recipe.metering){

@@ -139,7 +139,21 @@ class CameraRawQueueRecoveryTest {
         capture.recordShutter(originalRequest)
         val jpegHash=realJpeg(capture.jpeg,1)
         // The actual enqueue function used by live capture must fail closed.
-        assertNull(SpCameraDevelop.submit(app,capture,recipe,useDng=true))
+        // The passive trace sees the journal write but must never fabricate a
+        // queue admission, development, decoded RAW or public media commit.
+        val lines=ArrayList<String>()
+        val counter=java.util.concurrent.atomic.AtomicLong(100L)
+        val timing=CameraCaptureTiming(99,CameraCaptureTiming.Route.CAMERAX_RAW_PAIR,{counter.getAndIncrement()},{lines.add(it)})
+        timing.mark(CameraCaptureTiming.Event.PRIVATE_ADMISSION)
+        timing.mark(CameraCaptureTiming.Event.JPEG_SAVED_CALLBACK)
+        timing.mark(CameraCaptureTiming.Event.PAIR_SETTLED)
+        assertNull(SpCameraDevelop.submit(app,capture,recipe,useDng=true,timing=timing))
+        // Same terminal classification as the intake, after its actual return.
+        timing.complete(CameraCaptureTiming.End.FILE_CALLBACKS_SETTLED_WITHOUT_QUEUE)
+        val line=lines.single()
+        assertTrue(line.contains("queue_journal=4 "))
+        for (stage in listOf("dequeued","develop_started","dng_decoded","media_committed"))assertTrue(line.contains("$stage=? "))
+        assertFalse(line.contains(capture.jpeg.name));assertFalse(line.contains(capture.dng.name))
         assertNull(capture.readQueued());assertNull(capture.readInterrupted())
         val jpeg=capture.original(false)
         assertPrivate(jpeg,false,true);assertEquals(jpegHash,hash(jpeg))

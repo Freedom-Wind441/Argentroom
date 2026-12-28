@@ -109,6 +109,8 @@ internal object MaxRawRuntime {
         val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
             checkRawMeter = false)
         val owner = Flight()
+        val timing = CameraCaptureTiming.begin(if (mode is NativeRawMode.Normal)
+            CameraCaptureTiming.Route.CAMERA2_NORMAL_RAW else CameraCaptureTiming.Route.CAMERA2_MAXIMUM_RAW)
         current = owner
         mutableReceipt.value = null
         mutableNormalActive.value = mode is NativeRawMode.Normal
@@ -134,6 +136,7 @@ internal object MaxRawRuntime {
                     notices.value = ++noticeSequence to "close_timeout"
                     return@launch
                 }
+                timing.mark(CameraCaptureTiming.Event.CAMERA_X_CLOSED)
                 if (owner.cancelled.get()) return@launch
                 val manager = app.getSystemService(CameraManager::class.java) ?: error("no_camera_manager")
                 val reserveBytes = when (mode) {
@@ -174,8 +177,10 @@ internal object MaxRawRuntime {
                     }
                 }
                 target = capture
+                timing.mark(CameraCaptureTiming.Event.PRIVATE_ADMISSION)
                 if (owner.cancelled.get()) return@launch
                 val result = suspendCancellableCoroutine<MaxRawCapture.Outcome?> { continuation ->
+                    timing.mark(CameraCaptureTiming.Event.CAMERA_REQUEST)
                     owner.handle = MaxRawCapture.start(manager, MaxRawCapture.Request(
                         cameraId = logicalId, size = size, destination = capture.dng.absoluteFile,
                         exifOrientation = exifOrientation, reservedBytes = reservation?.bytes ?: 0,
@@ -184,6 +189,7 @@ internal object MaxRawRuntime {
                     ), onStalled = { reason ->
                         notices.value = ++noticeSequence to reason
                     }, onFinished = { outcome ->
+                        timing.mark(CameraCaptureTiming.Event.NATIVE_WRITER_CLOSED)
                         if (continuation.isActive) continuation.resume(outcome)
                     })
                     if (owner.handle == null) continuation.resume(null)
@@ -211,7 +217,7 @@ internal object MaxRawRuntime {
                     }
                     submitted = withContext(ProcessDispatchers.io) {
                         SpCameraDevelop.submit(app, capture, captured, useDng = true, appOnly = appOnly,
-                            dedicatedRawOnly = true) != null
+                            dedicatedRawOnly = true, timing = timing) != null
                     }
                     notices.value = ++noticeSequence to if (submitted) "saved" else "retained"
                 } else {
@@ -244,6 +250,7 @@ internal object MaxRawRuntime {
                     }
                     if (!submitted) target?.let { withContext(ProcessDispatchers.io) { it.discardUncapturedShutter() } }
                 } finally {
+                    if (!submitted) timing.complete(CameraCaptureTiming.End.DEDICATED_SESSION_WITHOUT_QUEUE)
                     if (current === owner) {
                         current = null
                         mutableNormalActive.value=false
