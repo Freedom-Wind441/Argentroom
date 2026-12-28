@@ -104,8 +104,11 @@ class ActualGalleryJpegRoundTripTest {
                 val coldStart=System.nanoTime()
                 val cold=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
                 val coldMs=(System.nanoTime()-coldStart)/1_000_000
-                val firstCodecStreams=streams.get()-coldStreams;val firstFds=provider.opens.get()-coldFds
-                assertTrue(firstCodecStreams>=2)
+                val firstInputStreams=streams.get()-coldStreams;val firstFds=provider.opens.get()-coldFds
+                assertFalse(cold.persistentProxyHit)
+                // Arbitrary provider: two complete identity reads, plus
+                // actual EXIF/bounds/pixel decode streams.
+                assertTrue(firstInputStreams>=5)
                 val (decodedSha,renderedSha,previewMillis)=cold.image.use{linear->
                     assertEquals(JpegHdrInputEvidence.NO_GAIN_MAP,cold.jpegHdrEvidence)
                     assertFalse(cold.usedPlatformFallback||cold.memoryDegraded)
@@ -128,8 +131,12 @@ class ActualGalleryJpegRoundTripTest {
                 val warmStart=System.nanoTime()
                 val warm=decodeSourceRequestDiskCached(restoredRequest,k,edge,Dispatchers.Default)
                 val warmMs=(System.nanoTime()-warmStart)/1_000_000
-                val warmCodecStreams=streams.get()-warmStreams;val warmFdCount=provider.opens.get()-warmFds
-                assertEquals("no pixel decoder stream on verified disk proxy hit",0,warmCodecStreams)
+                val warmInputStreams=streams.get()-warmStreams;val warmFdCount=provider.opens.get()-warmFds
+                assertTrue("actual validated disk proxy hit",warm.persistentProxyHit)
+                // This unversioned external provider must be hashed before
+                // and after the hit. No separate EXIF, bounds or pixel
+                // decoder is invoked. Do not count hashes as codec work.
+                assertEquals("only two identity reads on disk proxy hit",2,warmInputStreams)
                 assertEquals(JpegHdrInputEvidence.NO_GAIN_MAP,warm.jpegHdrEvidence)
                 var warmPreviewMs=0L
                 warm.image.use{linear->
@@ -177,11 +184,112 @@ class ActualGalleryJpegRoundTripTest {
                 assertEquals(4048,bounds.outWidth);assertEquals(3036,bounds.outHeight)
                 assertEquals(expectedSha,sha(file));assertNotEquals(expectedSha,sha(row))
                 assertEquals(recipeJson,Presets.toJsonString(ParamsState().also{assertTrue(Recipes.load(ctx,sourceKey,it))}))
-                val line="ACTUAL_JPEG_ROUNDTRIP $name source_sha=$expectedSha film=$film cold_ms=$coldMs cold_codec_streams=$firstCodecStreams cold_fds=$firstFds warm_ms=$warmMs warm_codec_streams=$warmCodecStreams warm_fds=$warmFdCount native_preview_cold_ms=$previewMillis native_preview_warm_ms=$warmPreviewMs full_export_ms=${System.currentTimeMillis()-exportStart} export_source_streams=${streams.get()-exportStreams} decoded_sha=$decodedSha preview_sha=$renderedSha exported_sha=${sha(row)} output_bytes=${row.length()} geometry=${bounds.outWidth}x${bounds.outHeight}"
+                val line="ACTUAL_JPEG_ROUNDTRIP $name source_sha=$expectedSha film=$film cold_ms=$coldMs cold_input_streams=$firstInputStreams cold_fds=$firstFds warm_ms=$warmMs warm_input_streams=$warmInputStreams warm_pixel_decoder_streams=0 warm_fds=$warmFdCount native_preview_cold_ms=$previewMillis native_preview_warm_ms=$warmPreviewMs full_export_ms=${System.currentTimeMillis()-exportStart} export_source_streams=${streams.get()-exportStreams} decoded_sha=$decodedSha preview_sha=$renderedSha exported_sha=${sha(row)} output_bytes=${row.length()} geometry=${bounds.outWidth}x${bounds.outHeight}"
                 println(line)
                 System.getenv("ARGENTROOM_JPEG_SOURCE_EVIDENCE")?.let{File(it).appendText(line+"\n")}
             }
         }
+    }
+
+    @Test fun overBudgetSparseProxyRejectsBeforeAnyNativeAllocation(){
+        val ctx=RuntimeEnvironment.getApplication()
+        val dir=File(ctx.cacheDir,"proxy-cache-v1").apply{mkdirs()}
+        val key="e".repeat(64);val suspect=File(dir,"$key.bin")
+        try{
+            val header=ProxyHeader(8192,8192,"ProPhoto RGB",false)
+            val encoded=header.encode()
+            java.io.RandomAccessFile(suspect,"rw").use{file->
+                while(encoded.hasRemaining())file.channel.write(encoded)
+                // The OS creates a sparse synthetic file, not an enormous
+                // buffer; the cache must reject its dimensions before allocation.
+                file.setLength(encoded.capacity()+header.payloadBytes())
+            }
+            assertTrue(suspect.length()>ProxyDiskCache.MAX_TOTAL_BYTES)
+            assertNull(ProxyDiskCache.read(ctx,key));assertFalse(suspect.exists())
+        }finally{suspect.delete()}
+    }
+
+    @Test fun sameLengthAndMtimeDifferentJpegBodyCannotReuseOldProxy()=runBlocking{
+        val folder=System.getenv("ARGENTROOM_JPEG_SOURCE_CONTRACT")
+        assumeTrue("real licensed fixture not requested",folder!=null)
+        val ctx=RuntimeEnvironment.getApplication()
+        val original=File(checkNotNull(folder),"indoor-0006.jpg").readBytes()
+        assertEquals("b115870ca7b9b9607c1b5266fea4e3f29e3cceefb9ed6833cd48bfa2ddee8137",sha(ByteBuffer.wrap(original)))
+        val updated=original.clone().apply{this[831053]=(this[831053].toInt() xor 4).toByte()}
+        assertEquals("1907a52e62b0900d7cf859cb66f8397346924cd317ca38ed8b984f30ee9e78e5",sha(ByteBuffer.wrap(updated)))
+        assertEquals(original.size,updated.size)
+        assertArrayEquals(original.copyOfRange(0,65536),updated.copyOfRange(0,65536))
+        assertArrayEquals(original.copyOfRange(original.size-65536,original.size),updated.copyOfRange(updated.size-65536,updated.size))
+        val file=File.createTempFile("proxy-source-change",".jpg",ctx.cacheDir)
+        val uri=Uri.parse("content://proxy-source-change/photo")
+        try{
+            file.writeBytes(original)
+            val stamp=file.lastModified()
+            attach(ctx,"proxy-source-change",Original(file))
+            val streams=AtomicInteger()
+            val swapDuringDecode=java.util.concurrent.atomic.AtomicBoolean(false)
+            shadowOf(ctx.contentResolver).registerInputStreamSupplier(uri){
+                val n=streams.incrementAndGet()
+                if(swapDuringDecode.get()&&n==2){
+                    // Source fingerprint A was confirmed. A legitimate provider
+                    // now exposes a different same-length revision while the
+                    // application is opening the actual decoder input.
+                    file.writeBytes(updated);check(file.setLastModified(stamp))
+                }
+                file.inputStream()
+            }
+            val state=ParamsState().apply{filmProfile="fujifilm_velvia_100";balanceToFilmStock=false}
+            val r=request(ctx,uri,state,SourceRotation.NONE)
+            val edge=1024
+            val k=cacheRequest(r,edge)
+            val before=checkNotNull(ProxyDiskCache.keyFor(ctx,uri,k))
+            val old=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+            assertFalse(old.persistentProxyHit)
+            val oldPixels=old.image.use{im->im.acquireDataLease().use{sha(it.data)}}
+            assertNotNull(ProxyDiskCache.read(ctx,before)?.also{it.image.close()})
+            // The source changes only after the first identity read of a
+            // real disk hit. The old buffered image must never be delivered.
+            streams.set(0);swapDuringDecode.set(true)
+            val staleHit=runCatching{decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)}
+            staleHit.getOrNull()?.image?.close()
+            assertTrue("changed source at confirmed disk hit must not publish",staleHit.exceptionOrNull() is ExportSourceChangedException)
+            assertEquals(sha(ByteBuffer.wrap(updated)),sha(file))
+            swapDuringDecode.set(false)
+            // Old file is still a valid cache of exactly the OLD bytes; it
+            // cannot alias the updated photo under its new strong key.
+            assertNotNull(ProxyDiskCache.read(ctx,before)?.also{it.image.close()})
+            file.writeBytes(updated);assertTrue(file.setLastModified(stamp))
+            assertEquals(stamp,file.lastModified())
+            val after=checkNotNull(ProxyDiskCache.keyFor(ctx,uri,k))
+            assertNotEquals(before,after)
+            val newer=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+            assertFalse(newer.persistentProxyHit)
+            val newPixels=newer.image.use{im->im.acquireDataLease().use{sha(it.data)}}
+            assertNotEquals(oldPixels,newPixels)
+            val reopened=decodeSourceRequestDiskCached(r,k,edge,Dispatchers.Default)
+            assertTrue(reopened.persistentProxyHit)
+            reopened.image.use{im->assertEquals(newPixels,im.acquireDataLease().use{sha(it.data)})}
+            assertEquals(ByteBuffer.wrap(updated).remaining().toLong(),file.length())
+            assertEquals(sha(ByteBuffer.wrap(updated)),sha(file))
+            // Force a genuinely uncached decode size, then replace the file
+            // after the first identity read but before EXIF/pixel decoding.
+            file.writeBytes(original);assertTrue(file.setLastModified(stamp))
+            val k2=cacheRequest(r,768)
+            val oldKey2=checkNotNull(ProxyDiskCache.keyFor(ctx,uri,k2))
+            assertNull(ProxyDiskCache.read(ctx,oldKey2))
+            streams.set(0);swapDuringDecode.set(true)
+            val failed=runCatching{decodeSourceRequestDiskCached(r,k2,768,Dispatchers.Default)}
+            failed.getOrNull()?.image?.close()
+            assertTrue("changed source must not publish",failed.exceptionOrNull() is ExportSourceChangedException)
+            assertEquals(sha(ByteBuffer.wrap(updated)),sha(file))
+            assertNull(ProxyDiskCache.read(ctx,oldKey2))
+            swapDuringDecode.set(false)
+            val recovered=decodeSourceRequestDiskCached(r,k2,768,Dispatchers.Default)
+            assertFalse(recovered.persistentProxyHit);recovered.image.close()
+            val reused=decodeSourceRequestDiskCached(r,k2,768,Dispatchers.Default)
+            assertTrue(reused.persistentProxyHit);reused.image.close()
+            println("ACTUAL_PROXY_SOURCE_CHANGE $before -> $after oldPixels=$oldPixels newPixels=$newPixels")
+        }finally{file.delete()}
     }
 
     private class Original(private val file:File):ContentProvider(){

@@ -7,8 +7,8 @@ package com.argentroom.app.render
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.provider.OpenableColumns
 import com.argentroom.engine.LinearImage
+import com.argentroom.app.export.SourceDigests
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -24,33 +24,33 @@ import java.security.MessageDigest
  * The cached bytes are the decoded float32 buffer itself, not a re-encoding, so a hit hands the
  * engine exactly what a fresh decode would have: the render is unchanged.
  *
- * Identity. The key covers every decode-affecting input ([DecodedSourceCache.Request], which
- * already includes the target edge, rotation and every pre-engine white balance), the source's
- * bytes (size, provider last-modified, and SHA-256 of its first and last 64 KiB), the cache
- * format, and the installed app build (version code + install/update time, so a reinstall that
- * changes the decoder can never serve an old decode). A source whose identity cannot be read is
- * not cached at all.
+ * Identity covers every decode-affecting input, the complete confirmed source SHA-256
+ * and length, the cache format, and the installed app build. The same source
+ * identity contract as the export cache may reuse a digest only for a versioned
+ * MediaStore row bracketed by genuine descriptor/stat evidence. Arbitrary
+ * providers without that evidence require a full read or receive no disk cache.
+ * Head/tail sampling alone cannot establish source identity.
  *
  * Bounded: an LRU by file mtime, trimmed to [MAX_TOTAL_BYTES] after each write. Only proxies at
  * or below [MAX_EDGE_PX] are cached; full-resolution export decodes never are. Every failure is
  * a miss: a corrupt, truncated or foreign file is deleted and the source decoded normally.
  */
 internal object ProxyDiskCache {
-    internal const val FORMAT_VERSION = 3
+    internal const val FORMAT_VERSION = 4
     // Keep one bounded LRU storage bucket across header revisions. Old
     // format keys cannot alias new ones and their bytes remain trim-able.
     private const val DIR_NAME = "proxy-cache-v1"
     internal const val MAX_TOTAL_BYTES = 256L * 1024 * 1024
-    private const val IDENTITY_SAMPLE_BYTES = 64 * 1024
 
     class Hit(val image: LinearImage, val usedPlatformFallback: Boolean,val jpegHdrEvidence:JpegHdrInputEvidence)
 
     /** Cache key for [request] on [uri], or null when this decode must not be cached. */
-    fun keyFor(ctx: Context, uri: Uri, request: DecodedSourceCache.Request): String? {
+    fun keyFor(ctx: Context, uri: Uri, request: DecodedSourceCache.Request,
+               isCancelled:()->Boolean={false}): String? {
         if (request.authorizationRequired || request.maxEdge > MAX_EDGE_PX) return null
-        val identity = sourceIdentity(ctx, uri) ?: return null
+        val (sha,bytes)=SourceDigests.of(ctx,uri,isCancelled)?:return null
         val app = appBuildIdentity(ctx) ?: return null
-        return cacheKey(request, identity, app)
+        return cacheKey(request, "bytes=$bytes;sha256=$sha", app)
     }
 
     fun read(ctx: Context, key: String): Hit? {
@@ -74,6 +74,8 @@ internal object ProxyDiskCache {
         val temp = File(dir, "$key.${android.os.Process.myPid()}.${Thread.currentThread().id}.part")
         try {
             image.acquireDataLease().use { lease ->
+                val bytes=image.width.toLong()*image.height*3*Float.SIZE_BYTES
+                if(bytes<=0L||bytes>MAX_TOTAL_BYTES-ProxyHeader.FIXED_BYTES-256L)return
                 val header = encodeHeader(
                     ProxyHeader(image.width, image.height, image.colorSpace, usedPlatformFallback,jpegHdrEvidence),
                 )
@@ -108,6 +110,9 @@ internal object ProxyDiskCache {
         whole.flip()
         val header = decodeHeader(whole) ?: return null
         val payloadBytes = header.payloadBytes()
+        // A private proxy is bounded by the same complete LRU budget; do
+        // not allocate a giant corrupt entry just because its length matches.
+        if (payloadBytes<=0L||payloadBytes>MAX_TOTAL_BYTES-whole.capacity())return null
         if (raf.length() != whole.capacity().toLong() + payloadBytes) return null
         val data = ByteBuffer.allocateDirect(payloadBytes.toInt()).order(ByteOrder.nativeOrder())
         while (data.hasRemaining()) if (channel.read(data) < 0) return null
@@ -132,45 +137,6 @@ internal object ProxyDiskCache {
             if (entry.delete()) total -= size
         }
     }
-
-    /** Size, provider mtime and a hash of the first and last 64 KiB; null if unreadable. */
-    private fun sourceIdentity(ctx: Context, uri: Uri): String? = runCatching {
-        val resolver = ctx.contentResolver
-        var size = -1L
-        var modified = -1L
-        resolver.query(uri, null, null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
-                c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }
-                    ?.let { size = c.getLong(it) }
-                for (name in arrayOf("last_modified", "date_modified")) {
-                    val i = c.getColumnIndex(name)
-                    if (i >= 0 && !c.isNull(i)) {
-                        modified = c.getLong(i)
-                        break
-                    }
-                }
-            }
-        }
-        val digest = MessageDigest.getInstance("SHA-256")
-        resolver.openFileDescriptor(uri, "r")?.use { pfd ->
-            java.io.FileInputStream(pfd.fileDescriptor).channel.use { ch ->
-                val length = ch.size()
-                if (size < 0) size = length
-                if (length != size) return@runCatching null
-                val head = ByteBuffer.allocate(minOf(length, IDENTITY_SAMPLE_BYTES.toLong()).toInt())
-                ch.position(0)
-                while (head.hasRemaining()) if (ch.read(head) < 0) break
-                digest.update(head.array(), 0, head.position())
-                val tailStart = maxOf(0L, length - IDENTITY_SAMPLE_BYTES)
-                val tail = ByteBuffer.allocate((length - tailStart).toInt())
-                ch.position(tailStart)
-                while (tail.hasRemaining()) if (ch.read(tail) < 0) break
-                digest.update(tail.array(), 0, tail.position())
-            }
-        } ?: return@runCatching null
-        if (size <= 0) return@runCatching null
-        "size=$size;mtime=$modified;sample=${digest.digest().toHex()}"
-    }.getOrNull()
 
     private fun appBuildIdentity(ctx: Context): String? = runCatching {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
