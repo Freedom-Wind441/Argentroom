@@ -559,6 +559,7 @@ struct NativeCamera:View{
     @StateObject private var controller=CameraController()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicType
     let onCapture:(CameraArchiveEntry)->Void
     private var resolutionControl:some View{
         Menu{
@@ -602,66 +603,114 @@ struct NativeCamera:View{
             }.buttonStyle(.plain).background(.ultraThinMaterial,in:Capsule())
         }
     }
+    private var closeControl:some View{
+        Button{dismiss()}label:{Image(systemName:"xmark").frame(width:44,height:44)}
+            .background(.ultraThinMaterial,in:Circle()).accessibilityLabel("关闭相机")
+    }
+    private var cameraStatus:some View{
+        VStack(alignment:.trailing,spacing:3){
+            Text(controller.status).font(.caption.monospaced())
+            if controller.canRetry{
+                Button("重试相机"){controller.retry()}.font(.caption.weight(.semibold))
+                    .frame(minHeight:44).accessibilityLabel("重新启动相机会话")
+            }
+            if let size=controller.requestedMaximum ?? (controller.source == .jpeg ? controller.photoSizes.last:nil){
+                Text("请求上限 \(size.exact)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            }else if controller.source.isRaw{
+                Text("原生规格 · 实际像素由设备提供").font(.caption2).foregroundStyle(.secondary)
+            }
+        }.padding(10).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:14))
+    }
+    @ViewBuilder private var lensControl:some View{
+        if !controller.lenses.isEmpty{
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:8){
+                    ForEach(controller.lenses){lens in
+                        Button{controller.selectLens(lens.id)}label:{
+                            Text(lens.title).font(.subheadline.weight(.medium)).padding(.horizontal,12).frame(minHeight:44)
+                                .background(controller.activeLens==lens.id ? Color.white.opacity(0.19):.clear,in:Capsule())
+                        }.buttonStyle(.plain).accessibilityAddTraits(controller.activeLens==lens.id ? .isSelected:[])
+                    }
+                }.padding(4).background(.ultraThinMaterial,in:Capsule())
+            }.fixedSize(horizontal:false,vertical:true).disabled(!controller.ready)
+        }
+    }
+    private var captureSettings:some View{
+        ViewThatFits(in:.horizontal){
+            HStack(spacing:10){resolutionControl;exposureControl}
+            VStack(spacing:7){resolutionControl;exposureControl}
+        }
+    }
+    private var formatControl:some View{
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:4){
+                ForEach(CameraSource.allCases){source in
+                    Button{controller.selectSource(source)}label:{
+                        Text(source.title).font(.caption.monospaced().weight(.medium)).padding(.horizontal,10)
+                            .frame(minHeight:44)
+                            .background(controller.source==source ? .white.opacity(0.18):.clear,in:Capsule())
+                    }.buttonStyle(.plain).disabled(!controller.ready || (source == .bayerRAW && !controller.rawAvailable) || (source == .appleProRAW && !controller.proRAWAvailable))
+                        .accessibilityAddTraits(controller.source==source ? .isSelected:[])
+                }
+            }.padding(3).background(.ultraThinMaterial,in:Capsule())
+        }.fixedSize(horizontal:false,vertical:true)
+    }
+    private var shutter:some View{
+        Button{controller.capture()}label:{
+            ZStack{
+                Circle().stroke(.white,lineWidth:2).frame(width:76,height:76)
+                Circle().fill(.white).frame(width:64,height:64)
+            }
+        }.disabled(!controller.ready).accessibilityLabel("拍摄照片")
+    }
+    private var cameraFooter:some View{
+        Text("原片已独立保存在“文件”中的 Argentroom Originals，可在暗房工程再次打开；显影不覆盖原片。")
+            .font(.caption2).multilineTextAlignment(.center).padding(8)
+            .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:12))
+    }
     var body:some View{
-        ZStack{
-            Color.black.ignoresSafeArea()
-            NativeFinder(session:controller.session,device:controller.previewDevice,focus:controller.focus(at:)).ignoresSafeArea()
-            VStack(spacing:12){
-                HStack{
-                    Button{dismiss()}label:{Image(systemName:"xmark").frame(width:44,height:44)}
-                        .background(.ultraThinMaterial,in:Circle()).accessibilityLabel("关闭相机")
-                    Spacer()
-                    VStack(alignment:.trailing,spacing:3){
-                        Text(controller.status).font(.caption.monospaced())
-                        if controller.canRetry{
-                            Button("重试相机"){controller.retry()}.font(.caption.weight(.semibold))
-                                .frame(minHeight:44).accessibilityLabel("重新启动相机会话")
+        GeometryReader{geo in
+            let layout=StudioCameraLayout.resolve(width:Double(geo.size.width),height:Double(geo.size.height),
+                accessibility:dynamicType.isAccessibilitySize)
+            ZStack(alignment:.leading){
+                Color.black.ignoresSafeArea()
+                // One preview view and one session survive a window reflow.
+                NativeFinder(session:controller.session,device:controller.previewDevice,focus:controller.focus(at:))
+                    .frame(width:layout.side ? max(1,geo.size.width-CGFloat(layout.panelWidth)) : geo.size.width,
+                           height:geo.size.height)
+                    .clipped().frame(maxWidth:.infinity,alignment:.leading)
+                    .ignoresSafeArea()
+                if layout.side{
+                    HStack(spacing:0){
+                        Spacer(minLength:0)
+                        VStack(spacing:6){
+                            HStack{closeControl;Spacer();Text("相机").font(.headline)}
+                            ScrollView{
+                                VStack(spacing:9){cameraStatus;lensControl;captureSettings;formatControl;cameraFooter}
+                                    .frame(maxWidth:.infinity)
+                            }.accessibilityIdentifier("native-camera-settings-scroll")
+                            shutter
+                        }.padding(9).frame(width:CGFloat(layout.panelWidth)).frame(maxHeight:.infinity)
+                         .background(.black.opacity(0.88))
+                    }
+                }else{
+                    VStack(spacing:10){
+                        HStack{closeControl;Spacer();cameraStatus}
+                        Spacer(minLength:0)
+                        if dynamicType.isAccessibilitySize || geo.size.height<540{
+                            ScrollView{VStack(spacing:8){lensControl;captureSettings;formatControl;cameraFooter}}
+                                .frame(maxHeight:max(100,geo.size.height*0.30))
+                                .accessibilityIdentifier("native-camera-settings-scroll")
+                            shutter
+                        }else{
+                            lensControl
+                            captureSettings
+                            HStack(spacing:16){formatControl;shutter}
+                            cameraFooter
                         }
-                        if let size=controller.requestedMaximum ?? (controller.source == .jpeg ? controller.photoSizes.last:nil){
-                            Text("请求上限 \(size.exact)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        }else if controller.source.isRaw{
-                            Text("原生规格 · 实际像素由设备提供").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }.padding(10).background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:14))
+                    }.padding()
                 }
-                Spacer()
-                if !controller.lenses.isEmpty{
-                    ScrollView(.horizontal,showsIndicators:false){
-                        HStack(spacing:8){
-                            ForEach(controller.lenses){lens in
-                                Button{controller.selectLens(lens.id)}label:{
-                                    Text(lens.title).font(.subheadline.weight(.medium)).padding(.horizontal,12).frame(minHeight:44)
-                                        .background(controller.activeLens==lens.id ? Color.white.opacity(0.19):.clear,in:Capsule())
-                                }.buttonStyle(.plain).accessibilityAddTraits(controller.activeLens==lens.id ? .isSelected:[])
-                            }
-                        }.padding(4).background(.ultraThinMaterial,in:Capsule())
-                    }.fixedSize(horizontal:false,vertical:true).disabled(!controller.ready)
-                }
-                ViewThatFits(in:.horizontal){
-                    HStack(spacing:10){resolutionControl;exposureControl}
-                    VStack(spacing:7){resolutionControl;exposureControl}
-                }
-                HStack(spacing:24){
-                    HStack(spacing:4){
-                        ForEach(CameraSource.allCases){source in
-                            Button{controller.selectSource(source)}label:{
-                                Text(source.title).font(.caption.monospaced().weight(.medium)).padding(10)
-                                    .background(controller.source==source ? .white.opacity(0.18):.clear,in:Capsule())
-                            }.buttonStyle(.plain).disabled(!controller.ready || (source == .bayerRAW && !controller.rawAvailable) || (source == .appleProRAW && !controller.proRAWAvailable))
-                                .accessibilityAddTraits(controller.source==source ? .isSelected:[])
-                        }
-                    }.padding(3).background(.ultraThinMaterial,in:Capsule())
-                    Button{controller.capture()}label:{
-                        ZStack{
-                            Circle().stroke(.white,lineWidth:2).frame(width:76,height:76)
-                            Circle().fill(.white).frame(width:64,height:64)
-                        }
-                    }.disabled(!controller.ready).accessibilityLabel("拍摄照片")
-                }
-                Text("原片已独立保存在“文件”中的 Argentroom Originals，可在暗房工程再次打开；显影不覆盖原片。")
-                    .font(.caption2).multilineTextAlignment(.center).padding(8)
-                    .background(.ultraThinMaterial,in:RoundedRectangle(cornerRadius:12))
-            }.padding().foregroundStyle(.white)
+            }.foregroundStyle(.white)
         }
         .onAppear{
             controller.onPhoto={entry in onCapture(entry);dismiss()}
