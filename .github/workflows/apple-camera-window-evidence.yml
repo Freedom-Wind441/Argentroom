@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Independent native development proof; no release, signing identity, or secrets.
+name: Apple session gate and actual iPad window evidence
+on:
+  push:
+    branches: ['research/apple-session-window-evidence']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apple:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-session-window-evidence'
+    runs-on: macos-26
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare real native engine and CC0 RAW fixture
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          command -v cmake || brew install cmake
+          command -v ninja || brew install ninja
+          bash platform/apple/prepare-assets.sh
+          python3 platform/apple/fetch-test-raw.py sony_a7iii.arw
+          bash platform/apple/build-native.sh
+          cd platform/apple
+          xcodegen generate
+      - name: Compile actual Swift and native simulator application
+        id: build
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          mkdir -p build
+          xcrun simctl list devices available -j > build/devices.json
+          DEVICE="$(python3 -c 'import json;d=json.load(open("build/devices.json"))["devices"];print(next(x["udid"] for k in sorted(d,reverse=True) for x in d[k] if "iOS" in k and "iPad" in x["name"] and x.get("isAvailable",False)))')"
+          printf '%s\n' "$DEVICE" > build/window-ipad-device.txt
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          bash prepare-files-fixture.sh "$DEVICE" | tee build/window-fixture.log
+          xcodebuild build-for-testing -project Argentroom.xcodeproj -scheme Argentroom \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO | tee build/window-build.log
+          SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
+          test -n "$SIM_APP"; python3 verify-bundle.py "$SIM_APP"
+      - name: Real new Swift camera state policy and attempted system window resize
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          DEVICE="$(cat build/window-ipad-device.txt)"
+          xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
+            -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
+            -resultBundlePath build/ActualWindowTests.xcresult -parallel-testing-enabled NO \
+            -only-testing:ArgentroomTests/CameraCapturePolicyTests/testSessionGateUsesActualRunningAndInterruptionInsteadOfWindowSize \
+            -only-testing:ArgentroomTests/CameraCapturePolicyTests/testInterruptionAndMediaRecoveryMustNotRestartInflightOriginalOrDismissedCamera \
+            -only-testing:ArgentroomUITests/StudioWindowResizeTests/testIPadActualWindowResizeRetainsRealRawAndRecipe \
+            CODE_SIGNING_ALLOWED=NO | tee build/window-test.log
+      - name: Save actual evidence (including any genuine simulator skip)
+        if: always()
+        run: |
+          cd platform/apple
+          if test -d build/ActualWindowTests.xcresult; then
+            mkdir -p build/window-attachments
+            xcrun xcresulttool export attachments --path build/ActualWindowTests.xcresult --output-path build/window-attachments || true
+          fi
+          if test -s build/window-ipad-device.txt; then
+            DEVICE="$(cat build/window-ipad-device.txt)"
+            xcrun simctl io "$DEVICE" screenshot build/window-last-visible.png || true
+            xcrun simctl shutdown "$DEVICE" || true
+          fi
+      - name: Unsigned real arm64 device archive
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          cd platform/apple
+          xcodebuild archive -project Argentroom.xcodeproj -scheme Argentroom \
+            -destination 'generic/platform=iOS' -archivePath build/Argentroom.xcarchive \
+            -derivedDataPath build/DeviceData CODE_SIGNING_ALLOWED=NO | tee build/window-device-build.log
+          APP=build/Argentroom.xcarchive/Products/Applications/Argentroom.app
+          test -f "$APP/Argentroom"; python3 verify-bundle.py "$APP"
+          file "$APP/Argentroom" | tee build/window-device-identity.txt
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist" | tee -a build/window-device-identity.txt
+          /usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist" | tee -a build/window-device-identity.txt
+          mkdir -p build/Payload; cp -R "$APP" build/Payload/
+          (cd build && zip -qr Argentroom-v1.4.8-UNSIGNED.ipa Payload)
+          echo "No provisioning or signing; physical iPad multitasking and camera are not established by these tests." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: apple-camera-window-evidence-${{ github.sha }}
+          path: |
+            platform/apple/build/window-*.log
+            platform/apple/build/window-*.txt
+            platform/apple/build/window-*.png
+            platform/apple/build/window-attachments/
+            platform/apple/build/devices.json
+            platform/apple/build/*.ipa
+          retention-days: 7
+          if-no-files-found: warn
