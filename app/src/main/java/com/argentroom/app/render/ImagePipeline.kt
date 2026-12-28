@@ -95,6 +95,8 @@ class DecodeTimings {
     var reconstructedHdrGainMap: Boolean = false
     var cameraBaseOnly: Boolean = false
     internal var jpegHdrEvidence=JpegHdrInputEvidence.UNKNOWN
+    internal var advertisedJpegGainMap=false
+    internal var recoveredJpegGainMap=false
     /** True only if actual NDK ingress emitted the final geometry directly. */
     var fusedOrientation: Boolean = false
     var orientationDegrees: Int = 0
@@ -112,6 +114,7 @@ class DecodeTimings {
             else -> "platform-srgb"
         }
         return "bitmapProfile=${bitmapProfileId ?: "unknown"} ingress=$route " +
+            "gainMapAdvertised=$advertisedJpegGainMap gainMapRecovered=$recoveredJpegGainMap " +
             "codecMs=$bitmapDecodeMs ingressMs=$convertMs orientDeg=$orientationDegrees " +
             "orientMirror=$orientationMirrored orientFused=$fusedOrientation geomMs=$separateGeometryMs"
     }
@@ -311,12 +314,15 @@ fun decodeToLinearProPhoto(
     manual: SourceRotation = SourceRotation.NONE,
 ): LinearImage {
     val decodeStart = System.nanoTime()
-    val src = decodeDownscaled(ctx, uri, maxEdge, cameraPixelLimit, cameraSquare, cameraGateRatio)
+    val decoded=decodeDownscaled(ctx,uri,maxEdge,cameraPixelLimit,cameraSquare,cameraGateRatio,
+        attemptHdr=!jpegBaseOnly||maxEdge<EXPORT_MAX_EDGE_PX,timings=timings,isCancelled=isCancelled)
+    val src=decoded.bitmap
     // This Bitmap is our temporary decode, never the stored original. Camera
     // JPEG base is color-managed exactly like an SDR photo; do not amplify
     // the vendor's already processed image by an unwanted HDR gain map.
     if (Build.VERSION.SDK_INT >= 34) {
-        if(!src.hasGainmap())timings?.jpegHdrEvidence=JpegHdrInputEvidence.NO_GAIN_MAP
+        if(!src.hasGainmap())timings?.jpegHdrEvidence=if(decoded.advertised)
+            JpegHdrInputEvidence.UNSUPPORTED_GAIN_MAP else JpegHdrInputEvidence.NO_GAIN_MAP
         else if(jpegBaseOnly){
             // Actual gain bytes must be readable, not merely advertised.
             // This bounded proof is only needed for interactive source UI,
@@ -340,7 +346,7 @@ fun decodeToLinearProPhoto(
             timings = timings,ownsSourceBitmap = true,
         )
     } finally {
-        if (!src.isRecycled) src.recycle()
+        decoded.close()
     }
 }
 
@@ -753,7 +759,8 @@ fun decodeViaPlatform(
 ): LinearImage {
     // BitmapFactory, not ImageDecoder: see the KDoc. The EXIF baseline is applied exactly once,
     // by decodeSourceRequest.
-    val bmp: Bitmap = decodeDownscaled(ctx, uri, maxEdge)
+    val decoded = decodeDownscaled(ctx, uri, maxEdge, attemptHdr=false,isCancelled=isCancelled)
+    val bmp = decoded.bitmap
     // Hard cap to maxEdge BEFORE the linear conversion. ImageDecoder.setTargetSampleSize
     // (and BitmapFactory inSampleSize) are only hints and are IGNORED for some DNG/RAW
     // decoders, which then hand back a full-resolution bitmap. bitmapToLinearProPhoto would
@@ -783,6 +790,7 @@ fun decodeViaPlatform(
         )
     } finally {
         safe.recycle()
+        decoded.close()
     }
 }
 
@@ -815,40 +823,83 @@ fun readExifOrientation(ctx: Context, uri: Uri): ExifOrientation {
  * downscale nothing to do. [decodeViaPlatform] was fixed at the time; this path, which serves
  * the primary photo import, was not, so both now share the one helper.
  */
+private class DecodedPhotoBitmap(val bitmap:Bitmap,val advertised:Boolean,
+    private val ownedGainmap:Bitmap?=null):AutoCloseable{
+    override fun close(){
+        try{if(!bitmap.isRecycled)bitmap.recycle()}finally{
+            if(ownedGainmap!=null&&!ownedGainmap.isRecycled)ownedGainmap.recycle()
+        }
+    }
+}
+
 private fun decodeDownscaled(ctx: Context, uri: Uri, maxEdge: Int = MAX_EDGE_PX,
-    cameraPixelLimit: Long? = null, cameraSquare: Boolean = false, cameraGateRatio: Double? = null): Bitmap {
+    cameraPixelLimit: Long? = null, cameraSquare: Boolean = false, cameraGateRatio: Double? = null,
+    attemptHdr:Boolean=true,timings:DecodeTimings?=null,isCancelled:()->Boolean={false}):DecodedPhotoBitmap {
     val resolver = ctx.contentResolver
-    // First pass: read bounds only.
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    // Only bounded markers, using the normal bounds stream. Ordinary JPEG
+    // and non-JPEG inputs do not get an extra full source copy or decoder.
+    var header=JpegGainMapFallback.Header()
+    var bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+    resolver.openInputStream(uri)?.buffered()?.use{input->
+        if(Build.VERSION.SDK_INT>=34){
+            input.mark(JpegGainMapFallback.HEADER_LIMIT+1)
+            header=JpegGainMapFallback.inspect(input)
+            input.reset()
+        }
+        BitmapFactory.decodeStream(input,null,bounds)
+    }
+    if(isCancelled())throw CancellationException()
+    // Both the primary and fallback gain JPEG must come from ONE immutable
+    // compressed snapshot, never a second independently reopened provider
+    // image. This exceptional copy is capped and only for recognized XMP/MPF.
+    val snapshot=if(Build.VERSION.SDK_INT>=34&&attemptHdr&&header.location!=null){
+        JpegGainMapFallback.snapshot(ctx,uri,isCancelled)
+    }else null
+    if(snapshot!=null){
+        header=JpegGainMapFallback.inspect(snapshot.inputStream())
+        bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeByteArray(snapshot,0,snapshot.size,bounds)
+    }
+    timings?.advertisedJpegGainMap=header.advertised
     val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
     val targetEdge = com.argentroom.app.camera.cameraJpegDecodeEdge(bounds.outWidth, bounds.outHeight,
         maxEdge, cameraPixelLimit, cameraSquare, cameraGateRatio)
-
     val opts = BitmapFactory.Options().apply {
         inSampleSize = platformSampleSize(longest, targetEdge)
         inPreferredConfig = Bitmap.Config.ARGB_8888
     }
     if (Build.VERSION.SDK_INT >= 30) BitmapInputProfile.request(bounds, opts)
-    val decoded = resolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, opts)
-    } ?: error("Could not decode image")
-
-    // inSampleSize is power-of-two; do a final exact downscale if still over the cap.
-    val long2 = max(decoded.width, decoded.height)
-    if (long2 <= targetEdge) return decoded
-    val scale = targetEdge.toFloat() / long2
-    val scaled = Bitmap.createScaledBitmap(
-        decoded, (decoded.width * scale).toInt().coerceAtLeast(1),
-        (decoded.height * scale).toInt().coerceAtLeast(1), true
-    )
-    if (scaled !== decoded) {
-        if (Build.VERSION.SDK_INT >= 34 && decoded.hasGainmap()) {
-            decoded.gainmap?.let { scaled.gainmap = it }
+    val decoded = (if(snapshot!=null) BitmapFactory.decodeByteArray(snapshot,0,snapshot.size,opts)
+        else resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,opts) })
+        ?: error("Could not decode image")
+    val ownedGain=try{
+        if(isCancelled())throw CancellationException()
+        if(Build.VERSION.SDK_INT>=34&&snapshot!=null&&!decoded.hasGainmap()&&
+            bounds.outColorSpace!=null&&bounds.outColorSpace==decoded.colorSpace)
+            JpegGainMapFallback.attach(snapshot,header,decoded) else null
+    }catch(failure:Throwable){decoded.recycle();throw failure}
+    timings?.recoveredJpegGainMap=ownedGain!=null
+    try{
+        if(isCancelled())throw CancellationException()
+        // inSampleSize is power-of-two; finish at the same exact previous
+        // edge. Gain map coordinates remain normalized to the base.
+        val long2=max(decoded.width,decoded.height)
+        if(long2<=targetEdge)return DecodedPhotoBitmap(decoded,header.advertised,ownedGain)
+        val scale=targetEdge.toFloat()/long2
+        val scaled=Bitmap.createScaledBitmap(decoded,(decoded.width*scale).toInt().coerceAtLeast(1),
+            (decoded.height*scale).toInt().coerceAtLeast(1),true)
+        if(scaled!==decoded){
+            try{
+                if(Build.VERSION.SDK_INT>=34&&decoded.hasGainmap())decoded.gainmap?.let{scaled.gainmap=it}
+            }catch(failure:Throwable){scaled.recycle();throw failure}
+            decoded.recycle()
         }
-        decoded.recycle()
+        return DecodedPhotoBitmap(scaled,header.advertised,ownedGain)
+    }catch(failure:Throwable){
+        if(!decoded.isRecycled)decoded.recycle()
+        ownedGain?.recycle()
+        throw failure
     }
-    return scaled
 }
 
 /** Write baked `.cube` LUT [text] to a SAF [uri] (from CreateDocument). */

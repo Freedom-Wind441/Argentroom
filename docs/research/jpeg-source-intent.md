@@ -49,3 +49,42 @@ difference 0.0855 to 0.0730), but did not recover missing color or detail.
 Other exposure choices improved one look and worsened another. No global
 inverse curve, WB override or color compensation is justified; retain the
 verified former default and the existing artistic shadow controls.
+
+## Narrow legacy JPEG/R repair
+
+The two real originals were first tested using Android 15 Robolectric's native
+BitmapFactory. The 512-pixel decode actually omitted their gain maps, despite
+the authored P3+gain JPEG container. Do not interpret that result as proof of
+a regular SDR image or fabricate a gain raster. Google libultrahdr v2.0.2
+(commit e5f5a022fe96fc4dc2ee35c19f733a50df807abe) successfully decodes both
+originals: the true 1020×768 grayscale gain raster and maximum gains are
+6.30596 and 4.61162, with gamma 1, zero offsets and useBaseColorSpace=true.
+The reference full linear RGBA-half decode has 18,862,156 and 1,934,298 RGB
+values above 1.0 respectively; it is not a calibrated scene RAW.
+
+The local fallback is deliberately narrower than the Android framework: one
+explicitly declared SDR primary + one bounded grayscale gain JPEG, unique
+MPF, exact outer boundaries and explicit gain length, one scalar XMP
+metadata set, no alternate ISO data, embedded gain ICC, array fields, DTD or
+entity expansion. ICC-bearing primaries are accepted only if recognised as
+standard Display P3 before AND after actual BitmapFactory decoding; plain
+non-ICC sRGB is also allowed. This is not a general MPO/ISO-21496 parser.
+The compressed source must have a known length no greater than 24 MiB, sufficient
+remaining heap, successful single-open exact EOF snapshot, and unchanged own
+bytes for both primary and auxiliary decoding. No independent provider reads
+are mixed. The existing base-only and framework gain-map routes retain prior
+behaviour; unknown, malformed, incompatible or oversized sources with missing
+gain are identified as unsupported, not `reconstructed`.
+
+Independent numerical oracle: full 4080×3072 libultrahdr linear P3 RGBA-half
+output transformed by the standard P3-D65 → XYZ, Bradford D50 adaptation,
+XYZ → ROMM RGB matrix. Use 12 spatially distributed, low-variance 11×11
+reference patches per image, compare all 36 RGB channels to the real 512-edge
+Android pipeline. Libultrahdr uses Shepard interpolation; Android's existing
+gain compositor uses bilinear. Independent Pillow DCT sample/bilinear and
+pure scalar inverse transfer predicted mean relative errors 0.39% and 0.56%,
+max 1.62% and 1.44%. The host test requires <4% mean and <12% worst local error
+for platform decoder differences, not fake byte identity. A true mirrored
+quarter-turn is separately a strict bit-exact oracle. Original source SHA-256
+is checked before and after; malformed length, gain metadata and truncated data
+must not install a gain plane. No new mobile dependency or model is packaged.
