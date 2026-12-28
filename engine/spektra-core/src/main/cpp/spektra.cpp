@@ -32,6 +32,7 @@
  *   - grain_active    -> stochastic AgX particle grain (model/grain.cpp).
  */
 #include "spektra.h"
+#include "runtime/memo_content_digest.h"
 #include "model/halation_psf.h"
 
 #include <algorithm>
@@ -269,8 +270,8 @@ struct spk_engine {
         spk::memory::MemoryReservation charge;
         spk::FloatBuffer data;  // storage is destroyed before the charge
         mutable std::once_flag digest_once;
-        mutable uint64_t digest = 0;
-        uint64_t content_digest() const;
+        mutable spk::memo::Digest digest{};
+        spk::memo::Digest content_digest() const;
     };
     using DensityLease = std::shared_ptr<const DensityPayload>;
     struct FilmCacheEntry {
@@ -279,7 +280,7 @@ struct spk_engine {
         DensityLease payload;
     };
     struct FilmMemoSlot {
-        uint64_t key = 0;      // 0 == empty slot (no valid entry yet)
+        spk::memo::Digest key{}; // empty until the explicit valid flag
         bool valid = false;    // guards the all-zero-key edge case
         FilmCacheEntry entry;
         uint64_t hits = 0;     // host-test observability (NOT public ABI)
@@ -706,23 +707,11 @@ static spk::TcLutCache::Lease engine_tc_lut(
     });
 }
 
-// FNV-1a 64-bit over raw bytes. Used to build the print-route film_density_cmy
-// cache key by folding the IEEE-754 bytes of every filming-side input.
-static inline uint64_t fnv1a64(uint64_t h, const void* data, size_t n) {
-    const unsigned char* p = static_cast<const unsigned char*>(data);
-    for (size_t i = 0; i < n; ++i) {
-        h ^= static_cast<uint64_t>(p[i]);
-        h *= 0x100000001b3ULL;
-    }
-    return h;
-}
-
-uint64_t spk_engine::DensityPayload::content_digest() const {
+spk::memo::Digest spk_engine::DensityPayload::content_digest() const {
     // No hash until a print-density key actually needs it (e.g. not Fast or
     // direct scan). Only immutable payload bytes are ever memoized.
     std::call_once(digest_once, [this] {
-        digest = fnv1a64(0xcbf29ce484222325ULL, data.data(),
-                         data.size() * sizeof(float));
+        digest = spk::memo::content(data.data(), data.size() * sizeof(float));
     });
     return digest;
 }
@@ -731,7 +720,7 @@ uint64_t spk_engine::DensityPayload::content_digest() const {
 // cache storage cannot make rendering fail: the local buffer remains untouched.
 static spk_engine::DensityLease publish_density(
         spk_engine* eng, spk_engine::FilmMemoSlot& slot,
-        uint64_t key, int width, int height, spk::FloatBuffer& data,
+        spk::memo::Digest key, int width, int height, spk::FloatBuffer& data,
         spk::memory::MemoryStage stage) {
     spk_engine::DensityLease lease;
     auto charge = spk::memory::process_memory_budget().try_reserve(
@@ -764,9 +753,9 @@ static spk_engine::DensityLease publish_density(
 }
 
 // Compute the film_density_cmy memo key (shared by BOTH routes). The key is a
-// 64-bit FNV-1a hash folding EVERY input that the filming step (expose +
-// develop, grain-OFF) consumes, so two calls collide IFF their film_density_cmy
-// is byte-identical:
+// complete content/parameter fingerprint folding EVERY input that the filming
+// step (expose + develop, grain-OFF) consumes. This is an in-memory memo key,
+// not a collision-free proof or an external file identity:
 //   - the POST-preprocess `rgb` float64 buffer (the actual expose() input): this
 //     already folds in image content + auto-exposure + crop/rescale geometry,
 //   - width, height, input color_space,
@@ -786,72 +775,71 @@ static spk_engine::DensityLease publish_density(
 //     stale entry.
 // IMPORTANT: the rgb buffer is the post-preprocess expose input, so geometry params
 // are already reflected in it; folding them too is belt-and-suspenders, not required.
-static uint64_t compute_film_cache_key(const std::vector<double>& rgb, int width,
+static spk::memo::Digest compute_film_cache_key(const std::vector<double>& rgb, int width,
                                        int height, int input_color_space,
                                        const spk_params* p,
                                        double resize_pixel_size_um,
                                        double bw_exposure_correction) {
-    uint64_t h = 0xcbf29ce484222325ULL;  // FNV offset basis
     // 1) The expose input buffer (content + AE + crop/rescale already baked in).
-    h = fnv1a64(h, rgb.data(), rgb.size() * sizeof(double));
+    spk::memo::Builder h(spk::memo::content(rgb.data(),rgb.size()*sizeof(double)));
     // 2) Geometry / domain scalars.
-    h = fnv1a64(h, &width, sizeof(width));
-    h = fnv1a64(h, &height, sizeof(height));
-    h = fnv1a64(h, &input_color_space, sizeof(input_color_space));
+    h.fold(&width, sizeof(width));
+    h.fold(&height, sizeof(height));
+    h.fold(&input_color_space, sizeof(input_color_space));
     // 3) Film profile id bytes (NULL-safe).
-    if (p->film_profile) h = fnv1a64(h, p->film_profile, std::strlen(p->film_profile));
+    h.text(p->film_profile);
     // 4) Filming pointwise params that change film_density_cmy.
-    h = fnv1a64(h, &p->exposure_compensation_ev, sizeof(p->exposure_compensation_ev));
-    h = fnv1a64(h, &p->density_curve_gamma, sizeof(p->density_curve_gamma));
+    h.fold(&p->exposure_compensation_ev, sizeof(p->exposure_compensation_ev));
+    h.fold(&p->density_curve_gamma, sizeof(p->density_curve_gamma));
     int32_t rgb2raw = static_cast<int32_t>(p->rgb_to_raw_method);
-    h = fnv1a64(h, &rgb2raw, sizeof(rgb2raw));
+    h.fold(&rgb2raw, sizeof(rgb2raw));
     // Spectral-domain blur of the filming tc_lut changes film_density_cmy, so it
     // MUST be part of the print-route memo key (blur defaults to 0 -> no-op, key
     // unchanged from before for the default path).
-    h = fnv1a64(h, &p->spectral_gaussian_blur, sizeof(p->spectral_gaussian_blur));
+    h.fold(&p->spectral_gaussian_blur, sizeof(p->spectral_gaussian_blur));
     // hanatos2025 window/surface adaptation toggles also change the filming tc_lut
     // (and therefore film_density_cmy), so they MUST be part of the print-route memo
     // key — otherwise toggling them returns a stale cached film_density_cmy. The
     // DEFAULTS (window=1, surface=0) keep the key unchanged from before for the
     // default path... but fold them ALWAYS so the digest is honest.
-    h = fnv1a64(h, &p->apply_hanatos_window, sizeof(p->apply_hanatos_window));
-    h = fnv1a64(h, &p->apply_hanatos_surface, sizeof(p->apply_hanatos_surface));
+    h.fold(&p->apply_hanatos_window, sizeof(p->apply_hanatos_window));
+    h.fold(&p->apply_hanatos_surface, sizeof(p->apply_hanatos_surface));
     // Camera UV/IR band-pass cut filter also modifies the filming tc_lut (and thus
     // film_density_cmy) on the print route, so it MUST be part of the memo key.
     // Defaults (amp 0/0) keep the key unchanged for the default path; fold ALWAYS
     // so the digest is honest.
-    h = fnv1a64(h, p->camera_filter_uv, sizeof(p->camera_filter_uv));
-    h = fnv1a64(h, p->camera_filter_ir, sizeof(p->camera_filter_ir));
+    h.fold(p->camera_filter_uv, sizeof(p->camera_filter_uv));
+    h.fold(p->camera_filter_ir, sizeof(p->camera_filter_ir));
     // Input gamut compression bakes a radial-to-locus chromaticity remap into the
     // filming tc_lut (build_filming_tc_lut), so it changes film_density_cmy and MUST
     // be part of the print-route memo key — otherwise toggling it returns a stale
     // cached negative. Default kOff (0) keeps the key unchanged for the default path;
     // fold ALWAYS so the digest is honest (parity-transparent: a key change only ever
     // forces a one-time recompute to the correct value).
-    h = fnv1a64(h, &p->input_gamut_compress, sizeof(p->input_gamut_compress));
+    h.fold(&p->input_gamut_compress, sizeof(p->input_gamut_compress));
     // Highlight boost (numba_boost_hightlights.boost_highlights) runs in expose()
     // BEFORE the log10, so it changes film_density_cmy and MUST be part of the
     // print-route memo key — otherwise a boost edit returns a stale cached negative.
     // boost_ev defaults to 0 (a strict no-op); fold all three ALWAYS so the digest is
     // honest. (Adding to the hash only forces a one-time recompute; the cached value
     // is always the correct recompute, so this is parity-transparent.)
-    h = fnv1a64(h, &p->halation_boost_ev, sizeof(p->halation_boost_ev));
-    h = fnv1a64(h, &p->halation_boost_range, sizeof(p->halation_boost_range));
-    h = fnv1a64(h, &p->halation_protect_ev, sizeof(p->halation_protect_ev));
+    h.fold(&p->halation_boost_ev, sizeof(p->halation_boost_ev));
+    h.fold(&p->halation_boost_range, sizeof(p->halation_boost_range));
+    h.fold(&p->halation_protect_ev, sizeof(p->halation_protect_ev));
     // Scene latitude scales the expose input per pixel BEFORE the tc lookup, so
     // it changes film_density_cmy and MUST be in the key. Default off; fold ALWAYS
     // so the digest is honest (a key change only forces a one-time recompute).
-    h = fnv1a64(h, &p->scene_latitude_active, sizeof(p->scene_latitude_active));
-    h = fnv1a64(h, &p->scene_latitude_highlight_knee,
+    h.fold(&p->scene_latitude_active, sizeof(p->scene_latitude_active));
+    h.fold(&p->scene_latitude_highlight_knee,
                 sizeof(p->scene_latitude_highlight_knee));
-    h = fnv1a64(h, &p->scene_latitude_highlight_room,
+    h.fold(&p->scene_latitude_highlight_room,
                 sizeof(p->scene_latitude_highlight_room));
-    h = fnv1a64(h, &p->scene_latitude_shadow_knee,
+    h.fold(&p->scene_latitude_shadow_knee,
                 sizeof(p->scene_latitude_shadow_knee));
-    h = fnv1a64(h, &p->scene_latitude_shadow_room,
+    h.fold(&p->scene_latitude_shadow_room,
                 sizeof(p->scene_latitude_shadow_room));
-    h = fnv1a64(h, &p->scene_latitude_rolloff, sizeof(p->scene_latitude_rolloff));
-    h = fnv1a64(h, &p->scene_latitude_max_lift, sizeof(p->scene_latitude_max_lift));
+    h.fold(&p->scene_latitude_rolloff, sizeof(p->scene_latitude_rolloff));
+    h.fold(&p->scene_latitude_max_lift, sizeof(p->scene_latitude_max_lift));
     // Silverphase stages. Camera tone scales the expose input per pixel before
     // the tc lookup; the camera colour filter changes the tc_lut; the CineStill
     // headroom scales the irradiance; grain amount mixes the grained density
@@ -860,103 +848,103 @@ static uint64_t compute_film_cache_key(const std::vector<double>& rgb, int width
     // one-time recompute).
     {
         const uint64_t n = p->camera_filter ? std::strlen(p->camera_filter) : 0;
-        h = fnv1a64(h, &n, sizeof(n));
-        if (n) h = fnv1a64(h, p->camera_filter, static_cast<size_t>(n));
-        h = fnv1a64(h, &p->camera_tone_highlights, sizeof(p->camera_tone_highlights));
-        h = fnv1a64(h, &p->camera_tone_shadows, sizeof(p->camera_tone_shadows));
-        h = fnv1a64(h, &p->camera_tone_whites, sizeof(p->camera_tone_whites));
-        h = fnv1a64(h, &p->camera_tone_blacks, sizeof(p->camera_tone_blacks));
-        h = fnv1a64(h, &p->grain_amount, sizeof(p->grain_amount));
-        h = fnv1a64(h, &p->halation_headroom_ev, sizeof(p->halation_headroom_ev));
+        h.fold(&n, sizeof(n));
+        if (n) h.fold(p->camera_filter, static_cast<size_t>(n));
+        h.fold(&p->camera_tone_highlights, sizeof(p->camera_tone_highlights));
+        h.fold(&p->camera_tone_shadows, sizeof(p->camera_tone_shadows));
+        h.fold(&p->camera_tone_whites, sizeof(p->camera_tone_whites));
+        h.fold(&p->camera_tone_blacks, sizeof(p->camera_tone_blacks));
+        h.fold(&p->grain_amount, sizeof(p->grain_amount));
+        h.fold(&p->halation_headroom_ev, sizeof(p->halation_headroom_ev));
         // Silverphase antihalation_mode: picks the halation preset strengths.
         const uint64_t am = p->antihalation_mode ? std::strlen(p->antihalation_mode) : 0;
-        h = fnv1a64(h, &am, sizeof(am));
-        if (am) h = fnv1a64(h, p->antihalation_mode, static_cast<size_t>(am));
+        h.fold(&am, sizeof(am));
+        if (am) h.fold(p->antihalation_mode, static_cast<size_t>(am));
     }
     // Date-back imprint: adds light per pixel BEFORE the tc lookup, so it too
     // changes film_density_cmy. Text is folded with its length (NULL folds as
     // length 0, same as "" -- both draw nothing).
     {
-        h = fnv1a64(h, &p->date_stamp_active, sizeof(p->date_stamp_active));
+        h.fold(&p->date_stamp_active, sizeof(p->date_stamp_active));
         const uint64_t n = p->date_stamp_text ? std::strlen(p->date_stamp_text) : 0;
-        h = fnv1a64(h, &n, sizeof(n));
-        if (n) h = fnv1a64(h, p->date_stamp_text, static_cast<size_t>(n));
-        h = fnv1a64(h, &p->date_stamp_corner, sizeof(p->date_stamp_corner));
-        h = fnv1a64(h, &p->date_stamp_height, sizeof(p->date_stamp_height));
-        h = fnv1a64(h, &p->date_stamp_margin, sizeof(p->date_stamp_margin));
-        h = fnv1a64(h, &p->date_stamp_exposure_ev, sizeof(p->date_stamp_exposure_ev));
-        h = fnv1a64(h, p->date_stamp_color, sizeof(p->date_stamp_color));
+        h.fold(&n, sizeof(n));
+        if (n) h.fold(p->date_stamp_text, static_cast<size_t>(n));
+        h.fold(&p->date_stamp_corner, sizeof(p->date_stamp_corner));
+        h.fold(&p->date_stamp_height, sizeof(p->date_stamp_height));
+        h.fold(&p->date_stamp_margin, sizeof(p->date_stamp_margin));
+        h.fold(&p->date_stamp_exposure_ev, sizeof(p->date_stamp_exposure_ev));
+        h.fold(p->date_stamp_color, sizeof(p->date_stamp_color));
     }
     // 5) DIR-coupler pointwise params.
-    h = fnv1a64(h, &p->dir_couplers_active, sizeof(p->dir_couplers_active));
-    h = fnv1a64(h, &p->dir_amount, sizeof(p->dir_amount));
-    h = fnv1a64(h, &p->dir_inhibition_samelayer, sizeof(p->dir_inhibition_samelayer));
-    h = fnv1a64(h, &p->dir_inhibition_interlayer, sizeof(p->dir_inhibition_interlayer));
+    h.fold(&p->dir_couplers_active, sizeof(p->dir_couplers_active));
+    h.fold(&p->dir_amount, sizeof(p->dir_amount));
+    h.fold(&p->dir_inhibition_samelayer, sizeof(p->dir_inhibition_samelayer));
+    h.fold(&p->dir_inhibition_interlayer, sizeof(p->dir_inhibition_interlayer));
     // 6) Deterministic spatial shape params (Option A). Every field a spatial
     //    kernel reads must be here, or a shape-only edit would alias a stale
     //    entry (the key-completeness scenarios in test_simulate_e2e assert this
     //    per param). Folding a field that is currently inert only forces a
     //    one-time recompute — parity-transparent.
     //    DIR diffusion trio (spatial inhibitor diffusion in develop):
-    h = fnv1a64(h, &p->dir_diffusion_size_um, sizeof(p->dir_diffusion_size_um));
-    h = fnv1a64(h, &p->dir_diffusion_tail_um, sizeof(p->dir_diffusion_tail_um));
-    h = fnv1a64(h, &p->dir_diffusion_tail_weight, sizeof(p->dir_diffusion_tail_weight));
+    h.fold(&p->dir_diffusion_size_um, sizeof(p->dir_diffusion_size_um));
+    h.fold(&p->dir_diffusion_tail_um, sizeof(p->dir_diffusion_tail_um));
+    h.fold(&p->dir_diffusion_tail_weight, sizeof(p->dir_diffusion_tail_weight));
     //    Halation/scatter user set (apply_user_halation, minus the boost trio
     //    already folded above):
-    h = fnv1a64(h, &p->halation_scatter_amount, sizeof(p->halation_scatter_amount));
-    h = fnv1a64(h, &p->halation_scatter_spatial_scale,
+    h.fold(&p->halation_scatter_amount, sizeof(p->halation_scatter_amount));
+    h.fold(&p->halation_scatter_spatial_scale,
                 sizeof(p->halation_scatter_spatial_scale));
-    h = fnv1a64(h, p->halation_scatter_core_um, sizeof(p->halation_scatter_core_um));
-    h = fnv1a64(h, p->halation_scatter_tail_um, sizeof(p->halation_scatter_tail_um));
-    h = fnv1a64(h, p->halation_scatter_tail_weight,
+    h.fold(p->halation_scatter_core_um, sizeof(p->halation_scatter_core_um));
+    h.fold(p->halation_scatter_tail_um, sizeof(p->halation_scatter_tail_um));
+    h.fold(p->halation_scatter_tail_weight,
                 sizeof(p->halation_scatter_tail_weight));
-    h = fnv1a64(h, &p->halation_halation_amount, sizeof(p->halation_halation_amount));
-    h = fnv1a64(h, &p->halation_halation_spatial_scale,
+    h.fold(&p->halation_halation_amount, sizeof(p->halation_halation_amount));
+    h.fold(&p->halation_halation_spatial_scale,
                 sizeof(p->halation_halation_spatial_scale));
-    h = fnv1a64(h, &p->halation_n_bounces, sizeof(p->halation_n_bounces));
-    h = fnv1a64(h, &p->halation_bounce_decay, sizeof(p->halation_bounce_decay));
-    h = fnv1a64(h, &p->halation_renormalize, sizeof(p->halation_renormalize));
+    h.fold(&p->halation_n_bounces, sizeof(p->halation_n_bounces));
+    h.fold(&p->halation_bounce_decay, sizeof(p->halation_bounce_decay));
+    h.fold(&p->halation_renormalize, sizeof(p->halation_renormalize));
     //    Camera optical diffusion filter (9 shape fields; active folded below):
-    h = fnv1a64(h, &p->camera_diffusion_strength, sizeof(p->camera_diffusion_strength));
-    h = fnv1a64(h, &p->camera_diffusion_family,
+    h.fold(&p->camera_diffusion_strength, sizeof(p->camera_diffusion_strength));
+    h.fold(&p->camera_diffusion_family,
                 sizeof(p->camera_diffusion_family));
-    h = fnv1a64(h, &p->camera_diffusion_spatial_scale,
+    h.fold(&p->camera_diffusion_spatial_scale,
                 sizeof(p->camera_diffusion_spatial_scale));
-    h = fnv1a64(h, &p->camera_diffusion_halo_warmth,
+    h.fold(&p->camera_diffusion_halo_warmth,
                 sizeof(p->camera_diffusion_halo_warmth));
-    h = fnv1a64(h, &p->camera_diffusion_core_intensity,
+    h.fold(&p->camera_diffusion_core_intensity,
                 sizeof(p->camera_diffusion_core_intensity));
-    h = fnv1a64(h, &p->camera_diffusion_core_size, sizeof(p->camera_diffusion_core_size));
-    h = fnv1a64(h, &p->camera_diffusion_halo_intensity,
+    h.fold(&p->camera_diffusion_core_size, sizeof(p->camera_diffusion_core_size));
+    h.fold(&p->camera_diffusion_halo_intensity,
                 sizeof(p->camera_diffusion_halo_intensity));
-    h = fnv1a64(h, &p->camera_diffusion_halo_size, sizeof(p->camera_diffusion_halo_size));
-    h = fnv1a64(h, &p->camera_diffusion_bloom_intensity,
+    h.fold(&p->camera_diffusion_halo_size, sizeof(p->camera_diffusion_halo_size));
+    h.fold(&p->camera_diffusion_bloom_intensity,
                 sizeof(p->camera_diffusion_bloom_intensity));
-    h = fnv1a64(h, &p->camera_diffusion_bloom_size,
+    h.fold(&p->camera_diffusion_bloom_size,
                 sizeof(p->camera_diffusion_bloom_size));
     //    Caller-supplied locals: the µm->px scale every spatial kernel divides by,
     //    and the scan-route bw exposure correction applied inside expose().
-    h = fnv1a64(h, &resize_pixel_size_um, sizeof(resize_pixel_size_um));
-    h = fnv1a64(h, &bw_exposure_correction, sizeof(bw_exposure_correction));
+    h.fold(&resize_pixel_size_um, sizeof(resize_pixel_size_um));
+    h.fold(&bw_exposure_correction, sizeof(bw_exposure_correction));
     // 7) DEFENSIVE: geometry params (already folded via `rgb`, repeated for safety)
     //    + the branch toggles. If any of these ever start influencing the filming
     //    output differently, the key changes and the memo can't go stale.
-    h = fnv1a64(h, &p->crop, sizeof(p->crop));
-    h = fnv1a64(h, p->crop_center, sizeof(p->crop_center));
-    h = fnv1a64(h, p->crop_size, sizeof(p->crop_size));
-    h = fnv1a64(h, &p->upscale_factor, sizeof(p->upscale_factor));
-    h = fnv1a64(h, &p->film_format_mm, sizeof(p->film_format_mm));
-    h = fnv1a64(h, &p->grain_active, sizeof(p->grain_active));
-    h = fnv1a64(h, &p->halation_active, sizeof(p->halation_active));
-    h = fnv1a64(h, &p->glare_active, sizeof(p->glare_active));
-    h = fnv1a64(h, &p->camera_diffusion_active, sizeof(p->camera_diffusion_active));
-    h = fnv1a64(h, &p->lens_blur_um, sizeof(p->lens_blur_um));
-    h = fnv1a64(h, &p->auto_exposure, sizeof(p->auto_exposure));
+    h.fold(&p->crop, sizeof(p->crop));
+    h.fold(p->crop_center, sizeof(p->crop_center));
+    h.fold(p->crop_size, sizeof(p->crop_size));
+    h.fold(&p->upscale_factor, sizeof(p->upscale_factor));
+    h.fold(&p->film_format_mm, sizeof(p->film_format_mm));
+    h.fold(&p->grain_active, sizeof(p->grain_active));
+    h.fold(&p->halation_active, sizeof(p->halation_active));
+    h.fold(&p->glare_active, sizeof(p->glare_active));
+    h.fold(&p->camera_diffusion_active, sizeof(p->camera_diffusion_active));
+    h.fold(&p->lens_blur_um, sizeof(p->lens_blur_um));
+    h.fold(&p->auto_exposure, sizeof(p->auto_exposure));
     // R6: the Fast route's film side (f32 pyramid blurs, fast grain) differs from
     // the Exact one, so the two never share a memo slot. Folded only when set, so
     // every Exact-route key is unchanged.
-    if (p->fast_render != 0) h = fnv1a64(h, &p->fast_render, sizeof(p->fast_render));
-    return h;
+    if (p->fast_render != 0) h.fold(&p->fast_render, sizeof(p->fast_render));
+    return h.finish();
 }
 
 // Compute the print-density (print_expose + print_develop) memo key. Keyed by
@@ -970,102 +958,99 @@ static uint64_t compute_film_cache_key(const std::vector<double>& rgb, int width
 // morph set, the preflash trio, the enlarger LUT settings, the enlarger
 // diffusion filter (+ the µm->px scale), and the print-route b/w correction
 // inputs (they set pparams.bw_exposure_correction inside print_expose).
-static uint64_t compute_print_density_key(uint64_t content_digest,
+static spk::memo::Digest compute_print_density_key(spk::memo::Digest content_digest,
                                           int width, int height,
                                           const spk_params* p,
                                           double resize_pixel_size_um) {
-    uint64_t h = content_digest;  // exact FNV state after the whole density buffer
-    h = fnv1a64(h, &width, sizeof(width));
-    h = fnv1a64(h, &height, sizeof(height));
-    if (p->film_profile) h = fnv1a64(h, p->film_profile, std::strlen(p->film_profile));
-    if (p->print_profile) h = fnv1a64(h, p->print_profile, std::strlen(p->print_profile));
-    if (p->enlarger_illuminant) {
-        h = fnv1a64(h, p->enlarger_illuminant,
-                    std::strlen(p->enlarger_illuminant));
-    }
+    spk::memo::Builder h(content_digest); // full immutable density digest
+    h.fold(&width, sizeof(width));
+    h.fold(&height, sizeof(height));
+    h.text(p->film_profile);
+    h.text(p->print_profile);
+    h.text(p->enlarger_illuminant);
     // tc_lut shape (engine_tc_lut key inputs): the midgray exposure factor inside
     // print_expose is computed FROM the tc_lut directly — not through the film
     // bytes — so these film-side params are genuine printing-stage inputs and
     // must not alias across the content hash.
-    h = fnv1a64(h, &p->spectral_gaussian_blur, sizeof(p->spectral_gaussian_blur));
-    h = fnv1a64(h, &p->apply_hanatos_window, sizeof(p->apply_hanatos_window));
-    h = fnv1a64(h, &p->apply_hanatos_surface, sizeof(p->apply_hanatos_surface));
-    h = fnv1a64(h, p->camera_filter_uv, sizeof(p->camera_filter_uv));
-    h = fnv1a64(h, p->camera_filter_ir, sizeof(p->camera_filter_ir));
-    h = fnv1a64(h, &p->input_gamut_compress, sizeof(p->input_gamut_compress));
+    h.fold(&p->spectral_gaussian_blur, sizeof(p->spectral_gaussian_blur));
+    h.fold(&p->apply_hanatos_window, sizeof(p->apply_hanatos_window));
+    h.fold(&p->apply_hanatos_surface, sizeof(p->apply_hanatos_surface));
+    h.fold(p->camera_filter_uv, sizeof(p->camera_filter_uv));
+    h.fold(p->camera_filter_ir, sizeof(p->camera_filter_ir));
+    h.fold(&p->input_gamut_compress, sizeof(p->input_gamut_compress));
     // Dichroic neutral CC (database flag + explicit values) + user shifts.
-    h = fnv1a64(h, &p->neutral_print_filters_from_database,
+    h.fold(&p->neutral_print_filters_from_database,
                 sizeof(p->neutral_print_filters_from_database));
-    h = fnv1a64(h, &p->c_filter_neutral, sizeof(p->c_filter_neutral));
-    h = fnv1a64(h, &p->m_filter_neutral, sizeof(p->m_filter_neutral));
-    h = fnv1a64(h, &p->y_filter_neutral, sizeof(p->y_filter_neutral));
-    h = fnv1a64(h, &p->m_filter_shift, sizeof(p->m_filter_shift));
-    h = fnv1a64(h, &p->y_filter_shift, sizeof(p->y_filter_shift));
+    h.fold(&p->c_filter_neutral, sizeof(p->c_filter_neutral));
+    h.fold(&p->m_filter_neutral, sizeof(p->m_filter_neutral));
+    h.fold(&p->y_filter_neutral, sizeof(p->y_filter_neutral));
+    h.fold(&p->m_filter_shift, sizeof(p->m_filter_shift));
+    h.fold(&p->y_filter_shift, sizeof(p->y_filter_shift));
     // Print gamma / exposure / midgray balance.
-    h = fnv1a64(h, &p->print_density_curve_gamma, sizeof(p->print_density_curve_gamma));
-    h = fnv1a64(h, &p->exposure_compensation_ev, sizeof(p->exposure_compensation_ev));
-    h = fnv1a64(h, &p->normalize_print_exposure, sizeof(p->normalize_print_exposure));
-    h = fnv1a64(h, &p->print_exposure_compensation,
+    h.fold(&p->print_density_curve_gamma, sizeof(p->print_density_curve_gamma));
+    h.fold(&p->exposure_compensation_ev, sizeof(p->exposure_compensation_ev));
+    h.fold(&p->normalize_print_exposure, sizeof(p->normalize_print_exposure));
+    h.fold(&p->print_exposure_compensation,
                 sizeof(p->print_exposure_compensation));
-    h = fnv1a64(h, &p->print_exposure, sizeof(p->print_exposure));
+    h.fold(&p->print_exposure, sizeof(p->print_exposure));
     // s023 print density-curve morph (consumed in print_develop).
-    h = fnv1a64(h, &p->print_morph_active, sizeof(p->print_morph_active));
-    h = fnv1a64(h, &p->print_morph_gamma_factor, sizeof(p->print_morph_gamma_factor));
-    h = fnv1a64(h, &p->print_morph_gamma_factor_fast,
+    h.fold(&p->print_morph_active, sizeof(p->print_morph_active));
+    h.fold(&p->print_morph_gamma_factor, sizeof(p->print_morph_gamma_factor));
+    h.fold(&p->print_morph_gamma_factor_fast,
                 sizeof(p->print_morph_gamma_factor_fast));
-    h = fnv1a64(h, &p->print_morph_gamma_factor_slow,
+    h.fold(&p->print_morph_gamma_factor_slow,
                 sizeof(p->print_morph_gamma_factor_slow));
-    h = fnv1a64(h, &p->print_morph_gamma_factor_red,
+    h.fold(&p->print_morph_gamma_factor_red,
                 sizeof(p->print_morph_gamma_factor_red));
-    h = fnv1a64(h, &p->print_morph_gamma_factor_green,
+    h.fold(&p->print_morph_gamma_factor_green,
                 sizeof(p->print_morph_gamma_factor_green));
-    h = fnv1a64(h, &p->print_morph_gamma_factor_blue,
+    h.fold(&p->print_morph_gamma_factor_blue,
                 sizeof(p->print_morph_gamma_factor_blue));
-    h = fnv1a64(h, &p->print_morph_developer_exhaustion,
+    h.fold(&p->print_morph_developer_exhaustion,
                 sizeof(p->print_morph_developer_exhaustion));
     // Enlarger preflash.
-    h = fnv1a64(h, &p->preflash_exposure, sizeof(p->preflash_exposure));
-    h = fnv1a64(h, &p->preflash_m_filter_shift, sizeof(p->preflash_m_filter_shift));
-    h = fnv1a64(h, &p->preflash_y_filter_shift, sizeof(p->preflash_y_filter_shift));
+    h.fold(&p->preflash_exposure, sizeof(p->preflash_exposure));
+    h.fold(&p->preflash_m_filter_shift, sizeof(p->preflash_m_filter_shift));
+    h.fold(&p->preflash_y_filter_shift, sizeof(p->preflash_y_filter_shift));
     // Opt-in enlarger 3D-LUT acceleration (changes the print_expose path).
-    h = fnv1a64(h, &p->use_enlarger_lut, sizeof(p->use_enlarger_lut));
-    h = fnv1a64(h, &p->lut_resolution, sizeof(p->lut_resolution));
-    h = fnv1a64(h, p->grain_density_min, sizeof(p->grain_density_min));
+    h.fold(&p->use_enlarger_lut, sizeof(p->use_enlarger_lut));
+    h.fold(&p->lut_resolution, sizeof(p->lut_resolution));
+    h.fold(p->grain_density_min, sizeof(p->grain_density_min));
     // Enlarger optical diffusion filter (print_expose spatial pass) + µm->px.
-    h = fnv1a64(h, &p->enlarger_diffusion_active, sizeof(p->enlarger_diffusion_active));
-    h = fnv1a64(h, &p->enlarger_diffusion_family,
+    h.fold(&p->enlarger_diffusion_active, sizeof(p->enlarger_diffusion_active));
+    h.fold(&p->enlarger_diffusion_family,
                 sizeof(p->enlarger_diffusion_family));
-    h = fnv1a64(h, &p->enlarger_diffusion_strength,
+    h.fold(&p->enlarger_diffusion_strength,
                 sizeof(p->enlarger_diffusion_strength));
-    h = fnv1a64(h, &p->enlarger_diffusion_spatial_scale,
+    h.fold(&p->enlarger_diffusion_spatial_scale,
                 sizeof(p->enlarger_diffusion_spatial_scale));
-    h = fnv1a64(h, &p->enlarger_diffusion_halo_warmth,
+    h.fold(&p->enlarger_diffusion_halo_warmth,
                 sizeof(p->enlarger_diffusion_halo_warmth));
-    h = fnv1a64(h, &p->enlarger_diffusion_core_intensity,
+    h.fold(&p->enlarger_diffusion_core_intensity,
                 sizeof(p->enlarger_diffusion_core_intensity));
-    h = fnv1a64(h, &p->enlarger_diffusion_core_size,
+    h.fold(&p->enlarger_diffusion_core_size,
                 sizeof(p->enlarger_diffusion_core_size));
-    h = fnv1a64(h, &p->enlarger_diffusion_halo_intensity,
+    h.fold(&p->enlarger_diffusion_halo_intensity,
                 sizeof(p->enlarger_diffusion_halo_intensity));
-    h = fnv1a64(h, &p->enlarger_diffusion_halo_size,
+    h.fold(&p->enlarger_diffusion_halo_size,
                 sizeof(p->enlarger_diffusion_halo_size));
-    h = fnv1a64(h, &p->enlarger_diffusion_bloom_intensity,
+    h.fold(&p->enlarger_diffusion_bloom_intensity,
                 sizeof(p->enlarger_diffusion_bloom_intensity));
-    h = fnv1a64(h, &p->enlarger_diffusion_bloom_size,
+    h.fold(&p->enlarger_diffusion_bloom_size,
                 sizeof(p->enlarger_diffusion_bloom_size));
-    h = fnv1a64(h, &resize_pixel_size_um, sizeof(resize_pixel_size_um));
+    h.fold(&resize_pixel_size_um, sizeof(resize_pixel_size_um));
     // Print-route b/w correction inputs (drive pparams.bw_exposure_correction).
-    h = fnv1a64(h, &p->scanner_white_correction, sizeof(p->scanner_white_correction));
-    h = fnv1a64(h, &p->scanner_black_correction, sizeof(p->scanner_black_correction));
-    h = fnv1a64(h, &p->scanner_white_level, sizeof(p->scanner_white_level));
-    h = fnv1a64(h, &p->scanner_black_level, sizeof(p->scanner_black_level));
+    h.fold(&p->scanner_white_correction, sizeof(p->scanner_white_correction));
+    h.fold(&p->scanner_black_correction, sizeof(p->scanner_black_correction));
+    h.fold(&p->scanner_white_level, sizeof(p->scanner_white_level));
+    h.fold(&p->scanner_black_level, sizeof(p->scanner_black_level));
     // Opt-in virtual contrast mask (print_expose).
-    h = fnv1a64(h, &p->contrast_mask_active, sizeof(p->contrast_mask_active));
-    h = fnv1a64(h, &p->contrast_mask_highlights, sizeof(p->contrast_mask_highlights));
-    h = fnv1a64(h, &p->contrast_mask_shadows, sizeof(p->contrast_mask_shadows));
-    h = fnv1a64(h, &p->contrast_mask_core, sizeof(p->contrast_mask_core));
-    h = fnv1a64(h, &p->contrast_mask_scale, sizeof(p->contrast_mask_scale));
-    return h;
+    h.fold(&p->contrast_mask_active, sizeof(p->contrast_mask_active));
+    h.fold(&p->contrast_mask_highlights, sizeof(p->contrast_mask_highlights));
+    h.fold(&p->contrast_mask_shadows, sizeof(p->contrast_mask_shadows));
+    h.fold(&p->contrast_mask_core, sizeof(p->contrast_mask_core));
+    h.fold(&p->contrast_mask_scale, sizeof(p->contrast_mask_scale));
+    return h.finish();
 }
 
 namespace {
@@ -2884,7 +2869,7 @@ spk_status run_scan_film(spk_engine* eng, const spk_image* in, const spk_params*
     // that full-buffer hash twice on every miss. Only reachable in the
     // materialized form: use_scan_film_cache requires disable_buffer_memos==0
     // and the direct form requires it != 0, so pin.rgb is always valid here.
-    uint64_t scan_film_key = 0;
+    spk::memo::Digest scan_film_key{};
     if (use_scan_film_cache) {
         scan_film_key = compute_film_cache_key(
             pin.rgb, width, height, in->color_space, p, resize_pixel_size_um,
@@ -3884,7 +3869,7 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     // that full-buffer hash twice on every miss. Only reachable in the
     // materialized form: use_film_cache requires disable_buffer_memos==0 and
     // the direct form requires it != 0, so pin.rgb is always valid here.
-    uint64_t film_key = 0;
+    spk::memo::Digest film_key{};
     if (use_film_cache) {
         film_key = compute_film_cache_key(pin.rgb, width, height,
                                           in->color_space, p,
@@ -4043,10 +4028,10 @@ spk_status run_print(spk_engine* eng, const spk_image* in, const spk_params* p,
     bool pd_hit = false;
     // Computed ONCE per render (item 2): was recomputed on the store leg of
     // every miss, hashing the full film_density_cmy buffer twice.
-    uint64_t pd_key = 0;
+    spk::memo::Digest pd_key{};
     if (!pd_bypass) {
-        const uint64_t digest = film_density_lease ? film_density_lease->content_digest() :
-            fnv1a64(0xcbf29ce484222325ULL, film_view.data(), film_view.size() * sizeof(float));
+        const spk::memo::Digest digest = film_density_lease ? film_density_lease->content_digest() :
+            spk::memo::content(film_view.data(),film_view.size()*sizeof(float));
         pd_key = compute_print_density_key(digest, width, height, p, resize_pixel_size_um);
         std::lock_guard<std::mutex> g(eng->film_cache_mutex);
         auto& slot = eng->print_density_memo;

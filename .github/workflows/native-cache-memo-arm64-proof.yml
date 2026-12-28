@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Independent ARM64 full-content density memo proof
+on:
+  push:
+    branches: ['research/cache-content-digest']
+permissions:
+  contents: read
+jobs:
+  native-arm64:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/cache-content-digest'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Actual original vs XXH3-128 optical cache and native regression
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          MEMO_PROOF_WORK="$RUNNER_TEMP/memo-proof" bash tools/research/cache_memo/run_arm64_proof.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-cache-memo-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/memo-proof/proof/
+          retention-days: 7
+          if-no-files-found: warn
