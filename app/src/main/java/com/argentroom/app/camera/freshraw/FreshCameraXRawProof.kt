@@ -166,6 +166,7 @@ internal class FreshCameraXRawProof(private val getCharacteristics: (String) -> 
         imageProxy: ImageProxy,
         privateDirectory: File,
         cancelled: () -> Boolean = { false },
+        rawStage:FreshPairStage?=null,
     ): Outcome {
         return try {
             if (cancelled()) return Outcome.Refused("cancelled-before-match")
@@ -199,7 +200,8 @@ internal class FreshCameraXRawProof(private val getCharacteristics: (String) -> 
                 image.width, image.height, exposure, iso,
                 r.get(R.LENS_FOCAL_LENGTH)?.takeIf { it.isFinite() && it > 0f },
                 r.get(R.SCALER_CROP_REGION)?.let(::Rect), orientation)
-            val stage = FreshDngStageWriter.write(privateDirectory, cancelled = cancelled) { out ->
+            val stage = FreshDngStageWriter.write(privateDirectory, cancelled = cancelled,
+                reserve=rawStage?.let{stage->{stage.begin()}}) { out ->
                 // Critical invariant: immutable same-shutter metadata enters a
                 // FRESH DngCreator for this exact physical image, then closes.
                 DngCreator(c, r).use { creator ->
@@ -237,6 +239,10 @@ internal class FreshCameraXRawProof(private val getCharacteristics: (String) -> 
         cancelled: () -> Boolean,
         companion: (ImageProxy) -> Unit,
         done: (Outcome) -> Unit,
+        rawStage:FreshPairStage?=null,
+        pairError:(()->Unit)?=null,
+        started:(()->Unit)?=null,
+        progress:((Int)->Unit)?=null,
     ) {
         if (capture.outputFormat != ImageCapture.OUTPUT_FORMAT_RAW_JPEG &&
             capture.outputFormat != ImageCapture.OUTPUT_FORMAT_RAW
@@ -249,13 +255,15 @@ internal class FreshCameraXRawProof(private val getCharacteristics: (String) -> 
         }
         try {
             capture.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureStarted(){started?.invoke()}
+                override fun onCaptureProcessProgressed(progressValue:Int){progress?.invoke(progressValue)}
                 override fun onCaptureSuccess(image: ImageProxy) {
                     if (image.format == ImageFormat.RAW_SENSOR) {
                         if(!shutter.callbacks.beginRaw()){
                             runCatching { image.close() }
                             return
                         }
-                        val result=serialize(shutter, image, privateDirectory, cancelled)
+                        val result=serialize(shutter, image, privateDirectory, cancelled, rawStage)
                         if(shutter.callbacks.completeRaw())done(result)
                     } else {
                         // Future product handoff must preserve original bytes,
@@ -271,7 +279,7 @@ internal class FreshCameraXRawProof(private val getCharacteristics: (String) -> 
                     if(shutter.callbacks.failBeforeRaw()){
                         closeTicket(shutter)
                         done(Outcome.Refused("camerax-${exception.imageCaptureError}"))
-                    }
+                    }else pairError?.invoke()
                 }
             })
         } catch (_: Exception) {

@@ -24,6 +24,7 @@ internal object FreshDngStageWriter {
         directory: File,
         maxBytes: Long = 512L * 1024 * 1024,
         cancelled: () -> Boolean = { false },
+        reserve: (() -> File)? = null,
         encode: (OutputStream) -> Unit,
     ): FreshDngStage {
         require(maxBytes in 1..512L * 1024 * 1024)
@@ -32,8 +33,9 @@ internal object FreshDngStageWriter {
             if (cancelled()) return FreshDngStage.Incomplete(null, "cancelled")
             require(directory.isDirectory && directory.canonicalFile == directory.absoluteFile)
             // Unique, private file created with exclusive semantics.
-            val stage = File.createTempFile("fresh-dng-", ".part", directory)
+            val stage = reserve?.invoke() ?: File.createTempFile("fresh-dng-", ".part", directory)
             file = stage
+            require(stage.parentFile==directory&&stage.canonicalFile==stage.absoluteFile&&stage.isFile&&stage.length()==0L)
             val md = MessageDigest.getInstance("SHA-256")
             val count = FileOutputStream(stage).use { fd ->
                 var written = 0L
