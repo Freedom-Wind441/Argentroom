@@ -54,6 +54,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
     sources:
       - path: Argentroom
+      - path: ../../tools/heif_probe/heif_probe.c
       - path: ../../engine/spektra-core/src/main/assets/spektra
         type: folder
         buildPhase: resources
@@ -75,8 +76,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.argentroom.app
         PRODUCT_NAME: Argentroom
-        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/../common/include/ARBridge.h"
-        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../common/include", "$(SRCROOT)/../../engine/spektra-core/src/main/cpp"]
+        SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Argentroom/ArgentroomBridge.h"
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/../common/include", "$(SRCROOT)/../../engine/spektra-core/src/main/cpp", "$(SRCROOT)/../../tools/heif_probe"]
         OTHER_CPLUSPLUSFLAGS: ["$(inherited)", "-O3", "-ffast-math", "-fno-finite-math-only"]
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"

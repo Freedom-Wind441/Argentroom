@@ -17,6 +17,7 @@ No encoder dependency/network is required to reconstruct the exact test files.
 """
 import base64
 import hashlib
+import struct
 from pathlib import Path
 
 FIXTURES = {
@@ -640,3 +641,50 @@ for name, (sha, encoded) in FIXTURES.items():
         raise RuntimeError(f"HEIF fixture hash mismatch: {name}")
     (out / name).write_bytes(data)
     print(f"{name}: {sha} ({len(data)} bytes)")
+
+# Metadata-only 90° CCW on the existing second primary. The compressed
+# pixels are exactly the same. libheif/libde265 independently returned
+# primary index 1 and 64x96 with gray above red; no recompression.
+def boxes(data):
+    position = 0
+    while position < len(data):
+        count, kind = struct.unpack_from(">I4s", data, position)
+        assert 8 <= count <= len(data) - position
+        yield kind, data[position + 8:position + count]
+        position += count
+    assert position == len(data)
+
+def box(kind, data):
+    return struct.pack(">I4s", 8 + len(data), kind) + data
+
+def rotate_primary(source):
+    root = dict(boxes(source))
+    assert root[b"meta"][:4] == bytes(4)
+    metadata = dict(boxes(root[b"meta"][4:]))
+    properties = dict(boxes(metadata[b"iprp"]))
+    associations = bytearray(properties[b"ipma"])
+    assert len(list(boxes(properties[b"ipco"]))) == 7
+    assert associations[-7:] == bytes.fromhex("00020485060704")
+    associations[-5] += 1
+    associations.append(0x88)
+    properties[b"ipco"] += box(b"irot", b"\x01")
+    properties[b"ipma"] = bytes(associations)
+    metadata[b"iprp"] = b"".join(box(t, v) for t, v in properties.items())
+    locations = bytearray(metadata[b"iloc"])
+    assert locations[:8] == bytes.fromhex("0000000044400002") and len(locations) == 44
+    for offset in (8, 26):
+        old = int.from_bytes(locations[offset + 4:offset + 8], "big")
+        locations[offset + 4:offset + 8] = (old + 10).to_bytes(4, "big")
+    metadata[b"iloc"] = bytes(locations)
+    root[b"meta"] = bytes(4) + b"".join(box(t, v) for t, v in metadata.items())
+    rotated = b"".join(box(t, v) for t, v in root.items())
+    assert len(rotated) == len(source) + 10
+    assert dict(boxes(rotated))[b"mdat"] == dict(boxes(source))[b"mdat"]
+    return rotated
+
+rotated = rotate_primary((out / "p3-primary-second.heic").read_bytes())
+rotated_sha = "3d35167fcfdbb9ba4aa69c542ca9ca8c0a818b803abd6c2bbf1cde73908e47ee"
+if hashlib.sha256(rotated).hexdigest() != rotated_sha:
+    raise RuntimeError("HEIF rotated fixture hash mismatch")
+(out / "p3-primary-rotated.heic").write_bytes(rotated)
+print(f"p3-primary-rotated.heic: {rotated_sha} ({len(rotated)} bytes)")

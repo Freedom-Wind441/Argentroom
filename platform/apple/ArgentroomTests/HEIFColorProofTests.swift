@@ -58,7 +58,17 @@ final class HEIFColorProofTests:XCTestCase {
             let receipt=try XCTUnwrap(raster.heifReceipt)
             XCTAssertEqual(raster.width,96);XCTAssertEqual(raster.height,64)
             XCTAssertTrue(receipt.isLinear);XCTAssertGreaterThanOrEqual(receipt.decodedBits,8)
-            if name=="nclx"{XCTAssertEqual(receipt.primaryIndex,index)}
+            XCTAssertEqual(receipt.structural.depth,8)
+            if name=="nclx"{
+                XCTAssertEqual(receipt.primaryIndex,index)
+                XCTAssertEqual(receipt.structural.primaryID,2)
+                XCTAssertEqual(receipt.structural.primaries,12)
+                XCTAssertFalse(receipt.structural.hasICC)
+            }else{
+                XCTAssertTrue(receipt.structural.hasICC)
+                XCTAssertEqual(receipt.structural.iccBytes,8756)
+                XCTAssertNotNil(receipt.structural.originalProfile(data))
+            }
             let red=try sample(raster,x:24,y:32),gray=try sample(raster,x:72,y:32)
             // The independent LibHEIF decoder returns NCLX red 255 and
             // ICC red 254. Preserve the P3 gamut, including the small
@@ -76,6 +86,9 @@ final class HEIFColorProofTests:XCTestCase {
         let receipt=try XCTUnwrap(raster.heifReceipt)
         XCTAssertEqual(raster.width,128);XCTAssertEqual(raster.height,32)
         XCTAssertTrue(receipt.isLinear);XCTAssertGreaterThan(receipt.decodedBits,8)
+        XCTAssertEqual(receipt.structural.depth,10)
+        XCTAssertEqual(receipt.structural.codedHeight,64)
+        XCTAssertEqual(receipt.structural.apertureHeight,32)
         var last:Float = -1,values=[Float]()
         for i in 0..<8{
             let v=Double(512+i)/1023
@@ -100,6 +113,26 @@ final class HEIFColorProofTests:XCTestCase {
         let previous=try Raster.decode(pq,pixelCeiling:20_000,edgeCeiling:128)
         XCTAssertEqual(previous.pixels,try oldThumbnail(pq).pixels)
         XCTAssertNil(previous.heifReceipt);XCTAssertNil(previous.jpegInput)
+        let signal=try HEIFStructuralReceipt.inspect(pq)
+        XCTAssertEqual(signal.transfer,16);XCTAssertFalse(signal.eligibleSDRExperiment)
+        XCTAssertThrowsError(try Raster.decode(pq,pixelCeiling:20_000,edgeCeiling:128,heifMode:.managedSDRRepresentation))
+    }
+    func testRealPrimaryTransformAndStructuralRejection()throws{
+        let data=try fixture("p3-primary-rotated","3d35167fcfdbb9ba4aa69c542ca9ca8c0a818b803abd6c2bbf1cde73908e47ee")
+        let signal=try HEIFStructuralReceipt.inspect(data)
+        XCTAssertEqual(signal.primaryID,2);XCTAssertEqual(signal.quarterTurnsCCW,1)
+        XCTAssertEqual(signal.apertureWidth,96);XCTAssertEqual(signal.apertureHeight,64)
+        let raster=try Raster.decode(data,pixelCeiling:20_000,edgeCeiling:128,heifMode:.managedSDRRepresentation)
+        XCTAssertEqual(raster.width,64);XCTAssertEqual(raster.height,96)
+        let top=try sample(raster,x:32,y:16),bottom=try sample(raster,x:32,y:80)
+        for c in top{XCTAssertEqual(c,0.21586,accuracy:0.013)}
+        XCTAssertEqual(bottom[0],0.63169,accuracy:0.026)
+        XCTAssertEqual(bottom[1],0.08320,accuracy:0.009);XCTAssertLessThan(bottom[2],0)
+        XCTAssertThrowsError(try HEIFStructuralReceipt.inspect(Data(data.dropLast())))
+        // Only a structurally verified experiment may use this path;
+        // there is no automatic switch from the legacy route.
+        XCTAssertNil(try Raster.decode(data,pixelCeiling:20_000,edgeCeiling:128).heifReceipt)
+        print("HEIF_REAL_ORIENTATION_ACTUAL primary 2, clean 96x64, upright 64x96, exact lower red and upper gray")
     }
     func testActualCC0PhotographSpectralRenderAndReference()async throws{
         let data=try fixture("real-scene-p3-small","1a86b47e9ae65beb60f1b576b454a9e4936633640f4d691f37ef2d1cba6458d2")

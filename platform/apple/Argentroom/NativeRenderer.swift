@@ -159,7 +159,57 @@ enum HEIFIngressMode:Sendable{
     case managedSDRRepresentation
 }
 
+/// The intentionally narrow independent BMFF parser reports declarations,
+/// never decoded pixels. The item identifier is not an ImageIO array index.
+struct HEIFStructuralReceipt:Sendable,Equatable{
+    let primaryID:UInt32
+    let codedWidth:Int,codedHeight:Int
+    let apertureWidth:Int,apertureHeight:Int
+    let depth:Int
+    let quarterTurnsCCW:Int
+    let primaries:UInt16,transfer:UInt16,matrix:UInt16
+    let hasNCLX:Bool,hasICC:Bool,alpha:Bool
+    let gainID:UInt32
+    let iccOffset:Int,iccBytes:Int
+    let eligibleSDRExperiment:Bool
+    static func inspect(_ data:Data)throws->Self{
+        var raw=ar_heif()
+        let ok=data.withUnsafeBytes{ bytes in
+            ar_probe_heif(bytes.bindMemory(to:UInt8.self).baseAddress,bytes.count,&raw)
+        }
+        guard ok==1,raw.primary_id>0 else{
+            throw StudioError.native("HEIF 元数据不属于目前已验证的输入范围，原文件和旧解码路线保持不变。")
+        }
+        return Self(primaryID:raw.primary_id,codedWidth:Int(raw.width),codedHeight:Int(raw.height),
+            apertureWidth:Int(raw.aperture_width),apertureHeight:Int(raw.aperture_height),
+            depth:Int(raw.depth),quarterTurnsCCW:Int(raw.quarter_turns_ccw),
+            primaries:raw.primaries,transfer:raw.transfer,matrix:raw.matrix,
+            hasNCLX:raw.has_nclx != 0,hasICC:raw.icc != 0,alpha:raw.alpha != 0,
+            gainID:raw.gain_id,iccOffset:Int(raw.icc_offset),iccBytes:Int(raw.icc_bytes),
+            eligibleSDRExperiment:ar_heif_sdr_candidate(&raw)==1)
+    }
+    // ImageIO may expose coded or clean-aperture properties, and may apply
+    // item/EXIF orientation itself. Never infer the array index from pitm.
+    func acceptsSourceExtent(_ w:Int,_ h:Int)->Bool{
+        (w==codedWidth&&h==codedHeight)||(w==codedHeight&&h==codedWidth)||
+        acceptsFullDecodedExtent(w,h)
+    }
+    func acceptsFullDecodedExtent(_ w:Int,_ h:Int)->Bool{
+        (w==apertureWidth&&h==apertureHeight)||(w==apertureHeight&&h==apertureWidth)
+    }
+    func originalProfile(_ data:Data)->CGColorSpace?{
+        guard hasICC,iccOffset>=0,iccBytes>=132,iccOffset<=data.count,
+            iccBytes<=data.count-iccOffset else{return nil}
+        guard let icc=data.withUnsafeBytes({ raw -> Data? in
+            guard let start=raw.baseAddress else{return nil}
+            return Data(bytes:start.advanced(by:iccOffset),count:iccBytes)
+        }) else{return nil}
+        return CGColorSpace(iccData:icc as CFData)
+    }
+}
+
 struct HEIFIngressReceipt:Sendable,Equatable{
+    let structural:HEIFStructuralReceipt
     let primaryIndex:Int
     let sourceBits:Int?
     let decodedBits:Int
@@ -206,12 +256,30 @@ struct Raster: Sendable {
         let knownHEIF=type==UTType.heic.identifier || type==UTType.heif.identifier
         let useHEIF:Bool
         switch heifMode{case .legacy:useHEIF=false;case .managedSDRRepresentation:useHEIF=knownHEIF}
+        let structural:HEIFStructuralReceipt?=useHEIF ? try HEIFStructuralReceipt.inspect(data):nil
+        if let structural, !structural.eligibleSDRExperiment{
+            throw StudioError.native("HEIF 声明了 HDR、透明通道或尚未验证的输入色彩；未启用 SDR 线性实验。")
+        }
         let index=useHEIF ? CGImageSourceGetPrimaryImageIndex(source):0
         guard index>=0,index<CGImageSourceGetCount(source),
               let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int,
               w > 0, h > 0, pixelCeiling > 0, edgeCeiling > 0 else { throw StudioError.invalidImage }
+        if let structural{
+            guard structural.acceptsSourceExtent(w,h) else{throw StudioError.native("HEIF 主项与系统解码尺寸不一致。")}
+            // Neither an inconclusive structural result nor missing ImageIO
+            // gainmap metadata proves a source has no HDR. A recognized map
+            // is explicitly excluded from this limited SDR input experiment.
+            if CGImageSourceCopyAuxiliaryDataInfoAtIndex(source,index,kCGImageAuxiliaryDataTypeHDRGainMap) != nil{
+                throw StudioError.native("HEIF 带 HDR 增益图，当前不启用此线性 SDR 实验。")
+            }
+            if #available(iOS 18.0, *),
+                CGImageSourceCopyAuxiliaryDataInfoAtIndex(source,index,kCGImageAuxiliaryDataTypeISOGainMap) != nil{
+                throw StudioError.native("HEIF 带 ISO HDR 增益图，当前不启用此线性 SDR 实验。")
+            }
+        }
+        let requiredHEIFBits=structural?.depth ?? 0
         var ratio = min(1, sqrt(Double(pixelCeiling) / (Double(w) * Double(h))),
                         Double(edgeCeiling) / Double(max(w,h)))
         if let crop{
@@ -248,7 +316,7 @@ struct Raster: Sendable {
         // directly without another full-resolution large image or losing EXIF.
         if useHEIF,crop==nil,ratio==1,w<=2_000_000/h,
             ((props[kCGImagePropertyOrientation] as? Int) ?? 1)==1,
-            ((props[kCGImagePropertyDepth] as? Int) ?? 0)>8,cg.bitsPerComponent<=8,
+            requiredHEIFBits>8,cg.bitsPerComponent<requiredHEIFBits,
             let full=CGImageSourceCreateImageAtIndex(source,index,[
                 kCGImageSourceDecodeRequest:kCGImageSourceDecodeToSDR,
                 kCGImageSourceShouldAllowFloat:true,
@@ -283,7 +351,7 @@ struct Raster: Sendable {
               let profile = cg.colorSpace else { throw StudioError.invalidImage }
         var decodedHeadroom:Float?
         var verifyOpaque=false
-        if useHEIF{
+        if let structural{
             // The explicit route is for opaque real SDR representations. The
             // legacy path remains available for unsupported alpha or colour.
             let opaqueLayout = cg.alphaInfo == .none || cg.alphaInfo == .noneSkipFirst ||
@@ -295,7 +363,26 @@ struct Raster: Sendable {
                 throw StudioError.native("HEIF 的透明通道或色彩表示不支持当前 SDR 线性输入。")
             }
             verifyOpaque = !opaqueLayout
-            if ((props[kCGImagePropertyDepth] as? Int) ?? 0)>8,cg.bitsPerComponent<=8{
+            if crop==nil,ratio==1,!structural.acceptsFullDecodedExtent(cg.width,cg.height){
+                throw StudioError.native("HEIF 系统解码未保留真实主项有效画幅。")
+            }
+            // ICC is unknown to the structural parser. Verify the actual
+            // source profile against the decoded profile, not its name or
+            // an arbitrary assumption that all ICC images are Display P3.
+            if structural.hasICC{
+                guard let declared=structural.originalProfile(data),declared.model == .rgb else{
+                    throw StudioError.native("HEIF 内嵌 ICC 不是已验证的 RGB 配置。")
+                }
+                let sameICC:Bool
+                if let d=declared.copyICCData(),let a=profile.copyICCData(){sameICC=CFEqual(d,a)}else{sameICC=false}
+                guard CFEqual(declared,profile) || sameICC else{
+                    throw StudioError.native("系统 HEIF 解码色彩配置与原始 ICC 不一致；未伪装成相同色彩。")
+                }
+            }else if structural.primaries==12,cg.bitsPerComponent<=8,
+               profile.name.map({CFEqual($0,CGColorSpace.sRGB)})==true{
+                throw StudioError.native("系统返回了 8-bit sRGB，无法证明保留原 HEIF Display P3 色域。")
+            }
+            if cg.bitsPerComponent<requiredHEIFBits{
                 throw StudioError.native("系统仅返回 8-bit HEIF 代理；当前不支持保留此文件的高位深 SDR 输入。")
             }
             if #available(iOS 18.0, *){
@@ -322,10 +409,10 @@ struct Raster: Sendable {
         // reference bytes ARE the render input in that case. A wide JPEG
         // uses immutable managed linear RGB exclusively; an export/proof
         // may explicitly omit the unused SDR reference, never substituting it.
-        let receipt:HEIFIngressReceipt? = useHEIF ? HEIFIngressReceipt(
-            primaryIndex:index,sourceBits:props[kCGImagePropertyDepth] as? Int,
+        let receipt:HEIFIngressReceipt? = structural.map{HEIFIngressReceipt(
+            structural:$0,primaryIndex:index,sourceBits:props[kCGImagePropertyDepth] as? Int,
             decodedBits:cg.bitsPerComponent,profileName:profile.name.map{$0 as String} ?? "ICC RGB",
-            decodedHeadroom:decodedHeadroom,isLinear:!isSRGB):nil
+            decodedHeadroom:decodedHeadroom,isLinear:!isSRGB)}
         if isSRGB {
             var reference=try fromCGImage(cg);reference.jpegInput = .srgb;reference.heifReceipt=receipt
             return reference

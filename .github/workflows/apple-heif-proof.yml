@@ -3,13 +3,13 @@
 name: Apple HEIF SDR input and precision proof
 on:
   push:
-    branches: ['research/apple-heif-sdr-proof']
+    branches: ['research/apple-heif-classifier']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   apple:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-heif-sdr-proof'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-heif-classifier'
     runs-on: macos-26
     timeout-minutes: 65
     steps:
@@ -29,6 +29,8 @@ jobs:
           bash platform/apple/prepare-assets.sh
           mkdir -p platform/apple/build
           python3 platform/apple/prepare-test-heif.py | tee platform/apple/build/heif-fixtures.log
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tools/heif_probe/heif_probe.c tools/heif_probe/probe.c -o platform/apple/build/heif-probe
+          python3 tools/heif_probe/test.py platform/apple/build/heif-probe | tee platform/apple/build/heif-structural.log
           bash platform/apple/build-native.sh
           cd platform/apple
           xcodegen generate
@@ -48,7 +50,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO | tee build/heif-build.log
           SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
           test -n "$SIM_APP"; python3 verify-bundle.py "$SIM_APP"
-      - name: Real ImageIO HEIF primary ICC and 10-bit, actual spectral rendering and old JPEG regression
+      - name: Real ImageIO HEIF primary, aperture, orientation, ICC and 10-bit, actual spectral rendering and old JPEG regression
         timeout-minutes: 18
         run: |
           set -euo pipefail
