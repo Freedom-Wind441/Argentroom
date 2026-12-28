@@ -149,6 +149,17 @@ bool available();
 // context like available() does. Never throws.
 std::string device_info();
 
+#if defined(SPK_TEST_DRIVER_HEAP_LIMIT) && !defined(__ANDROID__)
+// Isolated host test hook: never present in Android products.
+struct DriverHeapTestState {
+    uint64_t own_bytes = 0, queries = 0, denials = 0;
+    uint32_t valid_heaps = 0;
+    bool queried = false;
+};
+void set_test_driver_heap_limit(uint64_t bytes, bool disable = false);
+DriverHeapTestState test_driver_heap_state();
+#endif
+
 // Release every persistent GPU buffer and pipeline the context has grown (#269).
 // The kernels' staging/work buffers are grow-only for speed, so one full-res
 // export leaves them sized for that export -- measured on SM-S948W as ~1.1 GiB of

@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Independent allocator proof, no signing or publishing.
+name: Vulkan driver heap budget evidence
+on:
+  push:
+    branches: ['research/vulkan-driver-budget']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: driver-heap-budget-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  mesa:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/vulkan-driver-budget'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9b0103c6702396bc2f2db878eeefd68911dcaecc
+          path: baseline
+          persist-credentials: false
+      - name: Actual Vulkan driver budget and equal-output Shipping gates
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C baseline rev-parse HEAD)" = 9b0103c6702396bc2f2db878eeefd68911dcaecc
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan-dev vulkan-validationlayers
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -f "$VK_ICD_FILENAMES"
+          export VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation
+          export VK_LOADER_DEBUG=error,warn,layer
+          export VK_VALIDATION_VALIDATE_SYNC=1
+          export VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+          export LP_NUM_THREADS=4
+          mkdir -p evidence
+          python3 candidate/tools/perf_lab/run_driver_heap_budget_ab.py --baseline baseline --candidate candidate --out evidence --jobs 4 --full-gates | tee evidence/summary.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: driver-heap-budget-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            evidence/summary.log
+            evidence/identical.txt
+            evidence/heap-budget-test.log
+            evidence/baseline/run.log
+            evidence/candidate/run.log
+            evidence/test_*.log
+          retention-days: 7
