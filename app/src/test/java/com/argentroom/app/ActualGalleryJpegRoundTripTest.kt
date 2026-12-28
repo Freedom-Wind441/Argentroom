@@ -88,7 +88,7 @@ class ActualGalleryJpegRoundTripTest {
                 assertFalse(imported.copied||imported.copyFailed)
                 val sourceKey=checkNotNull(Recipes.keyFor(source))
                 val state=ParamsState().apply{
-                    filmProfile=film;crop=false;cameraJpegBaseOnly=false;outputColorSpace=ColorSpace.SRGB
+                    filmProfile=film;scanFilm=index==0;crop=false;cameraJpegBaseOnly=false;outputColorSpace=ColorSpace.SRGB
                     grainActive=false;creativeWbTemp=18f;creativeWbTint=-9f;balanceToFilmStock=false
                     exposureCompensationEv=.25f
                 }
@@ -179,10 +179,10 @@ class ActualGalleryJpegRoundTripTest {
         override fun getType(uri:Uri)="image/jpeg"
         override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
             val cols=projection?:arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"last_modified")
-            return MatrixCursor(cols).apply{addRow(cols.map{when(it){
+            return MatrixCursor(cols).apply{addRow(Array<Any?>(cols.size){i->when(cols[i]){
                 OpenableColumns.DISPLAY_NAME->file.name;OpenableColumns.SIZE->file.length()
                 "last_modified","date_modified"->file.lastModified();else->null
-            }}.toTypedArray())}
+            }})}
         }
         override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{
             if(mode!="r")throw FileNotFoundException("readonly source")
@@ -206,10 +206,10 @@ class ActualGalleryJpegRoundTripTest {
             val cols=projection?:arrayOf(MediaStore.Images.Media._ID,MediaStore.Images.Media.IS_PENDING)
             return MatrixCursor(cols).apply{
                 if(pending!=null&&(uri==this@Gallery.uri||pending==1))
-                    addRow(cols.map{when(it){
+                    addRow(Array<Any?>(cols.size){i->when(cols[i]){
                         MediaStore.Images.Media._ID->id;MediaStore.Images.Media.IS_PENDING->pending
                         OpenableColumns.SIZE->row.length();else->null
-                    }}.toTypedArray())
+                    }})
             }
         }
         override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?):Int{
