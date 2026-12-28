@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
-name: Native studio actual compact-landscape and curve-control repair
+name: Native studio focused search and activation repair
 on:
   push:
-    branches: ['research/apple-inspector-repair']
+    branches: ['research/apple-activation-repair']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   archive:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-inspector-repair'
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/apple-activation-repair'
     runs-on: macos-26
     timeout-minutes: 110
     steps:
@@ -55,7 +55,7 @@ jobs:
           SIM_APP="$(find build/DerivedData/Build/Products -path '*iphonesimulator/Argentroom.app' -type d | head -1)"
           test -n "$SIM_APP"
           python3 verify-bundle.py "$SIM_APP"
-      - name: Actual curve reset, navigation/rotation contracts and pure window sizing
+      - name: Actual affected disclosure and development header controls
         timeout-minutes: 40
         run: |
           set -euo pipefail
@@ -64,8 +64,6 @@ jobs:
           xcodebuild test-without-building -project Argentroom.xcodeproj -scheme Argentroom \
             -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath build/DerivedData \
             -resultBundlePath build/CameraArchiveTests.xcresult -parallel-testing-enabled NO \
-            -only-testing:ArgentroomTests/StudioLayoutTests \
-            -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneNativeRotationControlRetainsCrop \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneScanCurveChannelAndDormantControls \
             -only-testing:ArgentroomUITests/StudioAdaptiveTests/testIPhoneDiscreteDevelopmentAndDormancy \
             CODE_SIGNING_ALLOWED=NO | tee build/camera-test.log

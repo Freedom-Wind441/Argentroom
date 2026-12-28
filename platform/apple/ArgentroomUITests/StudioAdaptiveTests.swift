@@ -123,11 +123,23 @@ final class StudioAdaptiveTests:XCTestCase {
         let search=app.textFields["film-search"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout:10));search.tap();search.typeText("Portra 400")
         let selected=app.buttons["film.kodak_portra_400"].firstMatch
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout:10),"The actual system keyboard remains open")
         XCTAssertTrue(selected.waitForExistence(timeout:8))
+        let resultList=app.descendants(matching:.any)["wide-film-search-results"].firstMatch
+        XCTAssertTrue(resultList.waitForExistence(timeout:10),"Focused wide search uses the real vertical result list")
+        let began=Date()
         let hittable=NSPredicate(format:"hittable == true")
         expectation(for:hittable,evaluatedWith:selected)
-        waitForExpectations(timeout:8)
+        // The previous hosted AX query itself took 7.26s, even though the
+        // recording showed the full result above the keyboard. Allow an
+        // actual simulator lookup, not a hidden coordinate or closing it.
+        waitForExpectations(timeout:20)
         XCTAssertTrue(selected.isHittable,"Film search results must remain reachable with the keyboard open")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertLessThan(selected.frame.maxY,app.keyboards.firstMatch.frame.minY,"Real result is above the visible keyboard")
+        let searchProof=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
+        searchProof.name="iPad-keyboard-open-search-results";searchProof.lifetime = .keepAlways;add(searchProof)
+        print("actual iPad focus/hittable query seconds",Date().timeIntervalSince(began))
         selected.tap()
         XCTAssertTrue(selected.isSelected)
         app.buttons["mobile-panel-1"].tap()
@@ -598,8 +610,10 @@ final class StudioAdaptiveTests:XCTestCase {
         try choose("lab_double_x")
         let panel=app.buttons["mobile-panel-1"];XCTAssertTrue(panel.waitForExistence(timeout:10));panel.tap()
         selectDevelopGroup(app,"process")
-        let expand=app.buttons["mobile-develop-expand"];expand.tap()
+        let expand=app.buttons["mobile-develop-expand"];XCTAssertTrue(expand.isHittable);expand.tap()
+        XCTAssertEqual(expand.label,"恢复照片预览","Expanded geometry is the actual visible workspace")
         let clock=app.buttons["native-development-panel"].firstMatch
+        XCTAssertTrue(clock.waitForExistence(timeout:8))
         XCTAssertTrue(revealInspector(app,clock));clock.tap()
         let film=app.buttons["native-film-development"].firstMatch
         XCTAssertTrue(revealInspector(app,film));film.tap()

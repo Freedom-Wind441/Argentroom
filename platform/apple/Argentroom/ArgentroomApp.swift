@@ -80,10 +80,21 @@ struct StudioView:View {
                                 handle("显影面板宽度",identifier:"panel-develop-resize",value: $inspectorWidth, bounds: panel, delta: $inspectorDelta, sign: -1)
                                 ScrollView{
                                     VStack(alignment:.leading,spacing:16){
-                                        if !tri || !railVisible{filmShelf}
+                                        let shelfInInspector = !tri || !railVisible
+                                        let focusedShelf = shelfInInspector && searchingFilm
+                                        if shelfInInspector{filmShelf(wideSearch:true)}
+                                        // Searching does not need the dozens of underlying
+                                        // editor controls in the accessibility traversal.
+                                        // Keep their SwiftUI identity/state, but remove their
+                                        // visual/hit/AX geometry until the shelf is dismissed.
                                         inspector
+                                            .frame(height:focusedShelf ? 0:nil,alignment:.top)
+                                            .clipped().opacity(focusedShelf ? 0:1)
+                                            .allowsHitTesting(!focusedShelf)
+                                            .accessibilityHidden(focusedShelf)
                                     }.padding(13)
-                                }.frame(width:CGFloat(panel.width(inspectorDelta)))
+                                }.scrollDismissesKeyboard(.interactively)
+                                 .frame(width:CGFloat(panel.width(inspectorDelta)))
                                     .background(.regularMaterial,in:RoundedRectangle(cornerRadius:24))
                             }
                         }.padding(14)
@@ -104,7 +115,7 @@ struct StudioView:View {
                                         if developing{mobileDevelopWorkspace}
                                         else{
                                             ScrollView{VStack(alignment:.leading,spacing:13){
-                                                if mobilePanel==0{filmShelf}else{exportPanel}
+                                                if mobilePanel==0{filmShelf()}else{exportPanel}
                                             }.padding(12)}.scrollDismissesKeyboard(.interactively)
                                              .background(.regularMaterial,in:RoundedRectangle(cornerRadius:22))
                                         }
@@ -125,7 +136,7 @@ struct StudioView:View {
                                     if !filmSearchActive{preview().frame(maxWidth:.infinity,maxHeight:.infinity)}
                                     ScrollView{
                                         VStack(alignment:.leading,spacing:13){
-                                            if mobilePanel==0 {filmShelf}else{exportPanel}
+                                            if mobilePanel==0 {filmShelf()}else{exportPanel}
                                         }.padding(12)
                                     }.scrollDismissesKeyboard(.interactively)
                                      .frame(maxHeight:filmSearchActive ? .infinity : min(max(116,geo.size.height*0.29),dynamicType.isAccessibilitySize ? 310:255))
@@ -386,12 +397,36 @@ struct StudioView:View {
             }
         }
     }
-    private var filmShelf:some View{
+    private func filmShelf(wideSearch:Bool=false)->some View{
         VStack(alignment:.leading,spacing:10){
             filmHeading
             filmSearchField
-            ScrollView(.horizontal,showsIndicators:false){
-                LazyHStack(spacing:8){ForEach(stocks){stock in stockCard(stock,vertical:true).frame(width:dynamicType.isAccessibilitySize ? 206:144)}}
+            if wideSearch && searchingFilm{
+                // The keyboard already reduces the wide workspace height.
+                // Use its actual column width: a vertical searchable result
+                // list avoids clipped third cards and nested horizontal hit
+                // testing. The search field itself retains its focus/identity.
+                Text("搜索结果").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("wide-film-search-results")
+                LazyVStack(spacing:8){
+                    ForEach(stocks){stock in stockCard(stock,vertical:false)}
+                }
+            }else{
+                ScrollViewReader{proxy in
+                    ScrollView(.horizontal,showsIndicators:false){
+                        LazyHStack(spacing:8){
+                            ForEach(stocks){stock in
+                                stockCard(stock,vertical:true)
+                                    .frame(width:dynamicType.isAccessibilitySize ? 206:144)
+                                    .id(stock.id)
+                            }
+                        }
+                    }.onChange(of:studio.recipe.film,initial:true){_,selected in
+                        if wideSearch && stocks.contains(where:{$0.id==selected}){
+                            proxy.scrollTo(selected,anchor:.center)
+                        }
+                    }
+                }
             }
         }
     }
@@ -625,7 +660,13 @@ struct StudioView:View {
             }
 
             Button{
-                withAnimation(reduceMotion ? nil:.spring(response:0.3,dampingFraction:0.86)){expandedDevelopPanel.toggle()}
+                // Expansion changes the actual scroll viewport and removes
+                // the photo. Publishing its AX frame while an outgoing
+                // spring layout still owns the hit region caused a real
+                // invalid activation point. Commit both geometries together.
+                var geometry=Transaction(animation:nil)
+                geometry.disablesAnimations=true
+                withTransaction(geometry){expandedDevelopPanel.toggle()}
             }label:{
                 Image(systemName:expandedDevelopPanel ? "arrow.down.right.and.arrow.up.left":"arrow.up.left.and.arrow.down.right")
                     .font(.system(size:17,weight:.medium)).frame(width:44,height:44)

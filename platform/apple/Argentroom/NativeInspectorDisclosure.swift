@@ -29,6 +29,9 @@ struct NativeInspectorDisclosure<Content:View>:View{
             }.buttonStyle(.plain)
              .accessibilityLabel(title).accessibilityValue(status+(expanded ? "，已展开":"，已折叠"))
              .accessibilityHint(expanded ? "收起控件":"展开控件").accessibilityIdentifier(identifier)
+             // The true 44pt header, not the transient position of its
+             // icon/text descendants, is the accessible activation target.
+             .accessibilityActivationPoint(UnitPoint.center)
             if expanded{content}
         }.padding(10).background(Color.white.opacity(0.035),in:RoundedRectangle(cornerRadius:12))
     }
