@@ -1,5 +1,14 @@
 # Changelog
 
+## Argentroom v1.4.10 (versionCode 49)
+
+- 新增独立自适应矩阵和源图点测光，冻结真实显影测光；相机硬件曝光、底片曝光与场景 EV 分开记录。
+- RAW 快门错误及进程中断安全恢复：缺失或矛盾 DNG 不自动发布 JPEG；按实际 Bayer CFA/有效区域恢复裁切，保留原片和历史配方。增加真实 DNG 文件标定、显影曝光和几何收据。
+- 实验性独立全传感器 RAW 按真实后摄视场/同帧数据和设备能力启用，保持普通稳定路线。JPEG 标量增益图及源身份核对，普通 SDR 不伪造 HDR。
+- 精确深裁切内存优化、显式 RAW 面积代理逐行转换、全内容缓存摘要、CPU/热预算及 Vulkan 受限能力回退；保持成像资产逐位和旧默认。
+- CineStill 800T 极低光晕强度连续性修正，保留满量既有外观；不宣称解决所有日间白化。原生 Apple/OpenHarmony 仍为独立未签名预览。
+- [中文版本日志与验证 / Release notes](docs/releases/v1.4.10.md)。
+
 ## Argentroom v1.4.9 (versionCode 48)
 
 - Restore genuine DNG selection when Android writes focal metadata in the primary TIFF directory. Keep actual contradictory framing checks; never publish a JPEG on an explicitly requested RAW shutter.
