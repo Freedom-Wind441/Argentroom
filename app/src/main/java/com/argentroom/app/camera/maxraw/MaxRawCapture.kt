@@ -51,6 +51,7 @@ internal object MaxRawCapture {
         val expectedFocalMm: Float,
         val expectedActiveId: String? = null, // required for a logical camera
         val mode: NativeRawMode = NativeRawMode.Maximum,
+        val exposureIntent: NativeExposureIntent = NativeExposureIntent.Neutral,
     )
     data class Outcome(val saved: File?, val reason: String?, val size: RawSize,
         val receipt: NativeRawReceipt? = null)
@@ -143,6 +144,34 @@ internal object MaxRawCapture {
         } catch (e: Exception) { unavailable("probe_" + e.javaClass.simpleName) }
     }
 
+    /** Actual target capability, deliberately independent of the old app's
+     * software film-EV slider. Never clamp an unsupported value. */
+    fun exposurePlan(manager: CameraManager, id: String, physicalId: String?,
+        mode: NativeRawMode, intent: NativeExposureIntent): NativeExposurePlan? = runCatching {
+        if (intent.index == 0) return NativeExposurePlan.Neutral
+        if (id !in manager.cameraIdList) return null
+        exposurePlan(manager,manager.getCameraCharacteristics(id),physicalId,mode,intent)
+    }.getOrNull()
+
+    private fun exposurePlan(manager: CameraManager, c: C, physicalId: String?,
+        mode: NativeRawMode, intent: NativeExposureIntent): NativeExposurePlan? {
+        if (intent.index == 0) return NativeExposurePlan.Neutral
+        if (mode is NativeRawMode.Normal && physicalId != null) return null
+        fun range(source: C, requireRequest: Boolean): NativeExposureRange? {
+            if (requireRequest && Q.CONTROL_AE_EXPOSURE_COMPENSATION !in source.availableCaptureRequestKeys) return null
+            if (R.CONTROL_AE_EXPOSURE_COMPENSATION !in source.availableCaptureResultKeys ||
+                R.CONTROL_AE_MODE !in source.availableCaptureResultKeys ||
+                R.CONTROL_AE_STATE !in source.availableCaptureResultKeys) return null
+            val limits = source.get(C.CONTROL_AE_COMPENSATION_RANGE) ?: return null
+            val step = source.get(C.CONTROL_AE_COMPENSATION_STEP) ?: return null
+            return NativeExposureRange(limits.lower,limits.upper,step.numerator,step.denominator)
+        }
+        if (physicalId != null && physicalId !in c.physicalCameraIds) return null
+        val physical = physicalId?.let { range(manager.getCameraCharacteristics(it),false) }
+        return planNativeExposure(intent,range(c,true),physical,physicalId != null,
+            mode is NativeRawMode.Normal && physicalId != null)
+    }
+
     /** Call after CLOSED, in foreground with CAMERA permission and a memory lease.
      * Null means rejected synchronously. Otherwise onFinished is the only rebind fence.
      * onStalled is diagnostic only, never rebind from it. Both callbacks on main. */
@@ -183,6 +212,8 @@ internal object MaxRawCapture {
         var shooting = false
         var saved: File? = null
         var receipt: NativeRawReceipt? = null
+        var exposurePlan = NativeExposurePlan.Neutral
+        var retainReason: String? = null
         var failure: String? = null
         var deadline = 0
         val tag = Any()
@@ -221,6 +252,10 @@ internal object MaxRawCapture {
             if (!rawFramingAllowed(spec.confirmedZoom, spec.expectedFocalMm, spec.exifOrientation)) return stop("framing")
             if (spec.cameraId !in manager.cameraIdList) return stop("not_public")
             chars = manager.getCameraCharacteristics(spec.cameraId)
+            // Revalidate after CameraX has actually closed and before creating
+            // any independent session. The earlier preflight is not a HAL proof.
+            exposurePlan = MaxRawCapture.exposurePlan(manager,chars,spec.expectedActiveId,spec.mode,spec.exposureIntent)
+                ?: return stop("exposure_unavailable")
             if (normal != null) {
                 val id = spec.expectedActiveId
                 val source = NormalRawCamera.source(manager, chars, id) ?: return stop("physical_metadata")
@@ -365,6 +400,7 @@ internal object MaxRawCapture {
                 }
                 set(Q.CONTROL_MODE, M.CONTROL_MODE_AUTO)
                 set(Q.CONTROL_AE_MODE, M.CONTROL_AE_MODE_ON)
+                exposurePlan.logical?.let { set(Q.CONTROL_AE_EXPOSURE_COMPENSATION,it.index) }
                 set(Q.CONTROL_AF_MODE, afMode)
                 if (trigger) set(Q.CONTROL_AF_TRIGGER, M.CONTROL_AF_TRIGGER_START)
                 if (Build.VERSION.SDK_INT >= 30 && Q.CONTROL_ZOOM_RATIO in keys) set(Q.CONTROL_ZOOM_RATIO, 1f)
@@ -420,6 +456,10 @@ internal object MaxRawCapture {
                 chars.get(C.SENSOR_COLOR_TRANSFORM1)!=null && chars.get(C.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)!=null
             return if(same) chars to r else null
         }
+        private fun confirmedAutoExposure(r: R): Boolean =
+            r.get(R.CONTROL_AE_MODE) == M.CONTROL_AE_MODE_ON &&
+                r.get(R.CONTROL_AE_STATE) in setOf(M.CONTROL_AE_STATE_CONVERGED,M.CONTROL_AE_STATE_LOCKED)
+
         private val captures = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, q: Q, r: TotalCaptureResult) = guarded {
                 if (q.tag === tag) {
@@ -436,6 +476,8 @@ internal object MaxRawCapture {
                             meterResult.get(R.LENS_FOCAL_LENGTH)?.let { abs(it-spec.expectedFocalMm) < .05f } != true)
                             return@guarded
                     }
+                    if (exposurePlan.logical != null && !exposurePlan.metered(r.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                            confirmedAutoExposure(r))) return@guarded
                     val af = meterResult.get(R.CONTROL_AF_STATE)
                     val ae = meterResult.get(R.CONTROL_AE_STATE)
                     if ((afMode == M.CONTROL_AF_MODE_OFF || af == M.CONTROL_AF_STATE_FOCUSED_LOCKED) &&
@@ -473,12 +515,20 @@ internal object MaxRawCapture {
             }
             if (cancelled.get()) return stop("cancelled")
             val reported = metadata.second
+            val actualExposure = if (exposurePlan.logical == null) null else exposurePlan.verified(r.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                confirmedAutoExposure(r),reported !== r,reported.get(R.CONTROL_AE_EXPOSURE_COMPENSATION),
+                confirmedAutoExposure(reported))
+            // A genuine captured RAW still belongs to its photographer. A
+            // missing/mismatched nonzero AE result blocks automatic develop,
+            // not the lossless private DNG write. Its admission journal is
+            // never a publication queue, including after process death.
+            if (exposurePlan.logical != null && actualExposure == null) retainReason = "exposure_unconfirmed_retained"
             // Diagnostic fields cannot invalidate a verified maximum capture.
             runCatching { reported.get(R.LENS_FOCAL_LENGTH) }.getOrNull()?.let { focal ->
                 receipt = NativeRawReceipt(RawSize(i.width,i.height), spec.cameraId,
                     if (normal != null) spec.expectedActiveId else if (logical) r.get(R.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) else null,
                     i.timestamp, focal, if (Build.VERSION.SDK_INT >= 31) reported.get(R.SENSOR_PIXEL_MODE) else null,
-                    maximum = normal == null, orientation = spec.exifOrientation)
+                    maximum = normal == null, orientation = spec.exifOrientation, sensorExposure = actualExposure)
             }
             val writer = Thread({
                 var out: File? = null
@@ -571,7 +621,7 @@ internal object MaxRawCapture {
             ++deadline
             runCatching { raw?.close() }
             raw = null
-            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else null, spec.size,
+            val outcome = Outcome(saved, if (saved == null) failure ?: "failed" else retainReason, spec.size,
                 receipt.takeIf { saved != null })
             thread.quitSafely()
             main.post {

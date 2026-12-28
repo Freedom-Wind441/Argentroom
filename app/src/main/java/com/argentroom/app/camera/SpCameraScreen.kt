@@ -606,6 +606,8 @@ private fun SpCameraContent(
         feedback.say(when (notice.second) {
             "saved" -> R.string.camera_max_raw_saved
             "retained" -> R.string.camera_max_raw_retained
+            "exposure_unconfirmed_retained" -> R.string.camera_native_raw_ev_retained
+            "exposure_unavailable" -> R.string.camera_native_raw_ev_unavailable
             "waiting_close" -> R.string.camera_max_raw_waiting
             else -> R.string.camera_max_raw_failed
         })
@@ -622,6 +624,8 @@ private fun SpCameraContent(
         feedback.say(when(notice.second){
             "saved"->R.string.camera_native_raw_saved
             "retained"->R.string.camera_max_raw_retained
+            "exposure_unconfirmed_retained" -> R.string.camera_native_raw_ev_retained
+            "exposure_unavailable" -> R.string.camera_native_raw_ev_unavailable
             "waiting_close"->R.string.camera_max_raw_waiting
             "memory","storage"->R.string.camera_native_raw_resource
             else->R.string.camera_native_raw_failed
@@ -875,6 +879,7 @@ private fun SpCameraContent(
         // previous digital factor.
         val confirmed = lens.confirmedRatio()
         val observed = opticalState
+        val nativeExposure = lens.confirmedNativeExposure(observed?.sensorExposureIndex)
         val shotOptics=resolveActiveCameraOptics(lensChoices,observed)?.takeIf{
             opticsMatchesConfirmedZoom(observed?.zoomRatio,confirmed)
         }
@@ -895,7 +900,8 @@ private fun SpCameraContent(
                 selectedHardware?.equivalentMm,shotOptics?.equivalentMm,observed?.focalMm?.takeIf{
                     shotOptics!=null&&it.isFinite()&&it in .01f..10000f
                 },(effectiveMaxRaw ?: if(outputPixels==CameraPixelLimit.MAX)
-                    maxCatalog?.maximum?.maxByOrNull{it.pixels} else null)?.let{CaptureExtent.of(it.width,it.height)})
+                    maxCatalog?.maximum?.maxByOrNull{it.pixels} else null)?.let{CaptureExtent.of(it.width,it.height)},
+                nativeExposure?.takeIf { it.index != 0 })
         }.getOrNull()
         val shutterRawOrientation = if(useFront)null else runCatching {
             when(session?.cameraInfo?.getSensorRotationDegrees(deviceRotation)){
@@ -934,7 +940,7 @@ private fun SpCameraContent(
                 sameMain && ratio != null && !useFront && prefersRaw && !quick &&
                 requested in maxCatalog?.choices.orEmpty() &&
                 requested.width in 1..32768 && requested.height in 1..32768 && developing == 0 &&
-                flashMode == ImageCapture.FLASH_MODE_OFF && (lens.exposure?.index ?: 0) == 0
+                flashMode == ImageCapture.FLASH_MODE_OFF && nativeExposure != null
             if (eligible && main != null && focal != null && ratio != null && orientation != null && session != null) {
                 val frozen = recipe.copy(
                     shotSettings = recipe.shotSettings?.copy(
@@ -946,7 +952,7 @@ private fun SpCameraContent(
                     checkRawMeter = false,
                 )
                 if (MaxRawRuntime.start(app, session, main.logicalId, main.physicalId,
-                        focal, requested, orientation, frozen, destination == CameraSaveChoice.APP_ONLY)) {
+                        focal, requested, orientation, frozen, destination == CameraSaveChoice.APP_ONLY, nativeExposure)) {
                     pendingZoomAfterRebind = ratio
                     pendingExposure = lens.exposure?.ev
                     filmsOpen = false
@@ -981,7 +987,7 @@ private fun SpCameraContent(
                     latestPreview.receivedNs,when(deviceRotation){Surface.ROTATION_90->90;Surface.ROTATION_180->180;Surface.ROTATION_270->270;else->0},
                     lens.desiredZoom,confirmed)}.getOrNull()else null
             if(mode!=null&&MaxRawRuntime.startNormal(app,session,mode,recipe,destination==CameraSaveChoice.APP_ONLY,
-                    flashMode==ImageCapture.FLASH_MODE_OFF,lens.exposure?.index?:0,developing)){
+                    flashMode==ImageCapture.FLASH_MODE_OFF,nativeExposure,developing)){
                 pendingZoomAfterRebind=confirmed
                 pendingExposure=lens.exposure?.ev
                 filmsOpen=false
@@ -1234,7 +1240,8 @@ private fun SpCameraContent(
                         effectiveMaxRaw != null && effectiveMaxRaw in maxCatalog?.choices.orEmpty() &&
                             currentOptics != null && currentOptics.id == mainHardware?.id && prefersRaw && !useFront &&
                             (actualZoom ?: 0f) >= 1f && flashMode == ImageCapture.FLASH_MODE_OFF &&
-                            (lens?.exposure?.index ?: 0) == 0 -> stringResource(R.string.camera_raw_candidate) + " MAX · ≤" +
+                            ((lens?.exposure?.index ?: 0) == 0 || opticalState?.sensorExposureIndex == lens?.exposure?.index) ->
+                                stringResource(R.string.camera_raw_candidate) + " MAX · ≤" +
                                 (cameraCropPixels(effectiveMaxRaw.width,effectiveMaxRaw.height,actualZoom ?: 1f,square) / 1_000_000) + " MP"
                         else -> {
                             val format = when {

@@ -3,7 +3,7 @@
 name: Camera original and gallery transaction evidence
 on:
   push:
-    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/camera-native-raw-v2']
+    branches: ['product/camera-reliability-next', 'research/camera-indoor-calibration', 'research/camera-portable-project', 'research/capture-safe-look-sync', 'research/android-camera-quality-refresh', 'research/camera-native-raw-v2', 'research/native-raw-exposure']
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   camera-host:
-    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/camera-native-raw-v2')
+    if: github.repository == 'zy839971925-zyy/Argentroom' && (github.ref == 'refs/heads/product/camera-reliability-next' || github.ref == 'refs/heads/research/camera-indoor-calibration' || github.ref == 'refs/heads/research/camera-portable-project' || github.ref == 'refs/heads/research/capture-safe-look-sync' || github.ref == 'refs/heads/research/android-camera-quality-refresh' || github.ref == 'refs/heads/research/camera-native-raw-v2' || github.ref == 'refs/heads/research/native-raw-exposure')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,7 +75,20 @@ jobs:
           ARGENTROOM_STUDIO_PROOFS: '1'
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/heads/research/camera-native-raw-v2 ]]; then
+          if [[ "$GITHUB_REF" == refs/heads/research/native-raw-exposure ]]; then
+            # Real licensed CC0 iPhone XS original, fixed source and SHA.
+            export ARGENTROOM_NATIVE_EVIDENCE_DNG="$RUNNER_TEMP/iphone_xs-native-ev.dng"
+            export ARGENTROOM_CAPTURE_EVIDENCE_PROOFS=1
+            curl -fL --retry 2 --connect-timeout 30 --max-time 180 'https://raw.pixls.us/getfile.php/3372/nice/Apple%20-%20iPhone%20XS%20-%2016bit%20%284%3A3%29.dng' -o "$ARGENTROOM_NATIVE_EVIDENCE_DNG"
+            echo "50bc64ee8cfbbfb6c0531e29ab428ff985506a16fe2d1d2e74656f21b54505f6  $ARGENTROOM_NATIVE_EVIDENCE_DNG" | sha256sum -c -
+            ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
+              --tests '*NativeExposurePolicyTest' --tests '*NativeExposureRetentionTest' \
+              --tests '*CameraCaptureEvidenceTest' --tests '*CameraCaptureReportUiTest' \
+              --tests '*CameraShotSettingsTest' --tests '*SpCameraCaptureFilesTest' \
+              --tests '*CameraHardwareObservationsTest' --tests '*NormalRawPolicyTest' \
+              --tests '*NativeRawViewportTest' --tests '*CameraOutputRecipesUiTest' \
+              --tests '*CameraRawRegressionTest' --stacktrace
+          elif [[ "$GITHUB_REF" == refs/heads/research/camera-native-raw-v2 ]]; then
             ./gradlew -Pspk.abis=arm64-v8a :app:testDebugUnitTest \
               --tests '*NormalRawPolicyTest' --tests '*NativeRawViewportTest' \
               --tests '*MaximumDngContractTest' --tests '*CameraCaptureEvidenceTest' \
@@ -127,6 +140,7 @@ jobs:
           path: |
             app/build/reports/desk-proofs/
             app/build/reports/studio/
+            app/build/reports/capture-evidence/
             app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
           retention-days: 7

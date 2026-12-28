@@ -89,6 +89,13 @@ internal data class CameraShotSettings(
             require(quality in 1..100)
             val intent = ColourIntent.valueOf(json.getString("intent"))
             require(intent in ColourIntent.defaults)
+            val shutterJson = json.optJSONObject("shutterEvidence")
+            val shutterEvidence = shutterJson?.let(CameraShutterEvidence::read)
+            // A damaged explicit hardware target must not quietly become a
+            // neutral dedicated RAW for a recovered publication queue. Old
+            // records without that optional field retain their old meaning.
+            if(shutterJson?.has("requestedSensorExposure") == true)
+                require(shutterEvidence?.requestedSensorExposure != null)
             CameraShotSettings(
                 json.getString("film"), json.getString("print"), intent,
                 ColorSpace.valueOf(json.getString("space")), quality,
@@ -106,7 +113,7 @@ internal data class CameraShotSettings(
                     json.optBoolean("rawStrictFocal", false),
                     if (json.isNull("rawExpectedOrientation")) null else json.getInt("rawExpectedOrientation"),
                 ) else CameraRawFraming(),
-                json.optJSONObject("shutterEvidence")?.let(CameraShutterEvidence::read),
+                shutterEvidence,
                 json.optJSONObject("nativeCapture")?.let(CameraNativeEvidence::read),
             ).also { require(outputPreset == null || outputPreset.outputFrame() == it.frame) }
         }.getOrNull()

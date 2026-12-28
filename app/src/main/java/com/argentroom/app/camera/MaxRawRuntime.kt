@@ -13,6 +13,8 @@ import com.argentroom.app.camera.maxraw.MaxRawCapture
 import com.argentroom.app.camera.maxraw.RawSize
 import com.argentroom.app.camera.maxraw.NativeRawMode
 import com.argentroom.app.camera.maxraw.NativeRawReceipt
+import com.argentroom.app.camera.maxraw.NativeExposureIntent
+import com.argentroom.app.camera.maxraw.nativeExposureAllowsDevelop
 import com.argentroom.app.camera.maxraw.NormalRawCamera
 import com.argentroom.app.diagnostics.Diag
 import com.argentroom.app.render.JvmMemoryReservation
@@ -61,9 +63,9 @@ internal object MaxRawRuntime {
      * zoom on rebind. Refusal never issues a hidden second exposure. */
     fun startNormal(
         context: Context, camera: Camera, mode: NativeRawMode.Normal, recipe: SpCameraRecipe,
-        appOnly: Boolean, flashOff: Boolean, sensorEvIndex: Int, developing: Int,
+        appOnly: Boolean, flashOff: Boolean, exposureIntent: NativeExposureIntent?, developing: Int,
     ): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < 28 || !flashOff || sensorEvIndex != 0 || developing != 0) return false
+        if (android.os.Build.VERSION.SDK_INT < 28 || !flashOff || exposureIntent == null || developing != 0) return false
         val lens = mode.lens
         val snapshot = recipe.shotSettings ?: return false
         val evidence = snapshot.shutterEvidence ?: return false
@@ -75,25 +77,34 @@ internal object MaxRawRuntime {
         val frozen = recipe.copy(shotSettings = snapshot.copy(rawFraming = framing,
             shutterEvidence = evidence.copy(plan = route, requestedMaximum = null, previewFocalMm = lens.focalMm)))
         return startDedicated(context, camera, lens.cameraId, lens.physicalId, lens.focalMm,
-            lens.size, mode.exif, frozen, appOnly, mode)
+            lens.size, mode.exif, frozen, appOnly, mode, exposureIntent)
     }
 
     fun start(
         context: Context, camera: Camera, logicalId: String, physicalId: String?,
         focalMm: Float, size: RawSize, exifOrientation: Int, recipe: SpCameraRecipe,
-        appOnly: Boolean,
-    ) = startDedicated(context, camera, logicalId, physicalId, focalMm, size, exifOrientation,
-        recipe, appOnly, NativeRawMode.Maximum)
+        appOnly: Boolean, exposureIntent: NativeExposureIntent?,
+    ) = exposureIntent?.let { startDedicated(context, camera, logicalId, physicalId, focalMm, size, exifOrientation,
+        recipe, appOnly, NativeRawMode.Maximum, it) } ?: false
 
     private fun startDedicated(
         context: Context, camera: Camera, logicalId: String, physicalId: String?,
         focalMm: Float, size: RawSize, exifOrientation: Int, recipe: SpCameraRecipe,
-        appOnly: Boolean, mode: NativeRawMode,
+        appOnly: Boolean, mode: NativeRawMode, exposureIntent: NativeExposureIntent,
     ): Boolean {
         val notices = if (mode is NativeRawMode.Normal) mutableNormalNotice else mutableNotice
         if (current != null || !size.valid || focalMm <= 0f || !focalMm.isFinite()) return false
         val snapshot = recipe.shotSettings ?: return false
+        if (exposureIntent.index != 0 && snapshot.shutterEvidence?.requestedSensorExposure?.equivalent(exposureIntent) != true)
+            return false
         val app = context.applicationContext
+        // Refuse non-representable controls BEFORE releasing CameraX. This
+        // leaves the original ordinary-camera route available without an
+        // extra shutter or a spurious close/open.
+        if (exposureIntent.index != 0) {
+            val manager = app.getSystemService(CameraManager::class.java) ?: return false
+            if (MaxRawCapture.exposurePlan(manager,logicalId,physicalId,mode,exposureIntent) == null) return false
+        }
         // Freeze once for BOTH the private admission and successful queue.
         val frozen = recipe.copy(shotSettings = snapshot.forShutter(kotlin.random.Random.nextInt(1,1_000_000)),
             checkRawMeter = false)
@@ -169,6 +180,7 @@ internal object MaxRawRuntime {
                         cameraId = logicalId, size = size, destination = capture.dng.absoluteFile,
                         exifOrientation = exifOrientation, reservedBytes = reservation?.bytes ?: 0,
                         confirmedZoom = 1f, expectedFocalMm = focalMm, expectedActiveId = physicalId, mode = mode,
+                        exposureIntent = exposureIntent,
                     ), onStalled = { reason ->
                         notices.value = ++noticeSequence to reason
                     }, onFinished = { outcome ->
@@ -184,6 +196,13 @@ internal object MaxRawRuntime {
                     mutableReceipt.value = result.receipt
                     val verifiedFacts=result.receipt?.let(CameraNativeEvidence::from)
                     val captured=frozen.copy(shotSettings=frozen.shotSettings?.copy(nativeCapture=verifiedFacts))
+                    if (!nativeExposureAllowsDevelop(exposureIntent,result.receipt?.sensorExposure,result.reason)) {
+                        // Only a private shutter admission exists at this point;
+                        // do not enqueue a public develop, even after a crash.
+                        withContext(ProcessDispatchers.io) { capture.retainDngOnly() }
+                        notices.value = ++noticeSequence to "exposure_unconfirmed_retained"
+                        return@launch
+                    }
                     if (mode is NativeRawMode.Normal && owner.cancelled.get()) {
                         // The writer won the race. Keep the exact source privately.
                         withContext(ProcessDispatchers.io) { capture.retainDngOnly() }

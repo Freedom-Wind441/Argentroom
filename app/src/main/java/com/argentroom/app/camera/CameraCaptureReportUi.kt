@@ -77,6 +77,9 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
         add(stringResource(R.string.capture_evidence_requested_zoom),it.requestedZoom?.let{zoom->"${zoom.decimal()}×"})
         add(stringResource(R.string.capture_evidence_confirmed_zoom),it.confirmedZoom?.let{zoom->"${zoom.decimal()}×"})
         add(stringResource(R.string.capture_evidence_requested_max),it.requestedMaximum?.text())
+        it.requestedSensorExposure?.let { exposure ->
+            add(stringResource(R.string.capture_evidence_requested_ev),"${formatEv(exposure.ev.toFloat())} EV")
+        }
     }
     report.nativeCapture?.let{native->
         add(stringResource(R.string.capture_evidence_native_camera),
@@ -86,6 +89,7 @@ internal fun CameraCaptureReportContent(report:CameraCaptureReport,cameraSurface
                 1->stringResource(R.string.capture_evidence_native_max)
                 else->stringResource(R.string.capture_evidence_unknown)})
         add(stringResource(R.string.capture_evidence_native_focal),"${native.focalMm.decimal()} mm")
+        native.sensorExposure?.let { add(stringResource(R.string.capture_evidence_native_ev),"${formatEv(it.ev.toFloat())} EV") }
     }
     report.fallback.label()?.let{
         add(stringResource(R.string.capture_evidence_fallback),stringResource(it))

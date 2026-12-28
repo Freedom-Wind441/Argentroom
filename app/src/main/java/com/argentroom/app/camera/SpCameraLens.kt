@@ -15,6 +15,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.core.content.ContextCompat
 import com.argentroom.app.R
+import com.argentroom.app.camera.maxraw.NativeExposureIntent
+import com.argentroom.app.camera.maxraw.freezeNativeExposure
 import java.util.concurrent.TimeUnit
 
 /** This is the sensor's AE compensation index. It is not film EV. Keep
@@ -204,6 +206,16 @@ internal class CameraLens(private val device: Camera, private val finder: Previe
         zoomTracker.confirmed && !zoomTracker.pending && !zoomTracker.dragging &&
             it.isFinite() && it > 0f && kotlin.math.abs(it - zoomTracker.desiredRatio) <= .0001f
     }
+
+    /** Freeze the actual acknowledged CameraX control AND a real preview
+     * result. Nonzero exposure never transfers from a stale UI value alone. */
+    fun confirmedNativeExposure(previewIndex: Int?): NativeExposureIntent? = runCatching {
+        if (adjusting) return null
+        val e = device.cameraInfo.exposureState
+        if (!e.isExposureCompensationSupported) return freezeNativeExposure(exposure?.index,null,null,null,null)
+        val step = e.exposureCompensationStep
+        freezeNativeExposure(exposure?.index,e.exposureCompensationIndex,previewIndex,step.numerator,step.denominator)
+    }.getOrNull()
 
     var desiredZoom by mutableFloatStateOf(zoomTracker.desiredRatio)
         private set

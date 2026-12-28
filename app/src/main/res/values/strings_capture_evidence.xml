@@ -57,4 +57,6 @@
     <string name="capture_evidence_native_max">Maximum resolution</string>
     <string name="capture_evidence_native_focal">Same-frame focal length</string>
     <string name="capture_evidence_native_size">Captured native RAW buffer</string>
+    <string name="capture_evidence_native_ev">Same-frame hardware AE compensation</string>
+    <string name="capture_evidence_requested_ev">Requested hardware AE compensation</string>
 </resources>

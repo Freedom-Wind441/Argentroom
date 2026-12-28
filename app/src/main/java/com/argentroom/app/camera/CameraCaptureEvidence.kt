@@ -3,6 +3,7 @@ package com.argentroom.app.camera
 
 import android.graphics.BitmapFactory
 import androidx.exifinterface.media.ExifInterface
+import com.argentroom.app.camera.maxraw.NativeExposureIntent
 import com.argentroom.libraw.RawDecoderRoute
 import com.argentroom.libraw.RawPacking
 import com.argentroom.libraw.RawPixelLayout
@@ -50,6 +51,7 @@ internal data class CameraShutterEvidence(
     val previewEquivalentMm:Int?,
     val previewFocalMm:Float?,
     val requestedMaximum:CaptureExtent?,
+    val requestedSensorExposure:NativeExposureIntent? = null,
 ){
     init{
         require(listOfNotNull(requestedZoom,confirmedZoom).all{it.isFinite()&&it in .01f..1000f})
@@ -63,7 +65,9 @@ internal data class CameraShutterEvidence(
         .putNullable("selectedEquivalentMm",selectedEquivalentMm)
         .putNullable("previewEquivalentMm",previewEquivalentMm)
         .putNullable("previewFocalMm",previewFocalMm?.toDouble())
-        .putNullable("requestedMaximum",requestedMaximum?.json())
+        .putNullable("requestedMaximum",requestedMaximum?.json()).apply {
+            requestedSensorExposure?.let { put("requestedSensorExposure",it.json()) }
+        }
     companion object{
         fun read(json:JSONObject):CameraShutterEvidence?=runCatching{
             CameraShutterEvidence(
@@ -72,16 +76,31 @@ internal data class CameraShutterEvidence(
                 json.floatOrNull("requestedZoom"),json.floatOrNull("confirmedZoom"),
                 json.intOrNull("selectedEquivalentMm"),json.intOrNull("previewEquivalentMm"),
                 json.floatOrNull("previewFocalMm"),json.extentOrNull("requestedMaximum"),
+                if(json.has("requestedSensorExposure")) requireNotNull(json.optJSONObject("requestedSensorExposure")?.readNativeExposure())
+                    .also { require(it.index != 0) } else null,
             )
         }.getOrNull()
     }
 }
+
+private fun NativeExposureIntent.json() = JSONObject().put("index",index).put("numerator",numerator).put("denominator",denominator)
+private fun JSONObject.readNativeExposure(): NativeExposureIntent? = runCatching {
+    // JSON integer fields must actually be integral. Malformed optional
+    // diagnostics are ignored without invalidating a legitimate old RAW.
+    fun exact(key: String): Int {
+        val value = get(key)
+        require(value is Number && value.toDouble() == value.toInt().toDouble())
+        return value.toInt()
+    }
+    NativeExposureIntent(exact("index"),exact("numerator"),exact("denominator"))
+}.getOrNull()
 
 /** Facts only from the independently validated RAW Image and the same
  * timestamp CaptureResult; persisted after successful private file sealing. */
 internal data class CameraNativeEvidence(
     val raw:CaptureExtent,val cameraId:String,val physicalId:String?,
     val timestampNs:Long,val focalMm:Float,val pixelMode:Int?,val maximum:Boolean,val orientation:Int,
+    val sensorExposure:NativeExposureIntent? = null,
 ){
     init{
         require(cameraId.length in 1..80 && (physicalId==null||physicalId.length in 1..80))
@@ -92,16 +111,19 @@ internal data class CameraNativeEvidence(
     }
     fun json()=JSONObject().put("raw",raw.json()).put("cameraId",cameraId).putNullable("physicalId",physicalId)
         .put("timestampNs",timestampNs).put("focalMm",focalMm.toDouble()).putNullable("pixelMode",pixelMode)
-        .put("maximum",maximum).put("orientation",orientation)
+        .put("maximum",maximum).put("orientation",orientation).apply {
+            sensorExposure?.let { put("sensorExposure",it.json()) }
+        }
     companion object{
         fun from(r:com.argentroom.app.camera.maxraw.NativeRawReceipt)=runCatching{
             CameraNativeEvidence(CaptureExtent(r.raw.width,r.raw.height),r.cameraId,r.physicalId,
-                r.timestampNs,r.focalMm,r.reportedPixelMode,r.maximum,r.orientation)
+                r.timestampNs,r.focalMm,r.reportedPixelMode,r.maximum,r.orientation,r.sensorExposure)
         }.getOrNull()
         fun read(j:JSONObject)=runCatching{
             CameraNativeEvidence(CaptureExtent.read(j.getJSONArray("raw")),j.getString("cameraId"),
                 if(j.isNull("physicalId"))null else j.getString("physicalId"),j.getLong("timestampNs"),
-                j.getDouble("focalMm").toFloat(),j.intOrNull("pixelMode"),j.getBoolean("maximum"),j.getInt("orientation"))
+                j.getDouble("focalMm").toFloat(),j.intOrNull("pixelMode"),j.getBoolean("maximum"),j.getInt("orientation"),
+                j.optJSONObject("sensorExposure")?.readNativeExposure())
         }.getOrNull()
     }
 }

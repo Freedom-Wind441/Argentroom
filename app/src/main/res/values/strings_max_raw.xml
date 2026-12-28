@@ -1,7 +1,7 @@
 <resources>
     <string name="camera_max_raw_title">Sensor RAW readout (experimental)</string>
     <string name="camera_max_raw_normal">Ordinary camera session</string>
-    <string name="camera_max_raw_note">Highest output tries the largest verified native readout if available. You can select ordinary readout explicitly. Maximum capture requires the confirmed main lens, flash off, zero sensor EV and no concurrent develop. Digital zoom crops the full linear RAW. Unsupported readouts use actual ordinary RAW dimensions; no automatic JPEG or repeated shutter.</string>
+    <string name="camera_max_raw_note">Highest output tries the largest verified native readout if available. You can select ordinary readout explicitly. Maximum capture requires the confirmed main lens, flash off, a transferable hardware AE target and no concurrent develop. Digital zoom crops the full linear RAW. Unsupported readouts use actual ordinary RAW dimensions; no automatic JPEG or repeated shutter.</string>
     <string name="camera_max_raw_busy">Maximum RAW capture</string>
     <string name="camera_max_raw_saved">Maximum RAW saved; developing from the original</string>
     <string name="camera_max_raw_retained">Original maximum RAW retained privately</string>
@@ -18,7 +18,7 @@
     <string name="camera_raw_companion_kept">RAW was not delivered. JPEG companion kept privately; no JPEG print was made.</string>
     <string name="camera_max_raw_normal_only">Verified maximum sensor readout is unavailable; using actual ordinary RAW dimensions.</string>
     <string name="camera_native_raw_title">Independent full-sensor RAW (experimental)</string>
-    <string name="camera_native_raw_note">Capture one native full RAW after confirming the live lens and field. Digital zoom is cropped in linear RAW. A compatible rear camera, centered native preview, flash off and zero sensor EV are required. No automatic JPEG. May briefly reopen the camera; hardware support varies.</string>
+    <string name="camera_native_raw_note">Capture one native full RAW after confirming the live lens and field. Digital zoom is cropped in linear RAW. A compatible rear camera, centered native preview, flash off and a supported hardware AE target are required; a pinned physical normal lens still requires neutral EV. No automatic JPEG. May briefly reopen the camera; hardware support varies.</string>
     <string name="camera_native_raw_candidate">Native RAW trial</string>
     <string name="camera_native_raw_busy">Native full RAW capture</string>
     <string name="camera_native_raw_saved">Native RAW saved; developing the original</string>
@@ -26,4 +26,6 @@
     <string name="camera_native_raw_resource">Native RAW needs more memory or free storage. No automatic JPEG.</string>
     <string name="camera_native_raw_unavailable">Independent RAW geometry is not confirmed; ordinary RAW only if available.</string>
     <string name="camera_native_raw_reframe">Selected a compatible RAW optic. Confirm the new framing, then press the shutter.</string>
+    <string name="camera_native_raw_ev_unavailable">The selected hardware EV could not be transferred to native RAW. No automatic second exposure.</string>
+    <string name="camera_native_raw_ev_retained">Hardware EV could not be verified on the still. The original RAW was kept privately, not automatically developed.</string>
 </resources>

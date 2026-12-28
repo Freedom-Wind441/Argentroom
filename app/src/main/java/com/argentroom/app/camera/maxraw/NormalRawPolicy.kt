@@ -79,6 +79,7 @@ internal data class NativeRawReceipt(
     val raw: RawSize, val cameraId: String, val physicalId: String?,
     val timestampNs: Long, val focalMm: Float, val reportedPixelMode: Int?,
     val maximum: Boolean, val orientation: Int,
+    val sensorExposure: NativeExposureIntent? = null,
 )
 
 internal class NormalRawRejected(val reason: String) : Exception(reason)

@@ -57,4 +57,6 @@
     <string name="capture_evidence_native_max">最高分辨率读取</string>
     <string name="capture_evidence_native_focal">同帧焦距</string>
     <string name="capture_evidence_native_size">实际捕获 RAW 像素阵列</string>
+    <string name="capture_evidence_native_ev">同帧硬件 AE 补偿</string>
+    <string name="capture_evidence_requested_ev">请求的硬件 AE 补偿</string>
 </resources>
