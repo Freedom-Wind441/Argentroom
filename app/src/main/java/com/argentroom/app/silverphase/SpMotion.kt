@@ -123,7 +123,8 @@ internal object SpMotion {
 
         val direction = if (back) -1 else 1
         val slide = smooth028(IntOffset.VisibilityThreshold)
-        val outgoing = if (back) slideOutHorizontally(slide) { it / 5 } + exit else exit
+        // The page left behind drifts the other way at a lower rate, so the new one reads as nearer.
+        val outgoing = exit + slideOutHorizontally(slide) { if (back) it / 5 else -it / 12 }
         return (slideInHorizontally(slide) { direction * it / 5 } + enter) togetherWith outgoing
     }
 
