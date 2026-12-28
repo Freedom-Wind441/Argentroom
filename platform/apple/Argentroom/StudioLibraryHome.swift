@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import SwiftUI
+import UIKit
+import PhotosUI
+import Foundation
+
+/// The developed thumbnail is a disposable visualization, never a source or
+/// recipe. Its key includes the complete saved revision and original hash.
+/// No background import, decode, or film rendering is triggered by scrolling.
+@MainActor enum StudioPreviewCache {
+    private static func root()->URL? {
+        FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask).first?
+            .appendingPathComponent("Argentroom/ProjectPreviews",isDirectory:true)
+    }
+    private static func key(_ p:StudioProject)->String {
+        p.id.uuidString+"-"+p.sourceHash+"-"+String(p.modified.timeIntervalSinceReferenceDate.bitPattern,radix:16)+".jpg"
+    }
+    static func load(_ p:StudioProject)->UIImage? {
+        guard let u=root()?.appendingPathComponent(key(p)),
+              let v=try? u.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey]),
+              v.isRegularFile==true,v.isSymbolicLink != true,let size=v.fileSize,size>0,size<=1_048_576 else{return nil}
+        return UIImage(contentsOfFile:u.path)
+    }
+    static func save(_ image:UIImage,for project:StudioProject) {
+        guard let root=root(),image.size.width>0,image.size.height>0 else{return}
+        let scale=min(1,320/max(image.size.width,image.size.height))
+        let size=CGSize(width:max(1,image.size.width*scale),height:max(1,image.size.height*scale))
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
+        let thumb=UIGraphicsImageRenderer(size:size,format:format).image{context in
+            UIColor.black.setFill();context.cgContext.fill(CGRect(origin:.zero,size:size))
+            image.draw(in:CGRect(origin:.zero,size:size))
+        }
+        guard let jpeg=thumb.jpegData(compressionQuality:0.82),jpeg.count<=1_048_576 else{return}
+        do {
+            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+            let url=root.appendingPathComponent(key(project))
+            try jpeg.write(to:url,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+            // Only app-owned cache siblings of this exact UUID. The actual
+            // immutable RAW/project store is separate and never touched.
+            for candidate in try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)
+                where candidate.lastPathComponent.hasPrefix(project.id.uuidString+"-") && candidate != url {
+                try? FileManager.default.removeItem(at:candidate)
+            }
+            // Optional bounded LRU. Only managed JPGs in this cache; never
+            // touch originals or unrelated cache files.
+            let previews=try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey])
+                .compactMap{candidate -> (URL,Date)? in
+                    guard candidate.pathExtension=="jpg",UUID(uuidString:String(candidate.lastPathComponent.prefix(36))) != nil,
+                          let v=try? candidate.resourceValues(forKeys:[.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey]),
+                          v.isRegularFile==true,v.isSymbolicLink != true else{return nil}
+                    return (candidate,v.contentModificationDate ?? .distantPast)
+                }.sorted{$0.1>$1.1}
+            for (candidate,_) in previews.dropFirst(96){try? FileManager.default.removeItem(at:candidate)}
+        }catch{ /* A preview cache is optional, not a photo save gate. */ }
+    }
+    static func remove(_ id:UUID) {
+        guard let root=root(),let files=try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) else{return}
+        for f in files where f.lastPathComponent.hasPrefix(id.uuidString+"-"){try? FileManager.default.removeItem(at:f)}
+    }
+}
+
+struct StudioLibraryHome: View {
+    @ObservedObject var studio:StudioModel
+    @Binding var photo:PhotosPickerItem?
+    let openFiles:()->Void
+    let openCamera:()->Void
+    let openProject:(StudioProject)->Void
+    let openOriginal:(CameraArchiveEntry)->Void
+    let resume:()->Void
+    let sample:()->Void
+    let manage:()->Void
+    @State private var query=""
+    @State private var section=0
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    private let accent=Color(red:0.96,green:0.71,blue:0.39)
+    private var projects:[StudioProject]{
+        let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        return studio.projects.filter{q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) || $0.originalName.localizedCaseInsensitiveContains(q)}
+    }
+    private var originals:[CameraArchiveEntry]{
+        let q=query.trimmingCharacters(in:.whitespacesAndNewlines)
+        return studio.cameraOriginals.filter{q.isEmpty || $0.url.lastPathComponent.localizedCaseInsensitiveContains(q) || $0.container.title.localizedCaseInsensitiveContains(q)}
+    }
+    private var columns:[GridItem]{[GridItem(.adaptive(minimum:dynamicType.isAccessibilitySize ? 186:128),spacing:10,alignment:.top)]}
+    var body:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:20){
+                ViewThatFits(in:.horizontal){
+                    HStack(alignment:.firstTextBaseline){
+                        Text("暗房库").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Text("\(studio.projects.count) 工程 · \(studio.cameraOriginals.count) 原片")
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment:.leading,spacing:5){
+                        Text("暗房库").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+                        Text("\(studio.projects.count) 工程 · \(studio.cameraOriginals.count) 原片").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if studio.hasPhoto {
+                    Button(action:resume){
+                        HStack(spacing:14){
+                            if let preview=studio.developed ?? studio.original{
+                                Image(uiImage:preview).resizable().scaledToFill().frame(width:82,height:72).clipped()
+                            }else{Image(systemName:"photo").frame(width:82,height:72)}
+                            VStack(alignment:.leading,spacing:4){
+                                Text("继续编辑").font(.headline)
+                                Text(studio.currentSourceTitle).foregroundStyle(.secondary).font(.footnote).lineLimit(2)
+                            }
+                            Spacer();Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                        }.padding(10).background(.thinMaterial,in:RoundedRectangle(cornerRadius:12))
+                    }.buttonStyle(.plain).accessibilityIdentifier("library-resume")
+                }
+                HStack(spacing:10){
+                    PhotosPicker(selection:$photo,matching:.images,preferredItemEncoding:.current){
+                        Label("相册",systemImage:"photo.on.rectangle").font(.headline)
+                            .frame(maxWidth:.infinity,minHeight:46)
+                    }.buttonStyle(.bordered).accessibilityLabel("从相册导入照片")
+                    Button(action:openFiles){
+                        Label("文件 / RAW",systemImage:"folder").font(.headline)
+                            .frame(maxWidth:.infinity,minHeight:46)
+                    }.buttonStyle(.bordered).accessibilityLabel("从文件导入 RAW 或照片")
+                }.disabled(studio.exporting || studio.projectBusy)
+                Picker("暗房库",selection:$section){
+                    Text("全部").tag(0);Text("工程").tag(1);Text("原片").tag(2)
+                }.pickerStyle(.segmented).accessibilityIdentifier("library-filter")
+                if !studio.projects.isEmpty || !studio.cameraOriginals.isEmpty{
+                    HStack(spacing:9){Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                        TextField("搜索工程或原片",text:$query).accessibilityIdentifier("library-search")
+                        if !query.isEmpty{Button{query=""}label:{Image(systemName:"xmark.circle.fill").frame(minWidth:36,minHeight:36)}.accessibilityLabel("清除搜索")}
+                    }.padding(.horizontal,12).frame(minHeight:44).background(.thinMaterial,in:RoundedRectangle(cornerRadius:11))
+                }
+                if section != 2 && !projects.isEmpty {
+                    Text("暗房工程").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns:columns,alignment:.leading,spacing:16){
+                        ForEach(projects){p in
+                            Button{openProject(p)}label:{StudioProjectTile(project:p)}
+                                .buttonStyle(.plain).disabled(studio.projectBusy || studio.exporting)
+                                .accessibilityIdentifier("library-project."+p.id.uuidString)
+                        }
+                    }
+                }
+                if section != 1 && !originals.isEmpty {
+                    Text("相机原片").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    LazyVGrid(columns:columns,alignment:.leading,spacing:16){
+                        ForEach(originals){p in
+                            Button{openOriginal(p)}label:{
+                                VStack(alignment:.leading,spacing:7){
+                                    ZStack(alignment:.bottomLeading){
+                                        Rectangle().fill(Color.white.opacity(0.055)).aspectRatio(1,contentMode:.fit)
+                                            .overlay(Image(systemName:p.container == .rawContainer ? "camera.aperture":"photo").font(.system(size:32,weight:.light)).foregroundStyle(.secondary))
+                                        Text(p.container.title).font(.caption.weight(.semibold)).padding(6)
+                                            .background(.black.opacity(0.75),in:RoundedRectangle(cornerRadius:5)).padding(6)
+                                    }.clipShape(RoundedRectangle(cornerRadius:9))
+                                    Text(p.modified,style:.date).font(.subheadline.weight(.medium))
+                                    Text(p.canOpen ? "原始文件 · 待打开":"文件待核实").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }.buttonStyle(.plain).disabled(!p.canOpen || studio.projectBusy || studio.exporting)
+                             .accessibilityIdentifier("library-original."+p.id.uuidString)
+                        }
+                    }
+                }
+                if (section==2 || projects.isEmpty) && (section==1 || originals.isEmpty) {
+                    VStack(spacing:12){
+                        Image(systemName:query.isEmpty ? "photo.on.rectangle":"magnifyingglass").font(.system(size:42,weight:.ultraLight)).foregroundStyle(.secondary)
+                        Text(query.isEmpty ? "从第一张照片开始":"未找到匹配的项目").font(.title3.weight(.medium))
+                        Text(query.isEmpty ? "拍摄或导入原片，独立保留每次显影。":"换一个名称再试试。").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        if query.isEmpty{Button("打开色彩测试图",action:sample).font(.footnote).buttonStyle(.bordered).accessibilityLabel("打开色彩测试图")}
+                    }.frame(maxWidth:.infinity).padding(.vertical,38)
+                }
+                if !studio.projects.isEmpty || !studio.cameraOriginals.isEmpty{
+                    Button("打开色彩测试图",action:sample).font(.footnote).buttonStyle(.plain).foregroundStyle(.secondary)
+                }
+                if let error=studio.projectError ?? studio.cameraArchiveError{
+                    Label(error,systemImage:"exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
+                }
+            }.padding(16).frame(maxWidth:1100).frame(maxWidth:.infinity)
+        }.scrollDismissesKeyboard(.interactively)
+         .accessibilityIdentifier("studio-library-home")
+         .safeAreaInset(edge:.bottom){
+            HStack{
+                Button(action:manage){Image(systemName:"rectangle.stack").font(.system(size:22,weight:.medium)).frame(width:52,height:52)}
+                    .buttonStyle(.plain).background(.ultraThinMaterial,in:Circle()).accessibilityLabel("管理暗房工程")
+                Spacer()
+                Button(action:openCamera){
+                    Label("拍摄",systemImage:"camera.fill").font(.headline.weight(.semibold))
+                        .frame(minWidth:120,minHeight:52)
+                }.buttonStyle(.borderedProminent).tint(accent).foregroundStyle(.black)
+                 .accessibilityLabel("拍摄").disabled(studio.exporting || !UIImagePickerController.isSourceTypeAvailable(.camera))
+            }.padding(.horizontal,20).padding(.bottom,4)
+            .background(.ultraThinMaterial)
+        }.task{await studio.refreshProjects();await studio.refreshCameraOriginals()}
+    }
+}
+
+private struct StudioProjectTile:View{
+    let project:StudioProject
+    @State private var preview:UIImage?
+    var body:some View{
+        VStack(alignment:.leading,spacing:7){
+            ZStack(alignment:.bottomLeading){
+                Rectangle().fill(Color.white.opacity(0.055)).aspectRatio(1,contentMode:.fit)
+                    .overlay{
+                        if let preview{Image(uiImage:preview).resizable().scaledToFill().clipped()}
+                        else{Image(systemName:"photo").font(.system(size:32,weight:.light)).foregroundStyle(.secondary)}
+                    }.clipped()
+                Text(project.isRaw ? "RAW":"照片").font(.caption.weight(.semibold)).padding(6)
+                    .background(.black.opacity(0.75),in:RoundedRectangle(cornerRadius:5)).padding(6)
+                if preview==nil{
+                    Text("未生成小样").font(.caption2).padding(5).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:5))
+                        .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topTrailing).padding(5)
+                }
+            }.clipShape(RoundedRectangle(cornerRadius:9))
+            Text(project.name).font(.subheadline.weight(.medium)).lineLimit(2)
+            Text(project.modified,style:.date).font(.caption).foregroundStyle(.secondary)
+        }.task(id:project.modified){preview=StudioPreviewCache.load(project)}
+          .accessibilityElement(children:.combine)
+    }
+}

@@ -94,8 +94,12 @@ final class StudioModel: ObservableObject {
     private var loadTask: Task<Void,Never>?
     private var previewTask: Task<Void,Never>?
     private var exportTask: Task<Void,Never>?
+    private var renderedPreviewIdentity:UUID?
+    private var renderedPreviewRecipe:Recipe?
     var canExport:Bool{proxy != nil && !exporting && !importingRaw && !projectBusy}
     var hasPhoto:Bool{proxy != nil}
+    var currentSourceTitle:String {activeProject?.name ?? sourceName}
+    var hasUnsavedWork:Bool {canSaveProject && (activeProject == nil || activeProject?.recipe != recipe)}
 
     init(bundle:Bundle = .main,lookStore:StudioLookStore=StudioLookStore(),projectStore:StudioProjectStore=StudioProjectStore(),
          cameraDirectory:URL?=nil,cameraReceiptDirectory:URL?=nil) {
@@ -358,7 +362,10 @@ final class StudioModel: ObservableObject {
                 }
                 return try store.save(name:name,source:source,recipe:targetRecipe,pixelCeiling:pixelCeiling,updating:id)
             }
-            if photoIdentity==identity{activeProject=result}
+            if photoIdentity==identity{
+                activeProject=result
+                if recipe==targetRecipe,renderedPreviewIdentity==identity,renderedPreviewRecipe==targetRecipe,let developed{StudioPreviewCache.save(developed,for:result)}
+            }
             projects=try await cancellableWork{try store.list()}
             projectError=nil
             return true
@@ -450,6 +457,7 @@ final class StudioModel: ObservableObject {
         do {
             try await cancellableWork{try store.remove(id)}
             if activeProject?.id==id{activeProject=nil}
+            StudioPreviewCache.remove(id)
             projects=try await cancellableWork{try store.list()};projectError=nil
         }catch is CancellationError{}catch{projectError=error.localizedDescription}
     }
@@ -755,7 +763,12 @@ final class StudioModel: ObservableObject {
                         original=UIImage(cgImage:visible)
                     }else{original=uncroppedReference}
                 }
-                if let cg=r.image{developed=UIImage(cgImage:cg);displayHistogram=stats;histogramIncludesFrame=target.frame != nil}
+                if let cg=r.image{
+                    let rendered=UIImage(cgImage:cg)
+                    developed=rendered;displayHistogram=stats;histogramIncludesFrame=target.frame != nil
+                    renderedPreviewIdentity=photoIdentity;renderedPreviewRecipe=target
+                    if let project=activeProject,project.recipe==target{StudioPreviewCache.save(rendered,for:project)}
+                }
                 busy=false;status="显影完成 · \(r.width) × \(r.height)"
             } catch is CancellationError {} catch {
                 guard token==revision,target==recipe else{return}
