@@ -14,6 +14,25 @@ curl -fsSL --max-time 60 "$base/LICENSE" -o "$E/xxhash-LICENSE"
 printf '%s  %s\n' 17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b "$E/xxhash.h" | sha256sum -c -
 printf '%s  %s\n' 6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a "$E/xxhash-LICENSE" | sha256sum -c -
 cp "$E/xxhash-LICENSE" "$E/proof/"
+# 0.8.3 GCC AArch64 has a real unaligned vector-pointer UB, reproduced by
+# the preceding proof and reported upstream at https://github.com/Cyan4973/xxHash/issues/1198
+# (PR #1199 remains unmerged). For this isolated experiment use the existing
+# 0.8.3 Clang/other compiler safe byte-vector intrinsic on GCC too. Do not
+# weaken sanitizers, rely on target alignment, or change the digest algorithm.
+cp "$E/xxhash.h" "$E/xxhash.original.h"
+python3 - "$E/xxhash.h" <<'PYSAFE'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]);s=p.read_bytes()
+old=b'return *(xxh_aliasing_uint64x2_t const *)ptr;'
+new=b'return vreinterpretq_u64_u8(vld1q_u8((uint8_t const*)ptr));'
+assert s.count(old)==1
+p.write_bytes(s.replace(old,new))
+PYSAFE
+printf '%s  %s\n' 285d761ab8c9c7105c253def887cd0684a82879bd1d97ad2dbf6925347e87804 "$E/xxhash.h" | sha256sum -c -
+sha256sum "$E/xxhash.original.h" "$E/xxhash.h" | tee "$E/proof/header.sha256"
+diff -u --label xxhash-0.8.3/xxhash.h --label local-defined-load/xxhash.h "$E/xxhash.original.h" "$E/xxhash.h" > "$E/proof/header-local-adjustment.patch" || test "$?" = 1
+
 echo 'Independent existing synthetic input repeated from existing 64x64 ProPhoto parity fixture; not a physical ARM camera.' | tee "$E/proof/scope.txt"
 python3 - "$CORE/tests/scan_portra_input_rgb.f64" "$E/input.f32" <<'PY'
 import struct,sys,hashlib
@@ -31,7 +50,7 @@ PY
 sha256sum "$E/input.f32" | tee "$E/proof/input.sha256"
 # Compare the unmodified actual predecessor, not a refactored approximation.
 base_commit=6cd7522f5ccdaf6beb61365a4a3abf5d9f36a146
-test "$(git rev-parse HEAD^)" = "$base_commit"
+git merge-base --is-ancestor "$base_commit" HEAD
 git show "$base_commit:engine/spektra-core/src/main/cpp/spektra.cpp" > "$E/original-spektra.cpp"
 python3 - "$CORE" "$E" <<'PY'
 import concurrent.futures,pathlib,subprocess,sys
@@ -76,4 +95,4 @@ for p in "$E/outputs"/original-*.f32;do q="${p/original-/xxh128-}";cmp "$p" "$q"
 sha256sum "$E/outputs"/*.f32 | tee "$E/proof/output.sha256"
 # A direct, isolated test of extra header code memory/undefined behavior.
 g++ -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I"$CORE" -I"$E" -DSPK_RESEARCH_MEMO_XXH128 "$P/hash_bench.cpp" -o "$E/sanitized-hash"
-ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$E/sanitized-hash" "$E/input.f32" | tee "$E/proof/sanitizer.log"
+ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$E/sanitized-hash" "$E/input.f32" 2>&1 | tee "$E/proof/sanitizer.log"
