@@ -923,21 +923,21 @@ internal object SpCameraDevelop {
         var aspect = captureAspect(app, original)
         var framing = CameraRawFraming()
         if (raw) {
-            // Header dimensions and the actual EXIF focal value are only a
-            // conservative proof for recovery; do NOT decode a large original
-            // twice simply to restore a small JSON snapshot.
-            val exif = runCatching { androidx.exifinterface.media.ExifInterface(
-                File(SpCameraStorage.directory(app), checkNotNull(original.lastPathSegment))) }.getOrNull()
-            val requested = snapshot.rawFraming
-            if (exif != null) {
-                val w = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, 0)
-                val h = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, 0)
-                val metadata = CameraDngMetadata.read(File(SpCameraStorage.directory(app),checkNotNull(original.lastPathSegment)))
-                if (!metadata.malformed && w > 0 && h > 0 && requested.matchesFullFrame(w,h) && requested.matchesFocalLength(metadata.focalMm)) {
-                    val turn = readExifOrientation(app,original).rotation.degrees
-                    val sourceAspect = w.toFloat()/h
-                    aspect = if (turn == 90 || turn == 270) 1f/sourceAspect else sourceAspect
-                    framing = requested
+            // This is recovery after an incomplete capture, not raw decode.
+            // EXIF PixelX/YDimension and embedded previews can describe a
+            // different image. Only the unique bounded CFA directory supplies
+            // storage, active-area and default visible crop geometry. Never
+            // apply the requested zoom twice to a smaller/ambiguous mosaic.
+            val file=File(SpCameraStorage.directory(app),checkNotNull(original.lastPathSegment))
+            val metadata=CameraDngMetadata.read(file)
+            val geometry=CameraDngRecoveryGeometry.read(file)
+            val requested=snapshot.rawFraming
+            val rawAspect=geometry?.uprightAspect(metadata.orientation)
+            if(geometry!=null&&!metadata.malformed&&rawAspect!=null){
+                aspect=rawAspect
+                if(geometry.fullFrame(requested)&&requested.matchesFocalLength(metadata.focalMm)&&
+                    (requested.expectedOrientation==null||requested.expectedOrientation==metadata.orientation)){
+                    framing=requested
                 }
             }
         }
