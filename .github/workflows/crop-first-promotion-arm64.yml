@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Crop-only exact full-source metering and ROI ARM64 proof
+on:
+  push:
+    branches: ['research/crop-first-promotion']
+permissions:
+  contents: read
+jobs:
+  crop:
+    if: github.repository == 'zy839971925-zyy/Argentroom' && github.ref == 'refs/heads/research/crop-first-promotion'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact parents and actual public RAW decode
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          BASE='8dc0ab89e8bba8a867f19f80aa2cbc4e4be0662f'
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$BASE"
+          mkdir -p "$RUNNER_TEMP/crop-evidence/results" "$RUNNER_TEMP/fixture"
+          uname -a | tee "$RUNNER_TEMP/crop-evidence/results/host.txt"
+          g++ --version | tee -a "$RUNNER_TEMP/crop-evidence/results/host.txt"
+          # Google HDR+ dataset, CC BY-SA. Only fixture hash and result metrics published.
+          curl -fSL --retry 2 --retry-max-time 90 --max-time 60 'https://storage.googleapis.com/hdrplusdata/20171106_subset/results_20171023/0006_20160727_200154_366/merged.dng' -o "$RUNNER_TEMP/fixture/merged.dng"
+          printf '%s  %s\n' 351f17adc1ef738b9cb3405e6978531e9db3e893a4dde462cafa8b34d2c980e5 "$RUNNER_TEMP/fixture/merged.dng" | sha256sum -c -
+          cmake -S tools/research/crop_first -B "$RUNNER_TEMP/crop-raw" -G Ninja -DCMAKE_BUILD_TYPE=Release | tee "$RUNNER_TEMP/crop-evidence/results/raw-configure.log"
+          cmake --build "$RUNNER_TEMP/crop-raw" --parallel 4 --target crop_fixture_decode | tee "$RUNNER_TEMP/crop-evidence/results/raw-build.log"
+          "$RUNNER_TEMP/crop-raw/crop_fixture_decode" "$RUNNER_TEMP/fixture/merged.dng" "$RUNNER_TEMP/fixture/merged.f32" | tee "$RUNNER_TEMP/crop-evidence/results/raw-decode.log"
+          grep -Fx '3020x4032 ProPhoto RGB samples=36529920 bits=16' "$RUNNER_TEMP/crop-evidence/results/raw-decode.log"
+          test "$(stat -c%s "$RUNNER_TEMP/fixture/merged.f32")" = 146119680
+          sha256sum "$RUNNER_TEMP/fixture/merged.f32" > "$RUNNER_TEMP/crop-evidence/results/decoded-sha256.txt"
+      - name: Actual ARM64 exact crop, whole engine parity, memory and cancellation
+        run: |
+          set -euo pipefail
+          bash tools/research/crop_first/run.sh "$RUNNER_TEMP/baseline/engine/spektra-core/src/main/cpp" "$RUNNER_TEMP/fixture/merged.f32" "$RUNNER_TEMP/crop-evidence"
+          printf '%s  %s\n' 351f17adc1ef738b9cb3405e6978531e9db3e893a4dde462cafa8b34d2c980e5 "$RUNNER_TEMP/fixture/merged.dng" | sha256sum -c -
+          sha256sum -c "$RUNNER_TEMP/crop-evidence/results/decoded-sha256.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: crop-first-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/crop-evidence/results/
+          retention-days: 7
+          if-no-files-found: warn

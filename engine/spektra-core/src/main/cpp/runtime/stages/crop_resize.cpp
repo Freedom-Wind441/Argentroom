@@ -370,6 +370,36 @@ static void crop_image(const double* in, int h, int w,
     *out_w = cw;
 }
 
+void crop_promote_f32(const float* in, int w, int h,
+                      const double center[2], const double size[2],
+                      bool apply_gain, double gain,
+                      std::vector<double>* out, int* out_w, int* out_h) {
+    int r0 = 0, c0 = 0, ch = 0, cw = 0;
+    crop_box(h, w, center, size, &r0, &c0, &ch, &cw);
+    const size_t row_components = static_cast<size_t>(cw) * 3;
+    out->resize(static_cast<size_t>(ch) * row_components);
+    *out_w = cw;
+    *out_h = ch;
+    // Match the existing empty crop result without touching null vector storage.
+    if (ch == 0 || cw == 0) return;
+    double* const dst = out->data();
+    // Disjoint whole rows preserve exact f32->f64 and the former single
+    // f64 multiply per sample. AE-off is a pure widening, not multiply-by-one.
+    parallel_for_weighted(0, ch, static_cast<long long>(row_components), [&](int lo, int hi) {
+        for (int y = lo; y < hi; ++y) {
+            const float* row = in + (static_cast<size_t>(r0 + y) * w + c0) * 3;
+            double* target = dst + static_cast<size_t>(y) * row_components;
+            if (apply_gain) {
+                for (size_t i = 0; i < row_components; ++i)
+                    target[i] = static_cast<double>(row[i]) * gain;
+            } else {
+                for (size_t i = 0; i < row_components; ++i)
+                    target[i] = static_cast<double>(row[i]);
+            }
+        }
+    });
+}
+
 void crop_and_rescale(const double* in, int w, int h,
                       const CropResizeParams& params,
                       std::vector<double>* out, int* out_w, int* out_h,
