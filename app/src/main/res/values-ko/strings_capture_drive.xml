@@ -40,6 +40,6 @@
     <string name="camera_drive_zoom_roll">줌 · 눈금을 누르거나 밀어 조절</string>
     <string name="camera_drive_camera_thumb">촬영 미리보기</string>
     <string name="camera_drive_print_thumb">현상 미리보기</string>
-    <string name="camera_drive_inspect">최근 촬영 사진 미리보기</string>
-    <string name="camera_drive_inspect_hint">미리보려면 썸네일 탭</string>
+    <string name="camera_drive_inspect">원본과 현상 사진 비교</string>
+    <string name="camera_drive_inspect_hint">탭: 현상 사진 · 길게 누르기: 원본</string>
 </resources>

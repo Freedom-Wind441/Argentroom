@@ -215,6 +215,25 @@ class CameraPrintLedgerTest {
         org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(newerRow) { print.inputStream() }
         ledger.reserve(newerRecord,newerRow)
         assertEquals(row,CameraPrintLedger(app).latestCameraPrint()?.row)
+        // Actual durable old print + newer unpublished negative reproduce the
+        // prior screen expression: a global fallback is not this live shot.
+        val newUri=SpCameraStorage.uriFor(app,newer)
+        assertNull(ledger.latestPublishedForOriginal(newUri))
+        assertEquals(row,(ledger.latestPublishedForOriginal(newUri)?.let{CameraSavedPrint(it,newUri,newer.name)}
+            ?:ledger.latestCameraPrint())?.row)
+        val failedLive=SpCameraShot(2L,newUri,newer.name,"test stock",SpShotPhase.FAILED,null,null,null,failed=true)
+        assertNull(resolveCameraGalleryPrint(ledger,newUri,newer.name,failedLive){true})
+        assertNull(resolveCameraGalleryPrint(ledger,newUri,newer.name,failedLive.copy(phase=SpShotPhase.APP_ONLY)){true})
+        assertNull(resolveCameraGalleryPrint(ledger,uri,file.name,failedLive){true})
+        // Anonymous fresh-launch archive affordance may still open a genuine
+        // older print. Preserve the user's successful system-album entry.
+        assertEquals(CameraSavedPrint(row,uri,file.name),resolveCameraGalleryPrint(ledger,newUri,newer.name,null){true})
+        val finished=SpCameraShot(1L,uri,file.name,"test stock",SpShotPhase.DONE,null,null,row,
+            printIdentity=CameraPrintIdentity(record.printBytes,record.printDigest))
+        assertEquals(CameraSavedPrint(row,uri,file.name),resolveCameraGalleryPrint(ledger,uri,file.name,finished){true})
+        assertEquals(CameraSavedPrint(row,uri,file.name),resolveCameraGalleryPrint(ledger,uri,file.name,finished.copy(resultUri=null)){true})
+        assertNull(resolveCameraGalleryPrint(ledger,uri,file.name,finished.copy(printIdentity=null)){true})
+        assertNull(resolveCameraGalleryPrint(ledger,uri,file.name,finished){false})
         assertArrayEquals(originalBytes, file.readBytes())
         // The immutable version can recover a genuinely missing sidecar.
         val key = checkNotNull(Recipes.keyFor(uri))
@@ -228,6 +247,7 @@ class CameraPrintLedgerTest {
         print.writeBytes(print.readBytes().also { it[100] = 99 })
         assertNull(CameraPrintLedger(app).lookupSelection(positive, row) { true }?.original)
         assertNull(CameraPrintLedger(app).latestPublishedForOriginal(uri))
+        assertNull(resolveCameraGalleryPrint(ledger,uri,file.name,finished){true})
     }
 
     @Test fun sourceChangedBetweenEditorRenderAndPublicationCannotBindNewNegative() {

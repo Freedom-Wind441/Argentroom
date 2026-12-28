@@ -70,6 +70,28 @@ internal fun openCameraGalleryPreview(context: Context, print: Uri, mime: String
         true
     }.getOrDefault(false)
 
+/** A live contact thumbnail belongs to exactly one shot. If it has no
+ * verified print, keep its local review rather than open an unrelated older
+ * photo. Only the fresh-session generic archive affordance can use the last
+ * genuinely published camera print as a convenience. The global index is
+ * still retained, and a known invalid row is never substituted. */
+internal fun resolveCameraGalleryPrint(
+    ledger: CameraPrintLedger, source: Uri, name: String, liveShot: SpCameraShot?,
+    isCurrent: () -> Boolean,
+): CameraSavedPrint? {
+    if (!isCurrent() || (liveShot != null && liveShot.original != source)) return null
+    val saved = liveShot?.resultUri
+    val identity = liveShot?.printIdentity
+    val result = if (saved != null) {
+        if (identity != null && ledger.verifyPublicPrint(saved, identity, isCurrent))
+            CameraSavedPrint(saved, source, name) else null
+    } else {
+        ledger.latestPublishedForOriginal(source, isCurrent)?.let { CameraSavedPrint(it, source, name) }
+            ?: if (liveShot == null) ledger.latestCameraPrint(isCurrent) else null
+    }
+    return result.takeIf { isCurrent() }
+}
+
 /** Explicit fallback/private archive. A normal thumbnail tap can only view
  * the available print; the long-press original review has a separate Edit button. */
 internal data class CameraGalleryReview(

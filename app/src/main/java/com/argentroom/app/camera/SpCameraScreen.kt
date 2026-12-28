@@ -804,19 +804,7 @@ private fun SpCameraContent(
             try {
                 fun current() = attached.get() && SpCameraDevelop.shots.value.lastOrNull()?.id == shot?.id
                 val print = withContext(ProcessDispatchers.io) {
-                    val ledger = CameraPrintLedger(app)
-                    val saved = shot?.resultUri
-                    val identity = shot?.printIdentity
-                    if (saved != null && identity != null && ledger.verifyPublicPrint(saved, identity, ::current)) {
-                        CameraSavedPrint(saved,source,name)
-                    } else if (shot == null || saved == null) {
-                        // Opening the last *finished print* after restart or a
-                        // failed capture, never pretending a pending negative
-                        // has been developed. A changed/deleted known row is not
-                        // silently substituted by another photograph.
-                        ledger.latestPublishedForOriginal(source, ::current)?.let { CameraSavedPrint(it,source,name) }
-                            ?: ledger.latestCameraPrint(::current)
-                    } else null
+                    resolveCameraGalleryPrint(CameraPrintLedger(app), source, name, shot, ::current)
                 }
                 if (!resumed || !current()) return@launch
                 val row=print?.row
