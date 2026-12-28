@@ -108,6 +108,10 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: com.argentroom.app.tests
+        # Swift's explicit module dependency scanner reopens the app's
+        # bridging header while importing Argentroom (@testable). The app
+        # target's header paths are not inherited by this bundle.
+        HEADER_SEARCH_PATHS: ["$(inherited)", "$(SRCROOT)/../common/include", "$(SRCROOT)/../../engine/spektra-core/src/main/cpp", "$(SRCROOT)/../../tools/heif_probe"]
   ArgentroomUITests:
     type: bundle.ui-testing
     platform: iOS
